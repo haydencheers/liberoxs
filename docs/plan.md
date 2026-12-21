@@ -36,7 +36,8 @@ R0.8; then build and boot stock LiberNT for arm64 (R0.3 to R0.5).
 | `libernt/` | upstream clone at the commit in `UPSTREAM` (not in this repository), with `patches/` applied |
 | `libernt/ntos/ke/um`, `ntos/hal/um`, `ntos/mm/arch/um`, `ntos/mm/env/um` | the user-mode architecture, new files |
 | `host/` | the macOS program: loads the kernel, runs the VM, talks to macOS |
-| `patches/` | the hooks in upstream files, one patch per purpose |
+| `patches/libernt/` | the hooks in upstream files, one patch per purpose |
+| `overlay/libernt/` | liberoxs's new files, laid out as in LiberNT's tree, copied in by `tools/upstream.sh apply` |
 | `tests/`, `tools/` | liberoxs's own tests and scripts |
 
 ## R0: build what is there
@@ -55,7 +56,7 @@ host tests pass, at the pinned commit. The decisions in R0.8 are made.
 | 0.6 | Study: arm64 boot path (bootloader `winldr` → `KiSystemStartup`), system call entry, trap frames, context switch, how NVS (the memory manager) is set up; write `docs/libernt-arm64.md` | Claude | | done 21 Dec 2026 (source read, nothing built) |
 | 0.7 | Redo the size estimate on LiberNT, file by file, with the seams found in 0.6 | Claude | 0.6 | done: 15,000 to 38,000 lines on the LiberNT side, almost all new directories (`libernt-arm64.md`) |
 | 0.8 | Decide: (a) page size: 4 KiB pages in groups of four (route A) or 16 KiB; (b) address layout: user range, system space below 128 TiB, the ranges macOS keeps; (c) one CPU first; (d) which linoxs host code is reused, and whether its licence allows GPL-3.0 | Claude proposes, owner decides | 0.6, 0.7 | proposed below; waiting for owner |
-| 0.9 | Write the fork tooling: apply `patches/` to a clean checkout, build, run tests; first trial update to a newer LiberNT commit | Claude | 0.1 | to do |
+| 0.9 | Write the fork tooling: apply `patches/` to a clean checkout, build, run tests; first trial update to a newer LiberNT commit | Claude | 0.1 | `tools/upstream.sh` done (fetch, apply, save, bump, status; trial patch saved and re-applied); `bump` to a newer commit not tried yet |
 
 ### Proposed for 0.8 (Claude, 21 Dec 2026; owner to decide)
 
