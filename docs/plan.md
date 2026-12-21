@@ -10,7 +10,7 @@ VM, the same hybrid as linoxs.
 
 ## Where things stand
 
-21 Dec 2026: R0.1, R0.6 and R0.7 done. **Next session starts here:** ask the
+21 Dec 2026: R0.1, R0.5 (memory manager part), R0.5b, R0.6 and R0.7 done. **Next session starts here:** ask the
 owner to approve installing LiberNT's build tools (RosBE for macOS, CMake,
 Ninja, Flex, Bison) and QEMU (R0.2, R0.4), and to decide the four proposals in
 R0.8; then build and boot stock LiberNT for arm64 (R0.3 to R0.5).
@@ -50,7 +50,8 @@ host tests pass, at the pinned commit. The decisions in R0.8 are made.
 | 0.2 | Install LiberNT's build toolchain (RosBE for macOS, Clang; CMake, Ninja, Flex, Bison) | owner approves, Claude | | to do |
 | 0.3 | Build stock LiberNT for arm64 (`./configure.sh -a arm64`, `ninja liberntimg`) | Claude | 0.2 | to do |
 | 0.4 | Install QEMU; boot the arm64 image to the desktop; note how long it takes and what fails | owner approves, Claude | 0.3 | to do |
-| 0.5 | Build and run LiberNT's host tests on macOS (`submodules/host-tests`), especially `ke`, `mmcc`, `rtl`, `ntdll` | Claude | 0.3 | to do |
+| 0.5 | Build and run LiberNT's host tests on macOS (`submodules/host-tests`), especially `ke`, `mmcc`, `rtl`, `ntdll` | Claude | 0.3 | memory manager done without the toolchain (`tools/build-nvs-host.sh`): 28 areas, 0 failures in about 3 million checks; the rest need 0.3 |
+| 0.5b | Spike: the VM runs on NVS's own page tables (`spikes/nvs-vm`) | Claude | 0.5 | done: works, no shadow tables needed; frames come out in descending order |
 | 0.6 | Study: arm64 boot path (bootloader `winldr` → `KiSystemStartup`), system call entry, trap frames, context switch, how NVS (the memory manager) is set up; write `docs/libernt-arm64.md` | Claude | | done 21 Dec 2026 (source read, nothing built) |
 | 0.7 | Redo the size estimate on LiberNT, file by file, with the seams found in 0.6 | Claude | 0.6 | done: 15,000 to 38,000 lines on the LiberNT side, almost all new directories (`libernt-arm64.md`) |
 | 0.8 | Decide: (a) page size: 4 KiB pages in groups of four (route A) or 16 KiB; (b) address layout: user range, system space below 128 TiB, the ranges macOS keeps; (c) one CPU first; (d) which linoxs host code is reused, and whether its licence allows GPL-3.0 | Claude proposes, owner decides | 0.6, 0.7 | proposed below; waiting for owner |

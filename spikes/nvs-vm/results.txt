@@ -1,0 +1,13 @@
+NVS: 8192 frames (32 MiB) of guest RAM at host 0x109cb4000
+Two processes made by NVS, same addresses, different data; roots: frames 31 and 153
+1. Process A in the VM: sum right (0x5b3311e9dc485815), 1 faults handled by NVS
+   the demand-zero page the program wrote, read back through NVS: right
+   A: 0 of 32 16 KiB data groups are four contiguous, aligned frames
+2. Process B, same addresses: sum right, 1 faults
+3. Back to A: sum right
+4. 200001 system calls: 1.079 us each (EL0 -> shim -> host -> back, TLB flushed every time)
+5. First data frames of A: 25 24 23 22 21 20 19 18 17 16 15 14
+all checks right
+status 0
+Tue Dec 22 02:36:00 AEDT 2026
+Apple M4 Pro, macOS 26.7.3, LiberNT e2499530

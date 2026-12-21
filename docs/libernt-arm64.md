@@ -1,7 +1,9 @@
 # LiberNT's arm64 kernel, read for liberoxs (plan R0.6, R0.7)
 
 Read 21 Dec 2026 at LiberNT `e2499530` (`UPSTREAM`). [V] means read in the
-source; line counts are `.c`, `.h` and `.S` files. Nothing was built or run yet.
+source; line counts are `.c`, `.h` and `.S` files. Since then: NVS's host tests
+built and passed on this Mac, and `spikes/nvs-vm` ran a VM on NVS's own page
+tables (no shadow tables) [V, run].
 
 ## What runs where today
 
