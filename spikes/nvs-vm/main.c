@@ -20,15 +20,18 @@
  */
 #include "mmharness.h"
 #include "vm.h"
+#include "mirror.h"
 #include <sys/mman.h>
 #include <time.h>
 
 #define FRAMES		8192			/* 32 MiB for NVS */
 #define SHIM_PAGES	4			/* shim code, L1, L2, L3 for TTBR1 */
 #define SHIM_VA		0xFFFFFF8000000000ULL
-#define CODE_VA		0x10000000ULL
-#define DATA_VA		0x20000000ULL
-#define STACK_VA	0x30000000ULL
+/* above 1 TiB: a macOS process cannot map anything below 4 GiB, and macOS
+   itself uses addresses up to 448 GiB (spikes/mirror) */
+#define CODE_VA		0x10000000000ULL
+#define DATA_VA		0x10010000000ULL
+#define STACK_VA	0x10020000000ULL
 #define WORDS		(64 * 1024)		/* 512 KiB of data */
 
 extern char shim_start[] __asm__("_shim_start"), shim_end[] __asm__("_shim_end");
@@ -55,6 +58,20 @@ extern volatile LONG64 MiUmGroupHits, MiUmGroupMisses;
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
 static TEST_WORLD World;
+static PMI_ADDRESS_SPACE Mirrored;
+
+/* the mirror's lookup: the group's first frame if its four frames are contiguous and aligned */
+static uint64_t group_frame(uint64_t va)
+{
+	ULONG64 f[4];
+	(void)Mirrored;
+	for (int k = 0; k < 4; k++)
+		if (!MachineProbe(&World.Machine, 0, va + k * PAGE_SIZE, &f[k], NULL) || f[k] == 0)
+			return 0;
+	if (f[0] % 4 || f[1] != f[0] + 1 || f[2] != f[0] + 2 || f[3] != f[0] + 3)
+		return 0;
+	return f[0];
+}
 
 static void commit(PMI_ADDRESS_SPACE Space, ULONG64 Va, ULONG64 Size, ULONG Protection)
 {
@@ -210,7 +227,35 @@ int main(void)
 		printf(" %llu", (unsigned long long)f);
 	}
 	printf("\n");
-	printf("6. Frame choice (liberoxs hook): %lld pages placed next to their group, %lld not\n",
+	/* 7. the kernel side reads the program's memory at the program's own addresses */
+	if (mirror_init(ram, CODE_VA, STACK_VA + 0x10000, group_frame)) {
+		printf("6. cannot reserve the mirror range\n");
+		return 1;
+	}
+	WorldAttach(&World, 0, &A);
+	Mirrored = &A;
+	ULONG64 sum = 0;
+	for (ULONG i = 0; i < WORDS; i++)
+		sum += ((volatile ULONG64 *)DATA_VA)[i];
+	printf("6. Host reads A's data at A's own addresses (mirror): sum %s, %ld groups mapped\n",
+	       sum == expect_a ? "right" : "WRONG", mirror_faults());
+	bad += sum != expect_a;
+	((volatile ULONG64 *)DATA_VA)[0] += 1000;	/* the kernel side writes; the program must see it */
+	if (vm_restart(SHIM_VA, CODE_VA, STACK_VA + 0x10000, x, 6) || run(&A, &got))
+		return 1;
+	printf("   host wrote through the mirror, program in the VM sees it: %s\n", got == expect_a + 1000 ? "right" : "WRONG");
+	bad += got != expect_a + 1000;
+	/* switch the mirror to B: drop, then B's values at the same addresses */
+	mirror_drop();
+	WorldAttach(&World, 0, &B);
+	Mirrored = &B;
+	sum = 0;
+	for (ULONG i = 0; i < WORDS; i++)
+		sum += ((volatile ULONG64 *)DATA_VA)[i];
+	printf("   after switching the mirror to B: sum %s\n", sum == expect_b ? "right" : "WRONG");
+	bad += sum != expect_b;
+
+	printf("7. Frame choice (liberoxs hook): %lld pages placed next to their group, %lld not\n",
 	       (long long)MiUmGroupHits, (long long)MiUmGroupMisses);
 	printf("%s\n", bad ? "FAILED" : "all checks right");
 	return bad;

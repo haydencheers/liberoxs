@@ -36,6 +36,9 @@ directly on those tables: no second copy of the tables as linoxs needs
 | System call round trip (EL0 → shim → host → back, TLB flushed each time) | 1.0 to 1.1 us (linoxs: 0.73 to 0.83 us, without the flush) |
 | 16 KiB groups of four contiguous, aligned frames (for the mirror), stock NVS | 0 of 32: NVS hands out frames counting **down** (25, 24, 23, 22 ...) |
 | The same with liberoxs's frame choice (below) | **32 of 32**; 260 of 260 pages placed next to their group |
+| Host code reads A's memory at A's own addresses (the mirror, 16 KiB groups remapped from guest RAM on first touch) | right; 32 groups mapped |
+| Host writes through the mirror; the program in the VM sees it | right |
+| Mirror switched to B (drop, refault): B's data at the same addresses | right |
 
 ## What it means
 
@@ -61,7 +64,12 @@ directly on those tables: no second copy of the tables as linoxs needs
   only when NVS changed a valid entry (NVS calls `MiArchTlbInvalidate*`), and
   uses ASIDs for process switches.
 
+- **The whole chain works on real NVS memory**: one block of guest RAM is the
+  VM's memory, NVS's direct map, and (through 16 KiB remaps at the program's
+  addresses) the kernel side's view of the program. The program's addresses
+  are above 1 TiB, as liberoxs's layout needs (below 4 GiB cannot be mapped).
+
 Not tested: memory pressure (when the preferred frame is taken, the page
 goes anywhere and that group needs the slow path), pages that are not demand
-zero (copy-on-write, paged back in, file-backed), the macOS-side mirror on NVS memory, several CPUs, NVS's TLB
+zero (copy-on-write, paged back in, file-backed), several CPUs, NVS's TLB
 calls, large pages, process switches with ASIDs.

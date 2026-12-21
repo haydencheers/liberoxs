@@ -14,8 +14,9 @@ clang $CFLAGS $INC -Dposix_memalign=liberoxs_ram_memalign -c "$HT/mmcc/nvs/machi
 clang $CFLAGS $INC -Dmain=mmharness_main -c "$HT/mmcc/nvs/core/mmharness.c" -o "$O/mmharness.o"
 clang $CFLAGS $INC -c "$here/spikes/nvs-vm/main.c" -o "$O/main.o"
 clang -O2 -Wall -c "$here/spikes/nvs-vm/vm.c" -o "$O/vm.o"
+clang -O2 -Wall -c "$here/spikes/nvs-vm/mirror.c" -o "$O/mirror.o"
 clang -c "$here/spikes/nvs-vm/guest.S" -o "$O/guest.o"
 objs=$(ls "$here"/build/nvs-host-um/obj/*.o | grep -v -e machine_machine.o -e core_mmharness.o)
-clang $objs "$O"/machine.o "$O"/mmharness.o "$O"/main.o "$O"/vm.o "$O"/guest.o -o "$O/nvs-vm" -framework Hypervisor -lpthread
+clang $objs "$O"/machine.o "$O"/mmharness.o "$O"/main.o "$O"/vm.o "$O"/mirror.o "$O"/guest.o -o "$O/nvs-vm" -framework Hypervisor -lpthread
 codesign -s - -f --entitlements "$here/spikes/nvs-vm/entitlements.plist" "$O/nvs-vm"
 echo "built $O/nvs-vm"
