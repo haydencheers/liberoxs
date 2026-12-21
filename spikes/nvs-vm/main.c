@@ -103,6 +103,7 @@ static void make_process(PMI_ADDRESS_SPACE Space, ULONG64 seed, ULONG64 *expect)
 }
 
 static long faults, syscalls;
+static int flush_every_return = 1;
 
 /* run until the program's exit system call; returns its x0 */
 static int run(PMI_ADDRESS_SPACE Space, ULONG64 *result)
@@ -114,6 +115,8 @@ static int run(PMI_ADDRESS_SPACE Space, ULONG64 *result)
 		uint32_t ec = (uint32_t)(ev.esr >> 26) & 0x3F;
 		if (ec == 0x15) {			/* SVC from EL0 */
 			syscalls++;
+			if (!flush_every_return)
+				vm_skip_flush();	/* page tables unchanged: no TLB flush */
 			if (ev.x[8] == 0) {
 				*result = ev.x[0];
 				return 0;
@@ -218,6 +221,13 @@ int main(void)
 	t = now() - t;
 	printf("4. %ld system calls: %.3f us each (EL0 -> shim -> host -> back, TLB flushed every time)\n",
 	       syscalls, t / syscalls * 1e6);
+	flush_every_return = 0;
+	syscalls = 0;
+	t = now();
+	if (vm_restart(SHIM_VA, CODE_VA, STACK_VA + 0x10000, xs, 6) || run(&A, &got))
+		return 1;
+	t = now() - t;
+	printf("   the same without the flush (only after NVS changes tables): %.3f us each\n", t / syscalls * 1e6);
 
 	/* 5. where NVS put the frames */
 	printf("5. First data frames of A:");

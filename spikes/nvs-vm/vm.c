@@ -83,3 +83,12 @@ int vm_restart(uint64_t shim_pc, uint64_t user_pc, uint64_t user_sp, const uint6
 	CHK(hv_vcpu_set_reg(vcpu, HV_REG_PC, shim_pc));
 	return 0;
 }
+
+/* the shim's vector: hvc (+0), tlbi (+4), dsb (+8), isb (+12), eret (+16); after
+   the hvc exit the PC is +4: jump to the eret */
+void vm_skip_flush(void)
+{
+	uint64_t pc;
+	hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc);
+	hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 12);
+}

@@ -1,11 +1,12 @@
-NVS: 8192 frames (32 MiB) of guest RAM at host 0x105e64000
+NVS: 8192 frames (32 MiB) of guest RAM at host 0x10a2e0000
 Two processes made by NVS, same addresses, different data; roots: frames 31 and 26
 1. Process A in the VM: sum right (0x5b3311e9dc485815), 1 faults handled by NVS
    the demand-zero page the program wrote, read back through NVS: right
    A: 32 of 32 16 KiB data groups are four contiguous, aligned frames
 2. Process B, same addresses: sum right, 1 faults
 3. Back to A: sum right
-4. 200001 system calls: 1.009 us each (EL0 -> shim -> host -> back, TLB flushed every time)
+4. 200001 system calls: 0.973 us each (EL0 -> shim -> host -> back, TLB flushed every time)
+   the same without the flush (only after NVS changes tables): 0.740 us each
 5. First data frames of A: 40 41 42 43 44 45 46 47 48 49 50 51
 6. Host reads A's data at A's own addresses (mirror): sum right, 32 groups mapped
    host wrote through the mirror, program in the VM sees it: right
@@ -13,5 +14,5 @@ Two processes made by NVS, same addresses, different data; roots: frames 31 and 
 7. Frame choice (liberoxs hook): 260 pages placed next to their group, 0 not
 all checks right
 status 0
-Tue Dec 22 02:40:19 AEDT 2026
-Apple M4 Pro, macOS 26.7.3, load { 2.23 2.36 1.88 }, LiberNT e2499530 + patches/libernt + overlay/libernt (frame grouping on)
+Tue Dec 22 02:40:55 AEDT 2026
+Apple M4 Pro, macOS 26.7.3, load { 2.80 2.53 1.96 }, LiberNT e2499530 + patches/libernt + overlay/libernt (frame grouping on)

@@ -23,8 +23,8 @@ build tools (RosBE for macOS, CMake, Ninja, Flex, Bison; Homebrew LLVM is
 already here but has no `lld`) and QEMU (R0.2, R0.4), and to decide the four
 proposals in R0.8; then build and boot stock LiberNT for arm64 (R0.3 to R0.5).
 Work that needs no installs, if the owner is away: frame grouping for pages
-that are not demand zero (copy-on-write, paged back in); the real shim's TLB
-policy (flush only on NVS's `MiArchTlbInvalidate*`, ASIDs per process).
+that are not demand zero (copy-on-write, paged back in); ASIDs per process in the
+shim (flushing only when NVS asks is measured: 0.73 us system calls).
 
 ## Rules
 

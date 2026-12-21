@@ -33,7 +33,8 @@ directly on those tables: no second copy of the tables as linoxs needs
 | Its write to an untouched page faults; NVS makes the page (demand zero) | 1 fault, handled; the value reads back right through NVS |
 | Process B, same addresses, own data | right; switching is just a new TTBR0 |
 | Back to A | right |
-| System call round trip (EL0 → shim → host → back, TLB flushed each time) | 1.0 to 1.1 us (linoxs: 0.73 to 0.83 us, without the flush) |
+| System call round trip (EL0 → shim → host → back), TLB flushed on every return | 0.92 to 1.1 us |
+| The same, flushing only after NVS changed tables (the host skips the shim's flush) | **0.73 us** in three runs (linoxs: 0.73 to 0.83 us) |
 | 16 KiB groups of four contiguous, aligned frames (for the mirror), stock NVS | 0 of 32: NVS hands out frames counting **down** (25, 24, 23, 22 ...) |
 | The same with liberoxs's frame choice (below) | **32 of 32**; 260 of 260 pages placed next to their group |
 | Host code reads A's memory at A's own addresses (the mirror, 16 KiB groups remapped from guest RAM on first touch) | right; 32 groups mapped |
@@ -60,9 +61,9 @@ directly on those tables: no second copy of the tables as linoxs needs
   memory-manager tests pass with the hook (3.1 million checks, 0 failures)
   and with the policy on (0 failures, after the policy steps aside for memory
   outside the direct map, which liberoxs does not have).
-- The TLB flush on every return is the spike's shortcut; the real shim flushes
-  only when NVS changed a valid entry (NVS calls `MiArchTlbInvalidate*`), and
-  uses ASIDs for process switches.
+- The TLB flush costs about 0.2 to 0.3 us per return, so the real shim flushes
+  only when NVS asks (`MiArchTlbInvalidate*`); with that, system calls cost
+  what they cost in linoxs. Process switches should use ASIDs (not tried).
 
 - **The whole chain works on real NVS memory**: one block of guest RAM is the
   VM's memory, NVS's direct map, and (through 16 KiB remaps at the program's
