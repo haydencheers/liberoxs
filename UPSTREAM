@@ -1,0 +1,4 @@
+# Pinned upstream commits. libernt/ and reactos/ are clones at these commits,
+# kept out of this repository (.gitignore).
+libernt https://github.com/LiberNT/LiberNT.git e2499530df3ce7c3941ba5f210ef2e3939b863cf
+reactos https://github.com/reactos/reactos.git 93a28d66819a831710fb994f712daf6d5af51094

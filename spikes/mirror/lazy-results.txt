@@ -1,0 +1,13 @@
+Same virtual addresses in every process, different memory; times best of 5.
+Each syscall reads 2-3 user groups (1,000 for a big read); a timer tick runs a kernel thread.
+
+alone        eager:    195.4 ms total,  20000 drops,   40000 faults,    37.6 ms dropping | lazy:      9.9 ms,      0 drops,    2730 faults,     0.0 ms dropping | 19.82x
+ping-pong    eager:    170.3 ms total,  19999 drops,   40000 faults,    40.1 ms dropping | lazy:    170.8 ms,  19999 drops,   40000 faults,    40.0 ms dropping |  1.00x
+slices       eager:    118.0 ms total,   2399 drops,   38400 faults,    23.6 ms dropping | lazy:     71.0 ms,    399 drops,   23863 faults,    14.0 ms dropping |  1.66x
+big read     eager:    326.2 ms total,   5999 drops,  105800 faults,    61.8 ms dropping | lazy:    328.9 ms,   2999 drops,  105800 faults,    65.8 ms dropping |  0.99x
+interactive  eager:    220.2 ms total,  20400 drops,   60400 faults,    52.8 ms dropping | lazy:     63.6 ms,    400 drops,   20802 faults,    12.1 ms dropping |  3.46x
+
+wrong values read through the mirror: 0
+bad pointers: 104000 expected to fault, 104000 did
+Mon Dec 21 17:25:11 AEDT 2026
+Apple M4 Pro, macOS 26.7.3

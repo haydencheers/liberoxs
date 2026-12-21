@@ -1,0 +1,9 @@
+# upstream clones: pinned in UPSTREAM, fetched by tools (plan F.1)
+/libernt/
+/reactos/
+# spike binaries
+/spikes/mirror/mirror
+/spikes/mirror/lazy
+/spikes/mirror/prep
+/spikes/mirror/low-4g
+.DS_Store

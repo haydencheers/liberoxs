@@ -1,0 +1,2 @@
+5415dd6 Sound from Linux plays on the Mac (G.9, decision 0018)
+copied 2026-12-21 from ~/linoxs at the commit above; read-only reference

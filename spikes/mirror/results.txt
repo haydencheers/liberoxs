@@ -1,0 +1,30 @@
+Mon Dec 21 13:23:04 AEDT 2026
+26.7.3
+Apple M4 Pro
+13:23  up 1 day,  7:18, 2 users, load averages: 2.02 3.09 3.72
+1. What macOS has mapped in this process (merged regions):
+   0x0000100898000 - 0x0000300000000      7.99 GiB
+   0x00007d6000000 - 0x0000dd6000000     24.00 GiB
+   0x0000fc0000000 - 0x0007000000000    385.00 GiB
+   54 regions; highest mapped end 0x7000000000
+   taken inside the ReactOS user range (8 TiB): 415.13 GiB; inside 128 TiB: 415.13 GiB
+   highest address given as asked for a hint (tried 2^40 .. 2^52): 0x7ffffc000000 (128 TiB)
+2. Reserved 7.5907 TiB of the 8 TiB user range for the mirror; 54 pieces of it belong to macOS
+3./4. The mirror, first touch by the kernel side:
+   20000 groups of a pretend process; 20000 faults; 0 wrong values (both ways)
+   first touch 3681 ns, later 8.3 ns per access
+5. Process switch: drop all mirrored groups
+       10 groups mapped:       7.0 us one by one ( 696 ns each),       9.8 us in one call ( 983 ns each)
+      100 groups mapped:      56.9 us one by one ( 569 ns each),      84.7 us in one call ( 847 ns each)
+     1000 groups mapped:     593.2 us one by one ( 593 ns each),     890.7 us in one call ( 891 ns each)
+    10000 groups mapped:    6731.4 us one by one ( 673 ns each),    9758.2 us in one call ( 976 ns each)
+    20000 groups mapped:   14221.0 us one by one ( 711 ns each),   22147.6 us in one call (1107 ns each)
+   after dropping: 0 drops failed; first group 0x10000058000 protection 0 (region from 0x10000058000)
+   after dropping, the same 100 groups fault again: 100 faults the first time, 100 again
+6. A host system call given an unmapped user pointer:
+   write() returns -1 (Bad address): the kernel side must touch user buffers before host calls
+exit 0
+--- low-4g
+remove page zero above 64 KiB: (os/kern) successful
+allocate 1 GiB at 64 KiB: (os/kern) invalid address
+mmap at 512 MiB: Cannot allocate memory
