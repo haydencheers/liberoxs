@@ -10,6 +10,7 @@
 struct ksys_stats ksys_stats;
 void (*ksys_on_bugcheck)(void *uc);
 void (*ksys_on_tlbi)(uint32_t insn, uint64_t xt);
+uint64_t (*ksys_on_at)(uint32_t insn, uint64_t va);
 int (*ksys_on_brk)(void *uc, uint32_t imm);
 void (*ksys_on_msr)(uint32_t enc, uint64_t old, uint64_t value);
 uint64_t ksys_pc;
@@ -88,8 +89,8 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 	} else if ((insn & 0xFFF80000) == 0xD5080000) {	/* SYS: TLBI, DC, IC, AT */
 		ksys_stats.sys++;
 		uint32_t op1 = (insn >> 16) & 7, crn = (insn >> 12) & 15;
-		if (crn == 7 && op1 == 0 && ((insn >> 8) & 15) == 8)	/* AT: say it failed */
-			regs[KSYS_ENC(3, 0, 7, 4, 0)] = 1;	/* PAR_EL1.F */
+		if (crn == 7 && op1 == 0 && ((insn >> 8) & 15) == 8)	/* AT S1E1*: PAR_EL1 */
+			regs[KSYS_ENC(3, 0, 7, 4, 0)] = ksys_on_at ? ksys_on_at(insn, *xreg(uc, rt)) : 1;
 		else if (crn == 8 && ksys_on_tlbi)	/* TLBI */
 			ksys_on_tlbi(insn, *xreg(uc, rt));
 	} else if (insn == 0xD69F03E0) {	/* ERET: to EL1h only, for now */

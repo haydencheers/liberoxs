@@ -64,6 +64,11 @@ CASE(t_lse, "mov %0, #10\n str %0, [%4]\n mov %1, #5\n ldadd %1, %2, [%4]\n ldad
 	    " mov %1, #1\n ldclr %1, %0, [%4]\n ldeor %1, %0, [%4]\n swpal %1, %0, [%4]\n ldr %3, [%4]")
 CASE(t_cas, "mov %0, #3\n str %0, [%4]\n mov %1, #3\n mov %2, #9\n casal %1, %2, [%4]\n mov %3, %1\n mov %1, #4\n cas %1, %2, [%4]\n ldr %0, [%4]")
 CASE(t_cas_w, "mov %w0, #3\n str %w0, [%4, #4]\n mov %w1, #3\n mov %w2, #9\n add %4, %4, #4\n casa %w1, %w2, [%4]\n sub %4, %4, #4\n ldr %w3, [%4, #4]")
+CASE(t_simd_multi, "mov %w0, #0x0102\n movk %w0, #0x0304, lsl #16\n dup v0.4s, %w0\n mov %w1, #0x55\n dup v1.16b, %w1\n"
+		   " st1 {v0.16b, v1.16b}, [%4]\n ld1 {v2.16b}, [%4], #16\n ld1 {v3.2d}, [%4]\n sub %4, %4, #16\n"
+		   " ld2 {v4.8b, v5.8b}, [%4]\n st4 {v0.4h, v1.4h, v2.4h, v3.4h}, [%4], #32\n umov %0, v3.d[0]\n"
+		   " umov %1, v4.d[0]\n umov %2, v5.d[0]\n ldr %3, [%4, #-8]\n mov x9, #16\n ld1 {v6.4s, v7.4s}, [%4], x9\n"
+		   " add x10, %5, #64\n st1 {v4.16b, v5.16b}, [x10]", , "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "x9", "x10")
 static void t_casp(uint8_t *p, out_t *o)
 {
 	register uint64_t x0 __asm__("x0") = 0, x1 __asm__("x1") = 0, x2 __asm__("x2") = 7, x3 __asm__("x3") = 8;
@@ -83,7 +88,7 @@ static struct { const char *name; case_fn *fn; } cases[] = {
 	{ "pre/post index", t_pre_post }, { "unscaled", t_unscaled }, { "register offset", t_regoff },
 	{ "sxtw offset", t_sxtw }, { "pairs", t_pair }, { "ldpsw", t_ldpsw }, { "simd", t_simd },
 	{ "simd pre/post", t_simd_pre }, { "exclusives", t_excl }, { "lse atomics", t_lse }, { "cas", t_cas },
-	{ "cas w", t_cas_w }, { "casp", t_casp }, { "dc zva", t_zva }, { "zero register", t_xzr },
+	{ "cas w", t_cas_w }, { "casp", t_casp }, { "dc zva", t_zva }, { "ld1-4/st1-4", t_simd_multi }, { "zero register", t_xzr },
 };
 
 int main(void)

@@ -7,12 +7,14 @@
 #include "kemul.h"
 #include "ktrap.h"
 #include "kirq.h"
+#include "kuser.h"
 #include "kload.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <sys/stat.h>
 #include <signal.h>
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -137,15 +139,27 @@ const char *sym_at(uint64_t va, uint64_t *off)
 	for (int i = 0; i < nsyms; i++)
 		if (syms[i].va <= va && syms[i].va > bva) { bva = syms[i].va; best = syms[i].name; }
 	*off = va - bva;
+	if (va < KM_KSEG0_BASE) {	/* the host, or a macOS library */
+		Dl_info di;
+		if (dladdr((void *)va, &di) && di.dli_fname) {
+			static char name[200];
+			const char *file = strrchr(di.dli_fname, '/');
+			if (di.dli_sname) { snprintf(name, sizeof name, "%s!%s", file ? file + 1 : di.dli_fname, di.dli_sname); *off = va - (uint64_t)di.dli_saddr; }
+			else { snprintf(name, sizeof name, "%s", file ? file + 1 : di.dli_fname); *off = va - (uint64_t)di.dli_fbase; }
+			return name;
+		}
+	}
 	return best;
 }
 
+static const char *module_at(uint64_t va, uint64_t *off);
 static void backtrace_from(uint64_t fp_)
 {
 	uint64_t *fp = (uint64_t *)fp_;
 	for (int d = 0; d < 24 && fp && ((uint64_t)fp & 7) == 0 && (uint64_t)fp > 0x100000000ULL; d++, fp = (uint64_t *)fp[0]) {
-		uint64_t o; const char *n = sym_at(fp[1], &o);
-		fprintf(stderr, "  #%d %s+0x%llx\n", d, n, (unsigned long long)o);
+		uint64_t o, mo; const char *n = sym_at(fp[1], &o), *m = module_at(fp[1], &mo);
+		if (strcmp(m, "?") && strcmp(m, "ntoskrnl.exe")) fprintf(stderr, "  #%d %s+0x%llx\n", d, m, (unsigned long long)mo);
+		else fprintf(stderr, "  #%d %s+0x%llx\n", d, n, (unsigned long long)o);
 	}
 }
 
@@ -163,6 +177,38 @@ static void check_mirrors(const char *after)
 static void tlbi_checked(uint32_t insn, uint64_t xt) { km_tlbi(insn, xt); check_mirrors("TLBI"); }
 static void msr_checked(uint32_t enc, uint64_t old, uint64_t v) { km_msr(enc, old, v); check_mirrors("MSR"); }
 
+/* the module LiberNT loaded that holds va (PsLoadedModuleList's LDR_DATA_TABLE_ENTRY:
+ * DllBase 0x30, SizeOfImage 0x40, BaseDllName 0x58); "?" if none */
+static const char *module_at(uint64_t va, uint64_t *off)
+{
+	static char name[64];
+	uint64_t head = sym("PsLoadedModuleList"), e = 0;
+	if (!head || !km_rw(head, &e, 8, 0)) return "?";
+	for (int n = 0; e && e != head && n < 1000; n++) {
+		uint64_t base = 0, buf = 0, next = 0;
+		uint32_t size = 0;
+		uint16_t len = 0;
+		km_rw(e + 0x30, &base, 8, 0);
+		km_rw(e + 0x40, &size, 4, 0);
+		if (va >= base && va < base + size) {
+			uint16_t w[63];
+			km_rw(e + 0x58, &len, 2, 0);
+			km_rw(e + 0x60, &buf, 8, 0);
+			if (len > sizeof w) len = sizeof w;
+			memset(w, 0, sizeof w);
+			if (buf) km_rw(buf, w, len, 0);
+			int i;
+			for (i = 0; i < len / 2 && i < 63; i++) name[i] = (char)w[i];
+			name[i] = 0;
+			*off = va - base;
+			return name;
+		}
+		if (!km_rw(e, &next, 8, 0)) break;
+		e = next;
+	}
+	return "?";
+}
+
 static void on_bugcheck(void *ctx)
 {
 	ucontext_t *uc = ctx;
@@ -171,6 +217,10 @@ static void on_bugcheck(void *ctx)
 	fprintf(stderr, "BUGCHECK 0x%08llx (0x%llx, 0x%llx, 0x%llx, 0x%llx) from %s+0x%llx\n",
 		(unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2],
 		(unsigned long long)x[3], (unsigned long long)x[4], n, (unsigned long long)o);
+	for (int i = 1; i <= 4; i++) {
+		uint64_t mo; const char *m = module_at(x[i], &mo);
+		if (strcmp(m, "?")) fprintf(stderr, "  parameter %d: %s+0x%llx\n", i, m, (unsigned long long)mo);
+	}
 	backtrace_from(uc->uc_mcontext->__ss.__fp);
 	report();
 }
@@ -196,17 +246,21 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	 * permission check is a read's; where the host does each access itself it
 	 * has nothing to do, as RAM here is coherent */
 	int cm = (ec & ~1u) == 0x24 && (esr & (1u << 8));
+	uint64_t fault_va = (uint64_t)si->si_addr;
 	/* data (0x24/0x25) and instruction (0x20/0x21) aborts: perhaps a kernel mapping to mirror */
 	if ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)
 		switch (km_fault((uint64_t)si->si_addr, (ec & ~1u) == 0x24 && (esr & (1u << 6)) && !cm, (ec & ~1u) == 0x20)) {
 		case 1: return;
 		case 2: if (cm) { uc->uc_mcontext->__ss.__pc = pc + 4; return; }
+			kemul_fault_va = 0;
 			if ((ec & ~1u) == 0x24 && kemul_access(uc, km_xlate)) { note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
-			fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", *(uint32_t *)pc);
+			/* an access that runs into a page that is not there: the kernel's to fix, at that page */
+			if (kemul_fault_va) fault_va = kemul_fault_va;
+			else fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", *(uint32_t *)pc);
 		}
 	/* anything else the kernel's own code did: the kernel's fault handler decides */
 	if (pc >= KM_KSEG0_BASE && pc < IMPORT_TRAP && ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)) {
-		uint64_t far = (uint64_t)si->si_addr;
+		uint64_t far = fault_va;
 		int write = (ec & ~1u) == 0x24 && (esr & (1u << 6));
 		uint32_t kesr = ((ec | 1u) << 26) | (1u << 25) | (write ? 1u << 6 : 0) | (cm ? 1u << 8 : 0) |
 				(km_present(far) ? 0x0F : 0x07);
@@ -263,7 +317,7 @@ static int on_brk(void *ctx, uint32_t imm)
 	if (imm == 0xf000 && !strcmp(fn, "KiThreadStartup")) {
 		/* a thread's system routine returned: it is a user thread, about to
 		 * leave for user mode (KiThreadStartup reads x18 there, which macOS
-		 * has cleared). Programs run in the VM, which is not there yet. */
+		 * has cleared). The host takes it to the VM. */
 		uint64_t pcr = *(uint64_t *)sym("KeArm64CurrentPcr"), thread = 0, trap = 0, process = 0, upc = 0, usp = 0;
 		char name[16] = "?";
 		km_rw(pcr + 0x988, &thread, 8, 0);	/* PcCurrentThread */
@@ -273,10 +327,15 @@ static int on_brk(void *ctx, uint32_t imm)
 		km_rw(trap + 0x148, &upc, 8, 0);	/* KTRAP_FRAME Pc */
 		km_rw(trap + 0x98, &usp, 8, 0);	/* KTRAP_FRAME Sp */
 		name[15] = 0;
-		printf("user mode: the first program is ready to run: %s, thread %#llx, pc %#llx, sp %#llx\n", name,
+		printf("user mode: a thread of %s starts, thread %#llx, pc %#llx, sp %#llx\n", name,
 		       (unsigned long long)thread, (unsigned long long)upc, (unsigned long long)usp);
-		printf("(programs run in the VM, which is the next step; stopping here)\n");
-		exit(0);
+		if (getenv("LIBEROXS_VERBOSE")) {
+			uint64_t base = sym("PspSystemDllBase"), entry = sym("PspSystemDllEntryPoint");
+			fprintf(stderr, "kstart: PspSystemDllBase %#llx, PspSystemDllEntryPoint %#llx\n",
+				(unsigned long long)(base ? *(uint64_t *)base : 0), (unsigned long long)(entry ? *(uint64_t *)entry : 0));
+		}
+		ktrap_thread_user(ctx, trap);
+		return 1;
 	}
 	return ktrap_brk(ctx, imm);
 }
@@ -322,12 +381,17 @@ static void report(void)
 		slow[best].n = -slow[best].n;
 	}
 	for (int i = 0; i < 64; i++) if (slow[i].n < 0) slow[i].n = -slow[i].n;
+	fprintf(stderr, "memory: %ld groups done access by access where the host's own memory is\n", km_stats.taken);
 	fprintf(stderr, "memory: %ld mirrored (%ld write/execute flips, %ld copies of code), %ld removed (%ld address-space switches), %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
 		km_stats.mirrored, km_stats.flips, km_stats.copies, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
 		ktrap_stats.delivered, ktrap_stats.resumed);
 	fprintf(stderr, "interrupts: %ld timer, %ld taken, %ld waited for the kernel's code\nemulated: mrs %ld, msr %ld, msr #imm %ld, sys %ld, wfi %ld, eret %ld; debug prints %ld\n",
 		kirq_stats.timer, kirq_stats.taken, kirq_stats.deferred,
 		ksys_stats.mrs, ksys_stats.msr, ksys_stats.msr_imm, ksys_stats.sys, ksys_stats.wfi, ksys_stats.eret, ksys_stats.brk_print);
+	fprintf(stderr, "user mode: %ld entries to the VM, %ld returns from the kernel; %ld system calls, %ld page faults, %ld other exceptions, "
+		"%ld interrupts (%ld stops of the VM)\n", kuser_stats.entries, ktrap_stats.to_user, kuser_stats.svc, kuser_stats.aborts,
+		kuser_stats.other, kuser_stats.irqs, kuser_stats.kicks);
+	kuser_report();
 }
 
 int main(int argc, char **argv)
@@ -345,6 +409,7 @@ int main(int argc, char **argv)
 	ksys_on_tlbi = getenv("LIBEROXS_CHECK") ? tlbi_checked : km_tlbi;
 	ksys_on_msr = getenv("LIBEROXS_CHECK") ? msr_checked : km_msr;
 	ksys_on_brk = on_brk;
+	ksys_on_at = km_at;
 	/* the CPU the kernel sees: an Apple core, with what this Mac's M-series has
 	 * (sysctl hw.optional.arm): CSV2/CSV3 (no Meltdown, so no KVA shadow), DIT,
 	 * LSE atomics, AES/SHA/CRC32; 48-bit physical addresses, 16-bit ASIDs, 4 KiB granule */
@@ -439,8 +504,13 @@ int main(int argc, char **argv)
 			{ "drivers/storage/mountmgr/mountmgr.sys", "mountmgr.sys", "MountMgr", "System Bus Extender" },
 			{ "drivers/storage/class/ramdisk/ramdisk.sys", "ramdisk.sys", "RamDisk", NULL },
 			{ "drivers/filesystems/ntfs_new/ntfs.sys", "ntfs.sys", "Ntfs", "Boot File System" },
+			/* boot drivers (Start 0) whose DriverEntry others rely on: loaded later as
+			 * a mere import, ndis.sys would never set up its lists. TODO: every Start 0
+			 * service in the hive, as a boot loader does (plan 3.x). */
+			{ "drivers/network/ndis/ndis.sys", "ndis.sys", "Ndis", "NDIS Wrapper" },
+			{ "drivers/network/netio/netio.sys", "netio.sys", "Netio", "NDIS Wrapper" },
 		};
-		int nmods = boot.ArcBootDevice ? 6 : 3;
+		int nmods = boot.ArcBootDevice ? 8 : 3;
 		for (int i = 0; i < nmods; i++) {
 			char rel[96];
 			snprintf(path, sizeof path, "%s/%s", out, mods[i].file);
@@ -467,6 +537,8 @@ int main(int argc, char **argv)
 	}
 	load_syms(argv[2]);
 	*(uint32_t *)sym("KeBugCheckEx") = KSYS_BRK_BUGCHECK;	/* before the code goes read-only */
+	kx_targets.trap_return = sym("KiTrapReturn");	/* it reads x18: the host returns to user mode instead */
+	*(uint32_t *)kx_targets.trap_return = KTRAP_BRK_TRAP_RETURN;
 	ksys_on_bugcheck = on_bugcheck;
 	if (pe_protect(&k)) { perror("protect"); return 1; }
 	for (uint32_t i = 0; i < k.nsections; i++) {	/* and the same in the boot tables */
@@ -504,9 +576,18 @@ int main(int argc, char **argv)
 	kx_targets.handler = sym("KiArm64HandleSynchronousException");
 	kx_targets.restore_irql = sym("KiRestoreTrapFrameIrql");
 	kx_targets.pcr_ptr = sym("KeArm64CurrentPcr");
+	kx_targets.thread_startup_exit = sym("KiArm64ThreadStartupExit");
+	kx_targets.irq_dispatch = sym("KiArm64InterruptDispatchOnIsrStack");
+	kx_targets.irq_save_debug = sym("KiArm64SaveIrqUserDebugState");
+	kx_targets.irq_load_debug = sym("KiArm64LoadIrqUserDebugState");
+	kuser_verbose = getenv("LIBEROXS_VERBOSE") != NULL;
+	if (strcmp(getenv("LIBEROXS_VM") ? getenv("LIBEROXS_VM") : "", "none"))
+		kuser_init(ram, RAM_FIRST_PAGE << 12, RAM_BYTES);
 	void (*start)(liberoxs_boot *) = (void *)sym("LiberoxsStartKernel");
 	atexit(report);
 	start(&boot);
 	printf("LiberoxsStartKernel returned\n");
 	return 0;
 }
+
+void kstart_backtrace(uint64_t fp) { backtrace_from(fp); }

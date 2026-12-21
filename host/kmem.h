@@ -69,6 +69,8 @@ int km_check(const char **what, uint64_t *where);
 void km_msr(uint32_t enc, uint64_t old, uint64_t value);
 /* the kernel ran a TLBI */
 void km_tlbi(uint32_t insn, uint64_t xt);
+/* AT S1E1R/W: the PAR_EL1 value */
+uint64_t km_at(uint32_t insn, uint64_t va);
 /* why km_fault said no, for the report */
 extern char km_why[200];
-extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches, copies; } km_stats;
+extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches, copies, taken; } km_stats;

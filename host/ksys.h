@@ -29,4 +29,6 @@ extern uint64_t ksys_pc;
 extern void (*ksys_on_msr)(uint32_t enc, uint64_t old, uint64_t value);
 /* called for each TLBI the kernel runs: the instruction and its register */
 extern void (*ksys_on_tlbi)(uint32_t insn, uint64_t xt);
+/* called for each AT S1E1R/W: returns the PAR_EL1 value (bit 0 set: no translation) */
+extern uint64_t (*ksys_on_at)(uint32_t insn, uint64_t va);
 #define KSYS_BRK_BUGCHECK 0xD4224680u

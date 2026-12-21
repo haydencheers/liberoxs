@@ -14,6 +14,7 @@ _kx_sync_trampoline:
 	add	x16, x16, _kx_targets@PAGEOFF
 	ldr	x16, [x16]			// KiArm64HandleSynchronousException
 	blr	x16
+	mov	x19, sp				// the context, where it is now: a first win32k call moves the stack
 	cbz	x0, 2f
 	ldr	x20, [x19, #0x138]		// TrapFramePointer
 	ldrb	w0, [x20, #4]			// TfSavedIrql
@@ -30,3 +31,80 @@ _kx_sync_trampoline:
 	brk	#0x5ec1				// resume from the frames
 2:	mov	x0, x19
 	brk	#0x5ec2				// the kernel could not handle it
+
+// A thread's first way to user mode (KiThreadStartup after its system routine):
+// x0 = trap frame, x1 = exception frame. KiArm64ThreadStartupExit, the IRQL as
+// KiTrapReturn restores it, then the host takes the frames to the VM.
+	.p2align 2
+	.globl _kx_thread_user
+_kx_thread_user:
+	mov	x19, x0
+	mov	x20, x1
+	adrp	x16, _kx_targets@PAGE
+	add	x16, x16, _kx_targets@PAGEOFF
+	ldr	x16, [x16, #24]			// KiArm64ThreadStartupExit
+	blr	x16
+	ldrb	w0, [x19, #4]			// TfSavedIrql
+	adrp	x16, _kx_targets@PAGE
+	add	x16, x16, _kx_targets@PAGEOFF
+	ldr	x17, [x16, #16]
+	ldr	x17, [x17]
+	ldrb	w1, [x17, #0x38]		// PcCurrentIrql
+	cmp	w0, w1
+	b.eq	1f
+	ldr	x16, [x16, #8]			// KiRestoreTrapFrameIrql
+	blr	x16
+1:	brk	#0x5ec3
+
+// An IRQ taken in user mode, as KiArm64PermVectorIrqLowerA64_Handler does it
+// after saving the frame: x0 = the IRQ frame on the kernel stack.
+	.p2align 2
+	.globl _kx_irq_trampoline
+_kx_irq_trampoline:
+	mov	x19, x0
+	adrp	x16, _kx_targets@PAGE
+	add	x16, x16, _kx_targets@PAGEOFF
+	ldr	x16, [x16, #40]			// KiArm64SaveIrqUserDebugState
+	blr	x16
+	mov	w0, #9
+	mov	x1, x19
+	adrp	x16, _kx_targets@PAGE
+	add	x16, x16, _kx_targets@PAGEOFF
+	ldr	x16, [x16, #32]			// KiArm64InterruptDispatchOnIsrStack
+	blr	x16
+	mov	x19, sp				// the frame, where it is now (as for the sync context)
+	mov	x0, x19
+	adrp	x16, _kx_targets@PAGE
+	add	x16, x16, _kx_targets@PAGEOFF
+	ldr	x16, [x16, #48]			// KiArm64LoadIrqUserDebugState
+	blr	x16
+	mov	x0, x19
+	brk	#0x5ec4
+
+// kx_enter(at, fn): continue at fn with sp = x0 = at (the frame on the kernel stack)
+	.p2align 2
+	.globl _kx_enter
+_kx_enter:
+	mov	sp, x0
+	mov	x29, #0
+	mov	x30, #0
+	br	x1
+
+// KiTrapReturn(TrapFrame, ExceptionFrame), called from the kernel's C code: the
+// IRQL as it restores it, then the host returns to the frames (brk #0x5ec6).
+	.p2align 2
+	.globl _kx_trap_return
+_kx_trap_return:
+	mov	x19, x0
+	mov	x20, x1
+	ldrb	w0, [x19, #4]			// TfSavedIrql
+	adrp	x16, _kx_targets@PAGE
+	add	x16, x16, _kx_targets@PAGEOFF
+	ldr	x17, [x16, #16]
+	ldr	x17, [x17]
+	ldrb	w1, [x17, #0x38]		// PcCurrentIrql
+	cmp	w0, w1
+	b.eq	1f
+	ldr	x16, [x16, #8]			// KiRestoreTrapFrameIrql
+	blr	x16
+1:	brk	#0x5ec6

@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// liberoxs: run user mode in a Hypervisor.framework VM.
+//
+// The kernel stays in this process; only user mode runs in the VM. The VM's
+// physical memory is the kernel's RAM, at the same physical addresses, so the
+// page tables LiberNT builds for a process (in that RAM) are the VM's TTBR0 as
+// they are. TTBR1 holds one page of the host's: a vector table whose every
+// entry is an HVC, so whatever takes the thread out of user mode (a system
+// call, a fault, an interrupt) stops the VM with the user registers untouched
+// and ELR/SPSR/ESR/FAR set by the CPU. The host hands that to the kernel as the
+// CPU would have (ktrap.c), and the kernel's way back to user mode comes here.
+//
+// Entering goes through a stub at EL1 in the same page that flushes the TLB
+// and I-cache (the kernel changed the tables or code from outside the VM) and
+// ERETs to the thread. The timer stops the VM with hv_vcpus_exit.
+#include "kuser.h"
+#include "ksys.h"
+#include "kmem.h"
+#include <Hypervisor/Hypervisor.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/ucontext.h>
+
+struct kuser_stats kuser_stats;
+int kuser_verbose;
+volatile int kuser_in_guest;
+
+#define SHIM_IPA	0x10000000ULL	/* below RAM (which starts at 1 GiB) */
+#define SHIM_SIZE	0x8000ULL
+#define SHIM_VA		0xFFFFFFFFFFFFF000ULL	/* the last page of TTBR1's range */
+#define STUB_OFF	0x800
+#define ATTR_NORMAL	0	/* AttrIndx of Normal write-back memory in NT's MAIR */
+#define NT_MAIR		0x444400FF444400FFULL	/* ARM64_NT_MAIR_VALUE (ke/arm64/boot.c) */
+
+static hv_vcpu_t vcpu;
+static hv_vcpu_exit_t *vexit;
+static int ready;
+static kuser_regs cur;		/* the thread in user mode */
+static uint64_t cur_kernel_sp;
+static uint8_t host_stack[256 << 10] __attribute__((aligned(16)));
+
+#define HV(x) do { hv_return_t r_ = (x); if (r_ != HV_SUCCESS) { \
+	fprintf(stderr, "kuser: %s failed: 0x%x\n", #x, (unsigned)r_); exit(70); } } while (0)
+
+static uint64_t kreg(uint32_t op1, uint32_t crn, uint32_t crm, uint32_t op2)
+{
+	return *ksys_reg(KSYS_ENC(3, op1, crn, crm, op2));
+}
+
+int kuser_init(void *ram, uint64_t ram_phys, uint64_t ram_bytes)
+{
+	hv_vm_config_t cfg = hv_vm_config_create();
+	uint32_t max_ipa = 0;
+	hv_vm_config_get_max_ipa_size(&max_ipa);
+	if (max_ipa >= 36) hv_vm_config_set_ipa_size(cfg, 36);
+	hv_return_t r = hv_vm_create(cfg);
+	if (r != HV_SUCCESS) {
+		fprintf(stderr, "kuser: no VM (hv_vm_create 0x%x)%s\n", (unsigned)r,
+			r == HV_DENIED ? ": kstart needs the com.apple.security.hypervisor entitlement" : "");
+		return 0;
+	}
+	HV(hv_vm_map(ram, ram_phys, ram_bytes, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC));
+
+	/* the host's page: TTBR1 tables (L0..L3, 4 KiB granule) and the code */
+	uint8_t *shim = mmap(NULL, SHIM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (shim == MAP_FAILED) { perror("kuser: shim"); return 0; }
+	uint64_t *t = (uint64_t *)shim;
+	for (int l = 0; l < 3; l++)	/* L0, L1, L2: a table in the last slot */
+		t[l * 512 + (l == 0 ? 255 : 511)] = (SHIM_IPA + (l + 1) * 0x1000) | 3;
+	t[3 * 512 + 511] = (SHIM_IPA + 0x4000) | 3 | (ATTR_NORMAL << 2) | (3 << 8) | (1 << 10) |
+			   (1ULL << 7) /* EL1 read-only */ | (1ULL << 54) /* UXN */;
+	uint32_t *code = (uint32_t *)(shim + 0x4000);
+	for (int i = 0; i < 16; i++) {	/* vector i: hvc #i; b . */
+		code[i * 32] = 0xD4000002 | (i << 5);
+		code[i * 32 + 1] = 0x14000000;
+	}
+	static const uint32_t stub[] = {
+		0xD508871F,	/* tlbi vmalle1 */
+		0xD5033B9F,	/* dsb ish */
+		0xD508751F,	/* ic iallu */
+		0xD5033B9F,	/* dsb ish */
+		0xD5033FDF,	/* isb */
+		0xD69F03E0,	/* eret */
+	};
+	memcpy((uint8_t *)code + STUB_OFF, stub, sizeof stub);
+	HV(hv_vm_map(shim, SHIM_IPA, SHIM_SIZE, HV_MEMORY_READ | HV_MEMORY_EXEC));
+
+	HV(hv_vcpu_create(&vcpu, &vexit, NULL));
+	uint64_t mmfr0 = 0;
+	HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ID_AA64MMFR0_EL1, &mmfr0));
+	if (((mmfr0 >> 28) & 0xF) == 0xF) {
+		fprintf(stderr, "kuser: the VM's CPU has no 4 KiB pages (ID_AA64MMFR0_EL1 %#llx)\n", (unsigned long long)mmfr0);
+		return 0;
+	}
+	ready = 1;
+	return 1;
+}
+
+/* the kernel's settings, read again each entry: they are the kernel's to change */
+static void load_system(void)
+{
+	uint64_t tcr = kreg(0, 2, 0, 2);
+	/* the kernel's TCR (T0SZ, 4 KiB granules, cacheability), with the
+	 * physical size the VM has and 8-bit ASIDs from TTBR0 */
+	tcr &= ~((7ULL << 32) | (1ULL << 22) | (1ULL << 36));
+	tcr |= 1ULL << 32;	/* IPS: 36 bits */
+	uint64_t sctlr = kreg(0, 1, 0, 0) | 1 | (1 << 2) | (1 << 12);	/* M, C, I */
+	sctlr &= ~(1ULL << 1);	/* no alignment checks */
+	uint64_t mair = kreg(0, 10, 2, 0);
+	static int said;
+	if (kuser_verbose && !said++) fprintf(stderr, "kuser: the kernel's MAIR_EL1 is %#llx\n", (unsigned long long)mair);
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_MAIR_EL1, mair ? mair : NT_MAIR));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TCR_EL1, tcr));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TTBR0_EL1, kreg(0, 2, 0, 0) & 0x0000FFFFFFFFFFFEULL));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TTBR1_EL1, SHIM_IPA));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SCTLR_EL1, sctlr));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_CPACR_EL1, 3ULL << 20));	/* FP/SIMD at EL0 */
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_CNTKCTL_EL1, kreg(0, 14, 1, 0) | 2));	/* EL0 reads CNTVCT */
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_VBAR_EL1, SHIM_VA));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TPIDRRO_EL0, 0));	/* the processor number */
+}
+
+static void put_regs(const kuser_regs *r)
+{
+	for (int i = 0; i < 31; i++) HV(hv_vcpu_set_reg(vcpu, HV_REG_X0 + i, r->x[i]));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SP_EL0, r->sp));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, r->pc));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SPSR_EL1, r->pstate & ~0x1FULL));	/* EL0t */
+	HV(hv_vcpu_set_reg(vcpu, HV_REG_PC, SHIM_VA + STUB_OFF));
+	HV(hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3C5));	/* EL1h, masked */
+	HV(hv_vcpu_set_reg(vcpu, HV_REG_FPCR, r->fpcr));
+	HV(hv_vcpu_set_reg(vcpu, HV_REG_FPSR, r->fpsr));
+	for (int i = 0; i < 32; i++) {
+		hv_simd_fp_uchar16_t q;
+		memcpy(&q, r->v[i], 16);
+		HV(hv_vcpu_set_simd_fp_reg(vcpu, HV_SIMD_FP_REG_Q0 + i, q));
+	}
+}
+
+/* the registers as the thread left them; pc and pstate from the CPU (for an
+ * interrupted thread) or from ELR/SPSR (for one that took an exception) */
+static void get_regs(kuser_regs *r, int exception)
+{
+	uint64_t v;
+	for (int i = 0; i < 31; i++) HV(hv_vcpu_get_reg(vcpu, HV_REG_X0 + i, &r->x[i]));
+	HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SP_EL0, &r->sp));
+	if (exception) {
+		HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, &r->pc));
+		HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SPSR_EL1, &r->pstate));
+	} else {
+		HV(hv_vcpu_get_reg(vcpu, HV_REG_PC, &r->pc));
+		HV(hv_vcpu_get_reg(vcpu, HV_REG_CPSR, &r->pstate));
+	}
+	HV(hv_vcpu_get_reg(vcpu, HV_REG_FPCR, &v)); r->fpcr = (uint32_t)v;
+	HV(hv_vcpu_get_reg(vcpu, HV_REG_FPSR, &v)); r->fpsr = (uint32_t)v;
+	for (int i = 0; i < 32; i++) {
+		hv_simd_fp_uchar16_t q;
+		HV(hv_vcpu_get_simd_fp_reg(vcpu, HV_SIMD_FP_REG_Q0 + i, &q));
+		memcpy(r->v[i], &q, 16);
+	}
+}
+
+static __attribute__((noreturn)) void run(void)
+{
+	put_regs(&cur);
+	for (;;) {
+		load_system();
+		if (kirq_poll() && !(cur.pstate & 0x80)) {
+			kuser_stats.irqs++;
+			ktrap_user_irq(&cur, cur_kernel_sp);
+		}
+		kuser_stats.entries++;
+		kuser_in_guest = 1;
+		hv_return_t r = hv_vcpu_run(vcpu);
+		kuser_in_guest = 0;
+		if (r != HV_SUCCESS) { fprintf(stderr, "kuser: hv_vcpu_run failed: 0x%x\n", (unsigned)r); exit(70); }
+		uint64_t cpsr = 0, pc = 0;
+		HV(hv_vcpu_get_reg(vcpu, HV_REG_CPSR, &cpsr));
+		HV(hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc));
+		if (vexit->reason == HV_EXIT_REASON_CANCELED) {
+			kuser_stats.kicks++;
+			if ((cpsr & 0xF) == 0) get_regs(&cur, 0);	/* else still in the stub: run it again */
+			put_regs(&cur);
+			continue;
+		}
+		if (vexit->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
+			HV(hv_vcpu_set_vtimer_mask(vcpu, true));
+			continue;
+		}
+		uint64_t syn = vexit->exception.syndrome;
+		if (vexit->reason != HV_EXIT_REASON_EXCEPTION || (syn >> 26) != 0x16) {
+			fprintf(stderr, "kuser: the VM stopped for reason %u, syndrome %#llx, at pc %#llx (cpsr %#llx), "
+				"address %#llx (IPA %#llx)\n", vexit->reason, (unsigned long long)syn, (unsigned long long)pc,
+				(unsigned long long)cpsr, (unsigned long long)vexit->exception.virtual_address,
+				(unsigned long long)vexit->exception.physical_address);
+			exit(70);
+		}
+		unsigned vec = syn & 0xFFFF;
+		uint64_t esr = 0, far = 0;
+		get_regs(&cur, 1);
+		HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ESR_EL1, &esr));
+		HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_FAR_EL1, &far));
+		if (vec == 8) {	/* synchronous, from EL0 */
+			uint32_t ec = (uint32_t)(esr >> 26);
+			if (ec == 0x15) kuser_stats.svc++;
+			else if (ec == 0x20 || ec == 0x24) kuser_stats.aborts++;
+			else kuser_stats.other++;
+			if (kuser_verbose) {
+				uint64_t ttbr0 = 0, tcr = 0;
+				HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TTBR0_EL1, &ttbr0));
+				HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TCR_EL1, &tcr));
+				fprintf(stderr, "kuser: exception ESR %#llx at pc %#llx, address %#llx (TTBR0 %#llx, TCR %#llx; the kernel's TTBR0 %#llx)\n",
+					(unsigned long long)esr, (unsigned long long)cur.pc, (unsigned long long)far,
+					(unsigned long long)ttbr0, (unsigned long long)tcr, (unsigned long long)kreg(0, 2, 0, 0));
+				if (ec == 0x20 || ec == 0x24) km_dump_walk(far);
+			}
+			ktrap_user_sync(&cur, cur_kernel_sp, (uint32_t)esr, far);
+		}
+		fprintf(stderr, "kuser: the thread took exception vector %u (ESR %#llx) at pc %#llx, address %#llx\n", vec,
+			(unsigned long long)esr, (unsigned long long)cur.pc, (unsigned long long)far);
+		exit(70);
+	}
+}
+
+void kuser_go(void *ctx, const kuser_regs *r, uint64_t kernel_sp)
+{
+	ucontext_t *uc = ctx;
+	if (!ready) {
+		fprintf(stderr, "kuser: user mode at pc %#llx, but there is no VM\n", (unsigned long long)r->pc);
+		exit(70);
+	}
+	cur = *r;
+	cur_kernel_sp = kernel_sp;
+	uc->uc_mcontext->__ss.__pc = (uint64_t)run;
+	uc->uc_mcontext->__ss.__sp = (uint64_t)(host_stack + sizeof host_stack);
+	uc->uc_mcontext->__ss.__fp = 0;
+	uc->uc_mcontext->__ss.__lr = 0;
+}
+
+void kuser_kick(void)
+{
+	if (kuser_in_guest) hv_vcpus_exit(&vcpu, 1);
+}
+
+void kuser_report(void)
+{
+	if (!ready) return;
+	fprintf(stderr, "user mode: the thread last at pc %#llx, pstate %#llx, sp %#llx%s; timer pending %d\n",
+		(unsigned long long)cur.pc, (unsigned long long)cur.pstate, (unsigned long long)cur.sp,
+		kuser_in_guest ? ", in the VM" : "", kirq_poll());
+}

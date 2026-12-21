@@ -131,6 +131,12 @@ static void set_add(uint64_t a, uint64_t base)
 	if (set[h] != a) { set[h] = a; nset++; }
 	sbase[h] = base;
 }
+static int set_has(uint64_t a)
+{
+	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
+		if (set[h] == a) return 1;
+	return 0;
+}
 static int set_del(uint64_t a)
 {
 	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
@@ -202,6 +208,16 @@ int km_present(uint64_t va)
 {
 	uint64_t pa;
 	return walk(va, &pa) != NULL;
+}
+
+/* AT S1E1R/W as the hardware answers it: the physical address (with the
+ * attribute index as Normal memory, inner shareable), or bit 0 for a fault */
+uint64_t km_at(uint32_t insn, uint64_t va)
+{
+	uint64_t pa, *e = walk(va, &pa);
+	(void)insn;
+	if (!e) return 1;
+	return (0xFFULL << 56) | (pa & KM_FRAME_MASK) | (3ULL << 7);
 }
 
 uint64_t km_entry(uint64_t va);
@@ -322,11 +338,19 @@ int km_fault(uint64_t va, int write, int exec)
 		prot &= exec ? ~VM_PROT_WRITE : ~VM_PROT_EXECUTE;
 		km_stats.flips++;
 	}
+	/* replace only a mirror of ours: a program's addresses (and the system
+	 * space) can be where macOS put the host's own memory, which stays */
 	mach_vm_address_t at = g;
 	vm_prot_t cur, max;
-	kern_return_t kr = mach_vm_remap(mach_task_self(), &at, G16, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+	int ours = set_has(g);
+	kern_return_t kr = mach_vm_remap(mach_task_self(), &at, G16, 0, VM_FLAGS_FIXED | (ours ? VM_FLAGS_OVERWRITE : 0), mach_task_self(),
 					 (mach_vm_address_t)km_va(base >> 12), FALSE, &cur, &max, VM_INHERIT_NONE);
 	if (kr == KERN_SUCCESS) kr = mach_vm_protect(mach_task_self(), g, G16, FALSE, prot);
+	if (kr != KERN_SUCCESS && !ours) {	/* the host's memory is there: this access by hand */
+		snprintf(km_why, sizeof km_why, "mirroring 0x%llx: %s (the host's memory is there)", (unsigned long long)g, mach_error_string(kr));
+		km_stats.taken++;
+		return km_xlate(va, write) ? 2 : 0;
+	}
 	if (kr != KERN_SUCCESS) { snprintf(km_why, sizeof km_why, "mirroring 0x%llx: %s", (unsigned long long)g, mach_error_string(kr)); return 0; }
 	set_add(g, base);
 	km_stats.mirrored++;

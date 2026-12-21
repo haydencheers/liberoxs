@@ -11,6 +11,7 @@
 // trampoline), the interrupt waits for the next emulated instruction.
 #include "kirq.h"
 #include "ksys.h"
+#include "kuser.h"
 #include <pthread.h>
 #include <signal.h>
 #include <sys/ucontext.h>
@@ -39,15 +40,14 @@ static int pending(void)
 	return 0;
 }
 
+static void latch_timer(void);
+
 /* the CPU taking an IRQ from EL1h, if the kernel can take one now */
 static void take(ucontext_t *uc)
 {
 	__typeof__(uc->uc_mcontext->__ss) *ss = &uc->uc_mcontext->__ss;
 	uint64_t *daif = ksys_daif();
-	if (timer_asserted() && !(t.pending[0] & (1u << TIMER_PPI))) {
-		__atomic_fetch_or(&t.pending[0], 1u << TIMER_PPI, __ATOMIC_SEQ_CST);
-		kirq_stats.timer++;
-	}
+	latch_timer();
 	if ((*daif & 0x80) || !pending()) return;
 	if (ss->__pc < t.code_lo || ss->__pc >= t.code_hi) { kirq_stats.deferred++; return; }
 	*ksys_reg(ELR_EL1) = ss->__pc;
@@ -55,6 +55,20 @@ static void take(ucontext_t *uc)
 	*daif = 0x3C0;
 	ss->__pc = t.vector;
 	kirq_stats.taken++;
+}
+
+static void latch_timer(void)
+{
+	if (timer_asserted() && !(t.pending[0] & (1u << TIMER_PPI))) {
+		__atomic_fetch_or(&t.pending[0], 1u << TIMER_PPI, __ATOMIC_SEQ_CST);
+		kirq_stats.timer++;
+	}
+}
+
+int kirq_poll(void)
+{
+	latch_timer();
+	return pending();
 }
 
 static void on_signal(int sig, siginfo_t *si, void *ctx)
@@ -71,8 +85,10 @@ static void *timer_thread(void *arg)
 	(void)arg;
 	for (;;) {
 		usleep(500);
-		if (timer_asserted() && !(t.pending[0] & (1u << TIMER_PPI)))
-			pthread_kill(kernel_thread, SIGUSR2);
+		if (timer_asserted() && !(t.pending[0] & (1u << TIMER_PPI))) {
+			if (kuser_in_guest) kuser_kick();	/* a signal cannot stop the VM */
+			else pthread_kill(kernel_thread, SIGUSR2);
+		}
 	}
 	return NULL;
 }

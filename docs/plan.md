@@ -10,53 +10,60 @@ VM, the same hybrid as linoxs.
 
 ## Where things stand
 
-**22 Dec 2026, evening.** R2's exit test is met: LiberNT's kernel starts
-completely as an ordinary macOS process, runs the rest of Windows' start-up
-from a disk image, and stops at the first program, `smss.exe`, only because
-programs need the VM.
+**22 Dec 2026, late.** R3 works in practice: Windows programs run in a
+Hypervisor.framework VM, and their system calls, page faults and interrupts
+go back to the kernel in the macOS process. Start-up runs on its own through
+the session manager, the Windows subsystem, logon and the services until the
+kernel sits in its idle loop.
 
-- `tools/run-kstart.sh` (Apple M4 Pro, 24 GB, macOS 26.7.3, otherwise idle;
-  one run, `time -p`): about 16 s from start to `smss.exe` [V]. It prints
-  `user mode: the first program is ready to run: smss.exe`.
-- On the way [V], from the kernel's own log:
-  - the boot disk is the liberoxs build's `LiberNT.img`: its NTFS volume
-    (1,471 MiB) goes into the kernel's RAM, and the kernel boots from it as a
-    RAM disk (`ramdisk(0)`), with LiberNT's own `ramdisk.sys` and `ntfs.sys`;
-  - the host loads `hal.dll`, `bootvid.dll`, `kdcom.dll` and the boot drivers
-    (`mountmgr`, `ramdisk`, `ntfs`) as LiberNT's boot loader would
-    (`host/kload.c`);
-  - Plug and Play then loads drivers from the disk itself: the display stack
-    (`dxgkrnl`, a headless 1024x768 software screen), keyboard, network;
-  - 43 address-space switches (processes), about 5,000 timer interrupts,
-    2,447 exceptions, all resumed.
-- Drivers on the disk must come from the liberoxs build: the normal build's
-  drivers read the shared-data page at its standard address
-  (`0xFFFFF78000000000`), which a macOS process cannot have. The whole image
-  is built in the liberoxs variant (`ninja liberntimg` in
-  `output-Clang-arm64-debug-liberoxs`, about 11 minutes for a full build).
-  None of the drivers checked uses x18 [V].
-- LiberNT patches: 8 (0008: no ACPI device when there are no ACPI tables),
-  plus 3 new files in `overlay/`. They re-apply cleanly onto the pinned commit.
-- Bugs found in my own code and fixed: kernel stacks overlapped (patch 0007);
-  a group mixing code and data could not run; cache maintenance on read-only
-  pages was refused.
-- Assertions the kernel reports, not yet looked into (none stops it):
-  `(EmptyRootPar & 1) == 0` once, `KiArm64EmptyUserRootPhysical != 0` once
-  per process (22). The second matters for the VM step.
-- Not checked: the user-mode start address the host prints for `smss.exe`
-  (`pc 0x484b0`) looks low for `ntdll`; the trap-frame offset it reads may be
-  wrong.
+- One 200 s run (`LIBEROXS_TIMEOUT=200 tools/run-kstart.sh`, Apple M4 Pro,
+  macOS 26.7.3) [V]: 17 programs start: `smss`, `autochk`, `csrss` (twice),
+  `wininit`, `winlogon`, `services`, `lsass`, `svchost` (several), `rpcss`,
+  `spoolsv`, `wlansvc`, `nlasvc`, `bfe`, `mpssvc`, `setup`, `rundll32`, and
+  LiberNT's `kdlogwatchdog`. About 338,000 system calls, 20,500 page faults and 13,700 interrupts come back from the VM in that time. No program hit an exception the
+  kernel had to dispatch, and the kernel did not crash.
+- How it works (`host/kuser.c`): the VM's memory is the kernel's RAM at the
+  same physical addresses, so the VM uses each process's own page tables
+  directly. A 32 KiB shim holds the exception vectors; every exception from
+  the program leaves the VM (`hvc`), and the host builds the frame the
+  kernel's own exception code expects. Returns to user mode are taken over
+  from the kernel (`KiTrapReturn` and friends need x18, which macOS clears).
+- Fixed on the way: address translation (`AT`) now walks the kernel's tables
+  (the `KiArm64EmptyUserRootPhysical` assertions are gone); the memory-type
+  register (MAIR) the kernel never sets; program addresses that collide with
+  the host's own memory fall back to access-by-access; win32k moving a
+  thread's kernel stack; the 32-bit SPSR in the trap frame; the kernel's
+  floating-point registers were zeroed after each kernel exception; the
+  emulator learned `LD1`-`LD4`/`ST1`-`ST4`; `ndis.sys` and `netio.sys` now
+  load as boot drivers (`ndis.sys` loaded later as a mere import never ran
+  its `DriverEntry`, and crashed).
+- LiberNT patches: 9 (0009: the highest user address below 64 TiB in the NDK
+  header too; with the old value, every process put `ntdll` somewhere else).
+  Only `ntoskrnl` was rebuilt with it; rebuild the whole image
+  (`ninja liberntimg`) before trusting drivers or `ntdll` built from that
+  header.
+- Not yet solid:
+  - in one run of four with the same code, a kernel worker looped on a bad image pointer in
+    `RtlImageNtHeaderEx` (address made of instruction bytes); not seen again
+    in three runs since. Possibly a race; not understood.
+  - the VM is stopped by the timer only rarely (0-14 times per run), so a
+    program that spins without system calls is not yet proven to be
+    preempted.
+  - speed: 1.3 to 2 million 16 KiB groups per run go access-by-access because the
+    host's own memory sits at those addresses, and the kernel spends much of
+    its time there.
+  - `tcpip.sys` and `nwifi.sys` do not load: they import BCrypt functions
+    `cng.sys` does not export (an upstream gap; documented, not reported).
 
 **Next session starts here.**
 
-1. R3, the first Windows program: run `smss.exe`'s thread in a
-   Hypervisor.framework VM (as linoxs runs Linux programs), with system calls
-   coming back to the kernel in this process.
-2. Look into `KiArm64EmptyUserRootPhysical != 0` (each new process) first.
-3. A writable disk that keeps its changes (task 2.4): the RAM disk is lost at
-   exit.
-4. Speed: the host spends most of the 16 s in the macOS kernel (`sys` time),
-   mapping and unmapping 16 KiB groups.
+1. R4: a console. Find how `cmd.exe` would start (winlogon, a shell) and
+   connect the Windows console to the macOS terminal.
+2. A spin-loop test program to prove the timer stops the VM.
+3. Speed: fewer access-by-access groups (move the host's own memory out of
+   the way, e.g. reserve the program address range at start-up).
+4. Load every Start 0 service from the hive as a boot loader does, not a
+   fixed list.
 
 ## R1: the kernel starts in a macOS process
 
@@ -109,12 +116,12 @@ manager would be, runs in the VM and prints through the kernel
 
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
-| 3.1 | VM and EL1 shim from linoxs: guest RAM = the "physical memory" file; the VM's TTBR0 = the process's NVS root table (no shadow tables) | Claude | R2 | to do |
-| 3.2 | System calls: `svc` in the VM → shim → host → NT system call dispatcher with a trap frame; return to the program | Claude | 3.1 | to do |
-| 3.3 | Page faults from the program → NVS fault handler; exceptions → user-mode SEH dispatch (`KiUserExceptionDispatcher`) | Claude | 3.2 | to do |
+| 3.1 | VM and EL1 shim from linoxs: guest RAM = the "physical memory" file; the VM's TTBR0 = the process's NVS root table (no shadow tables) | Claude | R2 | done (`host/kuser.c`) |
+| 3.2 | System calls: `svc` in the VM → shim → host → NT system call dispatcher with a trap frame; return to the program | Claude | 3.1 | done |
+| 3.3 | Page faults from the program → NVS fault handler; exceptions → user-mode SEH dispatch (`KiUserExceptionDispatcher`) | Claude | 3.2 | done (faults [V]; SEH dispatch not yet exercised) |
 | 3.4 | The mirror: the program's memory at its own addresses in the macOS process, mapped on first touch, lazy switch, prepared copies (spike parts 1-3); groups that are not contiguous handled by doing the access in the fault handler | Claude | 3.1 | to do |
 | 3.4b | NVS frame allocator: user pages in contiguous, aligned groups of four, so every group can be mirrored (a hook in NVS's core) | Claude | 3.4 | demand-zero pages done early (patch 0001 + `umframes.c`; NVS tests pass; 32 of 32 groups in `spikes/nvs-vm`); other page kinds and memory pressure to do |
-| 3.5 | Process and thread creation, APCs, user-mode callbacks, attaching to another process (`KeStackAttachProcess`) switching the mirror | Claude | 3.4 | to do |
+| 3.5 | Process and thread creation, APCs, user-mode callbacks, attaching to another process (`KeStackAttachProcess`) switching the mirror | Claude | 3.4 | works for start-up's 17 programs; not tested on its own |
 | 3.6 | Test set: system call speed, fault speed, mirror correctness | Claude | 3.5 | to do |
 
 ## R4: a Windows command line
@@ -125,7 +132,7 @@ LiberNT's own console tests pass.
 
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
-| 4.1 | `smss`, `csrss`, `services`, `lsass` starting; fix what breaks | Claude | R3 | to do |
+| 4.1 | `smss`, `csrss`, `services`, `lsass` starting; fix what breaks | Claude | R3 | they start and run to idle [V] |
 | 4.2 | Console: the Windows console connected to the macOS terminal (keys in, text out, window size) | Claude | 4.1 | to do |
 | 4.3 | A command `liberoxs run <program>` that starts one program and returns its exit code | Claude | 4.2 | to do |
 | 4.4 | Sharing a Mac folder as a drive | Claude | 4.1 | to do |

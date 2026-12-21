@@ -28,6 +28,7 @@ static uint64_t *xr(ucontext_t *uc, int r, int sp)
 static uint8_t *vr(ucontext_t *uc, int r) { return (uint8_t *)&uc->uc_mcontext->__ns.__v[r]; }
 
 static kemul_xlate_fn xlate;
+uint64_t kemul_fault_va;
 
 /* copy between the kernel's address va and buf, a 4 KiB page at a time */
 static int mem(uint64_t va, void *buf, unsigned n, int write)
@@ -37,7 +38,7 @@ static int mem(uint64_t va, void *buf, unsigned n, int write)
 		unsigned chunk = 4096 - (va & 4095);
 		if (chunk > n) chunk = n;
 		uint8_t *p = xlate(va, write);
-		if (!p) return 0;
+		if (!p) { kemul_fault_va = va; return 0; }	/* as the CPU reports it: the page that failed */
 		if (write) memcpy(p, b, chunk); else memcpy(b, p, chunk);
 		va += chunk; b += chunk; n -= chunk;
 	}
@@ -169,6 +170,39 @@ static int exclusive(ucontext_t *uc, uint32_t insn, uint64_t va)
 	return 1;
 }
 
+/* LD1-LD4 / ST1-ST4 (multiple structures), no offset or post-index */
+static int simd_multiple(ucontext_t *uc, uint32_t insn, uint64_t base)
+{
+	static const int8_t rpt[16] = { 1, -1, 4, -1, 1, -1, 3, 1, 1, -1, 2, -1, -1, -1, -1, -1 };
+	static const int8_t selem[16] = { 4, -1, 1, -1, 3, -1, 1, 1, 2, -1, 1, -1, -1, -1, -1, -1 };
+	unsigned opcode = (insn >> 12) & 15, size = (insn >> 10) & 3, Q = (insn >> 30) & 1, L = (insn >> 22) & 1;
+	int rt = insn & 31, rn = (insn >> 5) & 31;
+	if (rpt[opcode] < 0 || (size == 3 && !Q && selem[opcode] > 1)) return -1;
+	unsigned ebytes = 1u << size, elements = (Q ? 16 : 8) / ebytes, total = 0;
+	uint8_t regs[4][16];
+	int nregs = rpt[opcode] * selem[opcode];
+	for (int i = 0; i < nregs; i++) memcpy(regs[i], vr(uc, (rt + i) & 31), 16);
+	uint64_t va = base;
+	for (int r = 0; r < rpt[opcode]; r++)
+		for (unsigned e = 0; e < elements; e++)
+			for (int s = 0; s < selem[opcode]; s++) {
+				uint8_t *el = regs[r + s] + e * ebytes;
+				if (!mem(va, el, ebytes, !L)) return 0;
+				va += ebytes;
+				total += ebytes;
+			}
+	if (L)
+		for (int i = 0; i < nregs; i++) {
+			if (!Q) memset(regs[i] + 8, 0, 8);
+			memcpy(vr(uc, (rt + i) & 31), regs[i], 16);
+		}
+	if (insn & (1u << 23)) {	/* post-index: by the size, or by Xm */
+		int rm = (insn >> 16) & 31;
+		*xr(uc, rn, 1) = base + (rm == 31 ? total : *xr(uc, rm, 0));
+	}
+	return 1;
+}
+
 int kemul_access(void *ctx, kemul_xlate_fn fn)
 {
 	ucontext_t *uc = ctx;
@@ -224,6 +258,8 @@ int kemul_access(void *ctx, kemul_xlate_fn fn)
 		r = exclusive(uc, insn, base);
 	} else if ((insn & 0x3B200C00) == 0x38200000) {	/* LSE atomics */
 		r = atomic_op(uc, insn, base);
+	} else if ((insn & 0xBFBF0000) == 0x0C000000 || (insn & 0xBFA00000) == 0x0C800000) {	/* LD1-4/ST1-4, multiple */
+		r = simd_multiple(uc, insn, base);
 	} else if ((insn & 0x3F200C00) == 0x19000000) {	/* STLUR / LDAPUR */
 		unsigned size = 1u << (insn >> 30), opc = (insn >> 22) & 3;
 		uint64_t va = base + sext((insn >> 12) & 0x1FF, 9);

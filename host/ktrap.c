@@ -11,7 +11,11 @@
 #include "ktrap.h"
 #include "kmem.h"
 #include "ksys.h"
+#include "kuser.h"
+
+void kstart_backtrace(uint64_t fp);	/* kstart.c: the frames from fp, named */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ucontext.h>
 
@@ -19,6 +23,10 @@ struct kx_targets kx_targets;
 struct ktrap_stats ktrap_stats;
 int ktrap_verbose;
 extern void kx_sync_trampoline(void);
+extern void kx_irq_trampoline(void);
+extern void kx_thread_user(void);
+extern void kx_trap_return(void);
+extern __attribute__((noreturn)) void kx_enter(uint64_t at, void (*fn)(void));
 
 /* ARM64_EARLY_SYNC_CONTEXT (ntos/ke/arm64/trapc.c), then the host's own save area */
 #define CTX_SIZE	0x580
@@ -33,6 +41,10 @@ extern void kx_sync_trampoline(void);
 #define C_PSTATE	0x130
 #define C_TRAP_PTR	0x138
 #define C_EXC_PTR	0x140
+#define C_VFP		0x360	/* KARM64_VFP_STATE: Link, Fpcr, Fpsr, q0..q31 */
+#define C_FPCR		0x368
+#define C_FPSR		0x36C
+#define C_NEON		0x370
 #define H_X19		(CTX_SIZE + 0x000)	/* x19..x28 */
 #define H_FPCR		(CTX_SIZE + 0x050)
 #define H_FPSR		(CTX_SIZE + 0x054)
@@ -40,6 +52,7 @@ extern void kx_sync_trampoline(void);
 #define FRAME_SIZE	(CTX_SIZE + 0x260)
 /* KTRAP_FRAME and KEXCEPTION_FRAME (ksarm64.h) */
 #define TF_SAVED_IRQL	0x04
+#define TF_RESERVED	0x04	/* (0x4D50 << 16) | PreviousMode << 8 | SavedIrql */
 #define TF_VFP		0x10
 #define TF_SPSR		0x90
 #define TF_SP		0x98
@@ -52,6 +65,27 @@ extern void kx_sync_trampoline(void);
 #define EX_FP		0xb0
 #define EX_LR		0xb8
 #define EX_SIZE		0xc0
+#define EX_LENGTH	0xc8	/* KEXCEPTION_FRAME_LENGTH */
+/* the IRQ frame of KiArm64PermVectorIrqLowerA64_Handler (trapvec.S) */
+#define IRQ_SIZE	0x3D0
+#define IRQ_X0		0x00	/* x0..x19 */
+#define IRQ_X20		0xA0
+#define IRQ_FP		0xB0
+#define IRQ_ELR		0xC0
+#define IRQ_SPSR	0xC8
+#define IRQ_SP		0xD0
+#define IRQ_NEON	0xE0
+#define IRQ_FPCR	0x2E0
+#define IRQ_FPSR	0x2E8
+#define IRQ_X22		0x2F0	/* x22..x28 */
+#define IRQ_COUNT	0x330
+/* KPCR and KTHREAD (ksarm64.h) */
+#define PC_CURRENT_THREAD 0x988
+#define TH_DEBUG_ACTIVE	0x03
+#define TH_INITIAL_STACK 0x28
+#define TH_TRAP_FRAME	0x88
+#define TH_TEB		0xe8
+#define TH_PREVIOUS_MODE 0x252
 
 #define U64(b, o) (*(uint64_t *)((b) + (o)))
 #define U32(b, o) (*(uint32_t *)((b) + (o)))
@@ -67,6 +101,18 @@ int ktrap_deliver(void *ctx, uint32_t esr, uint64_t far)
 	uint64_t spsr = 5 | (ss->__cpsr & 0xF0000000u) | *daif;	/* EL1h */
 
 	if (!kx_targets.handler) return 0;
+	static uint64_t last_far, last_pc;
+	static long same;
+	if (far == last_far && ss->__pc == last_pc) {
+		if (++same == 1000) {	/* the kernel says it fixed this, and it faults again */
+			fprintf(stderr, "ktrap: the same exception 1000 times: ESR 0x%08x at pc 0x%llx (lr 0x%llx), address 0x%llx; TTBR0 0x%llx\n",
+				esr, (unsigned long long)ss->__pc, (unsigned long long)ss->__lr, (unsigned long long)far,
+				(unsigned long long)*ksys_reg(KSYS_ENC(3, 0, 2, 0, 0)));
+			km_dump_walk(far);
+			fprintf(stderr, "ktrap: why the host could not do it: %s\n", km_why);
+			kstart_backtrace(ss->__fp);
+		}
+	} else { last_far = far; last_pc = ss->__pc; same = 0; }
 	if (ktrap_verbose)
 		fprintf(stderr, "ktrap: exception ESR 0x%08x at pc 0x%llx (lr 0x%llx), address 0x%llx\n", esr,
 			(unsigned long long)ss->__pc, (unsigned long long)ss->__lr, (unsigned long long)far);
@@ -86,6 +132,9 @@ int ktrap_deliver(void *ctx, uint32_t esr, uint64_t far)
 	U32(f, H_FPCR) = ns->__fpcr;
 	U32(f, H_FPSR) = ns->__fpsr;
 	memcpy(f + H_V, ns->__v, sizeof ns->__v);
+	U32(f, C_FPCR) = ns->__fpcr;	/* what the vector saves (ARM64_SAVE_NEON) */
+	U32(f, C_FPSR) = ns->__fpsr;
+	memcpy(f + C_NEON, ns->__v, sizeof ns->__v);
 	if (!km_rw(at, f, sizeof f, 1)) return 0;
 
 	*ksys_reg(KSYS_ENC(3, 0, 4, 0, 1)) = ss->__pc;	/* ELR_EL1 */
@@ -100,41 +149,199 @@ int ktrap_deliver(void *ctx, uint32_t esr, uint64_t far)
 	return 1;
 }
 
-static int resume(ucontext_t *uc, uint64_t at)
+static uint64_t current_thread(void)
+{
+	uint64_t pcr = *(uint64_t *)kx_targets.pcr_ptr, thread = 0;
+	km_rw(pcr + PC_CURRENT_THREAD, &thread, 8, 0);
+	return thread;
+}
+
+/* the floating-point state a trap frame's VfpState says to restore */
+static void load_vfp(uint64_t v, uint32_t *fpcr, uint32_t *fpsr, uint8_t q[32][16])
+{
+	static uint8_t vfp[0x210];
+	uint64_t kind = 0;
+	if (v && km_rw(v, vfp, sizeof vfp, 0)) kind = U64(vfp, 0);
+	if (!v) { *fpcr = 0; *fpsr = 0; memset(q, 0, 512); return; }
+	*fpcr = U32(vfp, 8);
+	if (kind == 1 || kind == 2) {	/* a service frame: q8-q15 live, the rest zero */
+		for (int i = 0; i < 32; i++) if (i < 8 || i > 15) memset(q[i], 0, 16);
+		return;
+	}
+	*fpsr = U32(vfp, 12);
+	memcpy(q, vfp + 0x10, 512);
+}
+
+/* KiTrapReturn: return to what the trap and exception frames hold. f is the
+ * host's early context when there is one (x19-x28 without an exception frame). */
+static int resume_frames(ucontext_t *uc, uint64_t tfp, uint64_t exp, const uint8_t *f)
 {
 	__typeof__(uc->uc_mcontext->__ss) *ss = &uc->uc_mcontext->__ss;
 	__typeof__(uc->uc_mcontext->__ns) *ns = &uc->uc_mcontext->__ns;
-	static uint8_t f[FRAME_SIZE], tf[TF_SIZE], ex[EX_SIZE], vfp[0x210];
-	if (!km_rw(at, f, sizeof f, 0)) return 0;
-	uint64_t tfp = U64(f, C_TRAP_PTR), exp = U64(f, C_EXC_PTR);
+	static uint8_t tf[TF_SIZE], ex[EX_SIZE];
 	if (!tfp || !km_rw(tfp, tf, sizeof tf, 0)) return 0;
 	if (exp && !km_rw(exp, ex, sizeof ex, 0)) return 0;
-	uint64_t spsr = U64(tf, TF_SPSR);
+	uint64_t spsr = U32(tf, TF_SPSR), thread = current_thread();	/* a ULONG */
+	uint32_t cookie = U32(tf, TF_RESERVED);
+	if (thread && (cookie >> 16) == 0x4D50) {	/* the PreviousMode a Zw call saved */
+		uint8_t mode = (uint8_t)(cookie >> 8);
+		km_rw(thread + TH_PREVIOUS_MODE, &mode, 1, 1);
+	}
+	if ((spsr & 0xF) == 0) {	/* to user mode: the VM */
+		static kuser_regs r;
+		uint64_t initial = 0, teb = 0;
+		uint8_t debug = 0;
+		for (int i = 0; i < 19; i++) r.x[i] = U64(tf, TF_X0 + i * 8);
+		if (thread) {
+			km_rw(thread + TH_INITIAL_STACK, &initial, 8, 0);
+			km_rw(thread + TH_TEB, &teb, 8, 0);
+			km_rw(thread + TH_DEBUG_ACTIVE, &debug, 1, 0);
+		}
+		if (!(debug & 4)) r.x[18] = teb;
+		for (int i = 0; i < 10; i++)
+			r.x[19 + i] = exp ? U64(ex, EX_X19 + i * 8) : f ? U64(f, H_X19 + i * 8) : ss->__x[19 + i];
+		r.x[29] = exp ? U64(ex, EX_FP) : U64(tf, TF_FP);
+		r.x[30] = exp ? U64(ex, EX_LR) : U64(tf, TF_LR);
+		r.sp = U64(tf, TF_SP);
+		r.pc = U64(tf, TF_PC);
+		r.pstate = spsr & ~0x1FULL;
+		memcpy(r.v, ns->__v, sizeof r.v);
+		r.fpsr = ns->__fpsr;
+		load_vfp(U64(tf, TF_VFP), &r.fpcr, &r.fpsr, r.v);
+		ktrap_stats.to_user++;
+		kuser_go(uc, &r, initial);
+		return 1;
+	}
 	if ((spsr & 0xF) != 5) {
 		fprintf(stderr, "ktrap: return to mode 0x%llx is not done yet\n", (unsigned long long)(spsr & 0xF));
 		return 0;
 	}
 	for (int i = 0; i < 18; i++) ss->__x[i] = U64(tf, TF_X0 + i * 8);
-	for (int i = 0; i < 10; i++) ss->__x[19 + i] = exp ? U64(ex, EX_X19 + i * 8) : U64(f, H_X19 + i * 8);
+	for (int i = 0; i < 10; i++) ss->__x[19 + i] = exp ? U64(ex, EX_X19 + i * 8) : f ? U64(f, H_X19 + i * 8) : ss->__x[19 + i];
 	ss->__fp = exp ? U64(ex, EX_FP) : U64(tf, TF_FP);
 	ss->__lr = exp ? U64(ex, EX_LR) : U64(tf, TF_LR);
 	ss->__sp = U64(tf, TF_SP);
 	ss->__pc = U64(tf, TF_PC);
 	ss->__cpsr = (ss->__cpsr & 0x0FFFFFFFu) | (uint32_t)(spsr & 0xF0000000u);
 	*ksys_daif() = spsr & 0x3C0;
-	uint64_t v = U64(tf, TF_VFP), kind = 0;
-	if (v && km_rw(v, vfp, sizeof vfp, 0)) kind = U64(vfp, 0);
-	if (v && kind != 1 && kind != 2) {
-		ns->__fpcr = U32(vfp, 8);
-		ns->__fpsr = U32(vfp, 12);
-		memcpy(ns->__v, vfp + 0x10, sizeof ns->__v);
-	} else {
-		ns->__fpcr = U32(f, H_FPCR);
-		ns->__fpsr = U32(f, H_FPSR);
-		memcpy(ns->__v, f + H_V, sizeof ns->__v);
-	}
+	uint32_t fpcr = ns->__fpcr, fpsr = ns->__fpsr;
+	load_vfp(U64(tf, TF_VFP), &fpcr, &fpsr, (uint8_t (*)[16])ns->__v);
+	ns->__fpcr = fpcr;
+	ns->__fpsr = fpsr;
 	ktrap_stats.resumed++;
 	return 1;
+}
+
+static int resume(ucontext_t *uc, uint64_t at)
+{
+	static uint8_t f[FRAME_SIZE];
+	if (!km_rw(at, f, sizeof f, 0)) return 0;
+	return resume_frames(uc, U64(f, C_TRAP_PTR), U64(f, C_EXC_PTR), f);
+}
+
+/* back from an interrupt taken in user mode: the IRQ frame holds the thread */
+static int resume_irq(ucontext_t *uc, uint64_t at)
+{
+	static uint8_t q[IRQ_SIZE];
+	static kuser_regs r;
+	if (!km_rw(at, q, sizeof q, 0)) return 0;
+	uint64_t spsr = U64(q, IRQ_SPSR), thread = current_thread(), initial = 0;
+	if ((spsr & 0xF) != 0) {
+		fprintf(stderr, "ktrap: an interrupt from user mode returns to mode 0x%llx\n", (unsigned long long)(spsr & 0xF));
+		return 0;
+	}
+	for (int i = 0; i < 20; i++) r.x[i] = U64(q, IRQ_X0 + i * 8);
+	r.x[20] = U64(q, IRQ_X20);
+	r.x[21] = U64(q, IRQ_X20 + 8);
+	for (int i = 0; i < 7; i++) r.x[22 + i] = U64(q, IRQ_X22 + i * 8);
+	r.x[29] = U64(q, IRQ_FP);
+	r.x[30] = U64(q, IRQ_FP + 8);
+	r.sp = U64(q, IRQ_SP);
+	r.pc = U64(q, IRQ_ELR);
+	r.pstate = spsr;
+	r.fpcr = U32(q, IRQ_FPCR);
+	r.fpsr = U32(q, IRQ_FPSR);
+	memcpy(r.v, q + IRQ_NEON, sizeof r.v);
+	if (thread) km_rw(thread + TH_INITIAL_STACK, &initial, 8, 0);
+	ktrap_stats.to_user++;
+	kuser_go(uc, &r, initial);
+	return 1;
+}
+
+/* the CPU taking an exception from EL0: the vector's frames on SP_EL1 */
+void ktrap_user_sync(const kuser_regs *r, uint64_t kernel_sp, uint32_t esr, uint64_t far)
+{
+	static uint8_t f[FRAME_SIZE];
+	uint64_t at = (kernel_sp - 0x80 - FRAME_SIZE) & ~15ULL;
+	memset(f, 0, sizeof f);
+	U64(f, C_VECTOR) = 8;	/* sync, lower EL, AArch64 */
+	U64(f, C_ESR) = esr;
+	U64(f, C_FAR) = far;
+	U64(f, C_ELR) = r->pc;
+	U64(f, C_SPSR) = r->pstate;
+	for (int i = 0; i < 31; i++) U64(f, C_X + i * 8) = r->x[i];
+	U64(f, C_SP) = r->sp;
+	U64(f, C_PC) = r->pc;
+	U64(f, C_PSTATE) = r->pstate;
+	U32(f, C_FPCR) = r->fpcr;
+	U32(f, C_FPSR) = r->fpsr;
+	memcpy(f + C_NEON, r->v, sizeof r->v);
+	for (int i = 0; i < 10; i++) U64(f, H_X19 + i * 8) = r->x[19 + i];
+	U32(f, H_FPCR) = r->fpcr;
+	U32(f, H_FPSR) = r->fpsr;
+	memcpy(f + H_V, r->v, sizeof r->v);
+	if (!km_rw(at, f, sizeof f, 1)) {
+		fprintf(stderr, "ktrap: no kernel stack at %#llx for an exception from user mode\n", (unsigned long long)at);
+		exit(70);
+	}
+	*ksys_reg(KSYS_ENC(3, 0, 4, 0, 1)) = r->pc;	/* ELR_EL1 */
+	*ksys_reg(KSYS_ENC(3, 0, 4, 0, 0)) = r->pstate;	/* SPSR_EL1 */
+	*ksys_reg(KSYS_ENC(3, 0, 5, 2, 0)) = esr;	/* ESR_EL1 */
+	*ksys_reg(KSYS_ENC(3, 0, 6, 0, 0)) = far;	/* FAR_EL1 */
+	*ksys_reg(KSYS_ENC(3, 0, 4, 1, 0)) = r->sp;	/* SP_EL0 */
+	*ksys_daif() = 0x3C0;
+	ktrap_stats.from_user++;
+	kx_enter(at, kx_sync_trampoline);
+}
+
+/* the CPU taking an IRQ from EL0: KiArm64PermVectorIrqLowerA64_Handler's frame */
+void ktrap_user_irq(const kuser_regs *r, uint64_t kernel_sp)
+{
+	static uint8_t q[IRQ_SIZE];
+	uint64_t at = (kernel_sp - IRQ_SIZE) & ~15ULL;
+	memset(q, 0, sizeof q);
+	for (int i = 0; i < 20; i++) U64(q, IRQ_X0 + i * 8) = r->x[i];
+	U64(q, IRQ_X20) = r->x[20];
+	U64(q, IRQ_X20 + 8) = r->x[21];
+	for (int i = 0; i < 7; i++) U64(q, IRQ_X22 + i * 8) = r->x[22 + i];
+	U64(q, IRQ_FP) = r->x[29];
+	U64(q, IRQ_FP + 8) = r->x[30];
+	U64(q, IRQ_ELR) = r->pc;
+	U64(q, IRQ_SPSR) = r->pstate;
+	U64(q, IRQ_SP) = r->sp;
+	memcpy(q + IRQ_NEON, r->v, sizeof r->v);
+	U32(q, IRQ_FPCR) = r->fpcr;
+	U32(q, IRQ_FPSR) = r->fpsr;
+	U64(q, IRQ_COUNT) = ksys_counter();
+	if (!km_rw(at, q, sizeof q, 1)) {
+		fprintf(stderr, "ktrap: no kernel stack at %#llx for an interrupt from user mode\n", (unsigned long long)at);
+		exit(70);
+	}
+	*ksys_reg(KSYS_ENC(3, 0, 4, 0, 1)) = r->pc;
+	*ksys_reg(KSYS_ENC(3, 0, 4, 0, 0)) = r->pstate;
+	*ksys_reg(KSYS_ENC(3, 0, 4, 1, 0)) = r->sp;
+	*ksys_daif() = 0x3C0;
+	ktrap_stats.irq_from_user++;
+	kx_enter(at, kx_irq_trampoline);
+}
+
+/* KiThreadStartup's way to user mode: x0 = the trap frame */
+void ktrap_thread_user(void *ctx, uint64_t trap)
+{
+	ucontext_t *uc = ctx;
+	uc->uc_mcontext->__ss.__x[0] = trap;
+	uc->uc_mcontext->__ss.__x[1] = trap - EX_LENGTH;
+	uc->uc_mcontext->__ss.__pc = (uint64_t)kx_thread_user;
 }
 
 int ktrap_brk(void *ctx, uint32_t imm)
@@ -143,6 +350,29 @@ int ktrap_brk(void *ctx, uint32_t imm)
 	if (imm == 0x5ec1) {
 		if (resume(uc, uc->uc_mcontext->__ss.__x[19])) return 1;
 		fprintf(stderr, "ktrap: cannot resume from the kernel's frames\n");
+		return 0;
+	}
+	if (imm == 0x5ec3) {	/* thread startup: x19 = trap frame, x20 = exception frame */
+		uint64_t thread = current_thread(), zero = 0;
+		if (thread) km_rw(thread + TH_TRAP_FRAME, &zero, 8, 1);
+		if (resume_frames(uc, uc->uc_mcontext->__ss.__x[19], uc->uc_mcontext->__ss.__x[20], NULL)) return 1;
+		fprintf(stderr, "ktrap: cannot start the thread in user mode\n");
+		return 0;
+	}
+	if (imm == 0x5ec4) {	/* back from an interrupt from user mode: x19 = the IRQ frame */
+		if (resume_irq(uc, uc->uc_mcontext->__ss.__x[19])) return 1;
+		fprintf(stderr, "ktrap: cannot return from an interrupt to user mode\n");
+		return 0;
+	}
+	if (imm == 0x5ec5 && uc->uc_mcontext->__ss.__pc == kx_targets.trap_return) {
+		/* KiTrapReturn(TrapFrame, ExceptionFrame), called from C (NtContinue, an
+		 * exception's exit, a user-mode callback): the host's version of it */
+		uc->uc_mcontext->__ss.__pc = (uint64_t)kx_trap_return;
+		return 1;
+	}
+	if (imm == 0x5ec6) {	/* from kx_trap_return: x19 = trap frame, x20 = exception frame */
+		if (resume_frames(uc, uc->uc_mcontext->__ss.__x[19], uc->uc_mcontext->__ss.__x[20], NULL)) return 1;
+		fprintf(stderr, "ktrap: KiTrapReturn cannot return to its frames\n");
 		return 0;
 	}
 	if (imm == 0x5ec2) {
