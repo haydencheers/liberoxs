@@ -15,10 +15,10 @@ LIBEROXS a kernel stack ends on a 16 KiB boundary so its pages fill whole
 groups.
 ---
  ntos/mm/include/mm.h    |  8 ++++++++
- ntos/mm/sys/kstack.c    | 21 ++++++++++++++++++++-
+ ntos/mm/sys/kstack.c    | 41 ++++++++++++++++++++++++++++++++++++-----
  ntos/mm/sys/sysregion.c |  4 ++--
  ntos/ntos.cmake         |  1 +
- 4 files changed, 31 insertions(+), 3 deletions(-)
+ 4 files changed, 47 insertions(+), 7 deletions(-)
 
 diff --git a/ntos/mm/include/mm.h b/ntos/mm/include/mm.h
 index 14cd4f1e..f168d927 100644
@@ -37,10 +37,48 @@ index 14cd4f1e..f168d927 100644
 +#define MI_ALLOCATE_PAGE_FOR_VA(Db, Flags, Space, Va) MiPfnAllocatePage((Db), (Flags))
 +#endif
 diff --git a/ntos/mm/sys/kstack.c b/ntos/mm/sys/kstack.c
-index c621d80c..7684d5d8 100644
+index c621d80c..69c1cdc2 100644
 --- a/ntos/mm/sys/kstack.c
 +++ b/ntos/mm/sys/kstack.c
-@@ -59,7 +59,7 @@ MiCommitStackPages(
+@@ -9,6 +9,37 @@
+ 
+ #include <mm/include/misys.h>
+ 
++/*
++ * Where a stack sits in its reservation: below the stack's pages is one guard
++ * page, and the reservation starts at the guard page.
++ */
++#if defined(LIBEROXS)
++/*
++ * liberoxs: the host maps 16 KiB at a time, and only groups of four present
++ * pages, so the stack ends on a 16 KiB boundary. Three more pages are reserved
++ * for that. A reservation of up to MI_SYSPTE_CLASS_MAX_PAGES pages is a power
++ * of two aligned to its size, so its start is 16 KiB aligned and the start is
++ * found again from the top; a larger stack stays as it is.
++ */
++#define MI_STACK_GROUP_PAGES 4ULL
++#define MiStackAligned(ReservePages) ((ReservePages) + 1 + 3 <= MI_SYSPTE_CLASS_MAX_PAGES)
++#define MiStackReservation(ReservePages) \
++    (MiStackAligned(ReservePages) ? (ReservePages) + 1 + 3 : (ReservePages) + 1)
++#define MiStackTopFromBase(Base, ReservePages) \
++    (MiStackAligned(ReservePages) ? \
++     (((Base) + ((ULONG64)(ReservePages) + 1) * PAGE_SIZE + MI_STACK_GROUP_PAGES * PAGE_SIZE - 1) & \
++      ~(MI_STACK_GROUP_PAGES * PAGE_SIZE - 1)) : \
++     (Base) + ((ULONG64)(ReservePages) + 1) * PAGE_SIZE)
++#define MiStackBaseFromTop(Top, ReservePages) \
++    (MiStackAligned(ReservePages) ? \
++     (((Top) - ((ULONG64)(ReservePages) + 1) * PAGE_SIZE) & ~(MI_STACK_GROUP_PAGES * PAGE_SIZE - 1)) : \
++     (Top) - ((ULONG64)(ReservePages) + 1) * PAGE_SIZE)
++#else
++#define MiStackReservation(ReservePages) ((ReservePages) + 1)
++#define MiStackTopFromBase(Base, ReservePages) ((Base) + ((ULONG64)(ReservePages) + 1) * PAGE_SIZE)
++#define MiStackBaseFromTop(Top, ReservePages) ((Top) - ((ULONG64)(ReservePages) + 1) * PAGE_SIZE)
++#endif
++
+ #if DBG || defined(MM_HOST_TEST)
+ static
+ VOID
+@@ -59,7 +90,7 @@ MiCommitStackPages(
  
      for (i = 0; i < Count && NT_SUCCESS(Status); i++)
      {
@@ -49,35 +87,35 @@ index c621d80c..7684d5d8 100644
          MI_FRAME_NUMBER Number = Frame;
  
          if (Frame == MI_FRAME_INVALID)
-@@ -121,9 +121,28 @@ MiCreateKernelStack(
+@@ -121,16 +152,16 @@ MiCreateKernelStack(
          }
      }
  
-+#if defined(LIBEROXS)
-+    {
-+        /* liberoxs: the host maps 16 KiB at a time, and only groups of four
-+         * present pages; end the stack on a 16 KiB boundary so its pages fill
-+         * whole groups, then hand back the pages that alignment skipped. */
-+        ULONG Lead;
-+
-+        Status = MiReserveSystemPtesEx(System, ReservePages + 1 + 3, &Base);
-+        if (!NT_SUCCESS(Status))
-+            return Status;
-+        Lead = (ULONG)((4 - (((Base >> PAGE_SHIFT) + ReservePages + 1) & 3)) & 3);
-+        if (Lead != 0)
-+            MiReleaseSystemPtes(System, Base, Lead);
-+        if (Lead != 3)
-+            MiReleaseSystemPtes(System, Base + ((ULONG64)Lead + ReservePages + 1) * PAGE_SIZE, 3 - Lead);
-+        Base += (ULONG64)Lead * PAGE_SIZE;
-+    }
-+#else
-     Status = MiReserveSystemPtesEx(System, ReservePages + 1, &Base);
+-    Status = MiReserveSystemPtesEx(System, ReservePages + 1, &Base);
++    Status = MiReserveSystemPtesEx(System, MiStackReservation(ReservePages), &Base);
      if (!NT_SUCCESS(Status))
          return Status;
-+#endif
  
-     Top = Base + ((ULONG64)ReservePages + 1) * PAGE_SIZE;
+-    Top = Base + ((ULONG64)ReservePages + 1) * PAGE_SIZE;
++    Top = MiStackTopFromBase(Base, ReservePages);
  
+     Status = MiCommitStackPages(System, Top - (ULONG64)CommitPages * PAGE_SIZE, CommitPages);
+     if (!NT_SUCCESS(Status))
+     {
+-        MiReleaseSystemPtes(System, Base, ReservePages + 1);
++        MiReleaseSystemPtes(System, Base, MiStackReservation(ReservePages));
+         return Status;
+     }
+ 
+@@ -188,7 +219,7 @@ MiDeleteKernelStack(
+ 
+     MiSystemUnmap(System, StackTop - (ULONG64)Committed * PAGE_SIZE, Committed, TRUE);
+     MiReturnCommit(&System->SystemSpace, Committed);
+-    MiReleaseSystemPtes(System, StackTop - ((ULONG64)ReservePages + 1) * PAGE_SIZE, ReservePages + 1);
++    MiReleaseSystemPtes(System, MiStackBaseFromTop(StackTop, ReservePages), MiStackReservation(ReservePages));
+ }
+ 
+ NTSTATUS
 diff --git a/ntos/mm/sys/sysregion.c b/ntos/mm/sys/sysregion.c
 index 59f24657..d1f10dc8 100644
 --- a/ntos/mm/sys/sysregion.c

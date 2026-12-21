@@ -131,7 +131,18 @@ static int exclusive(ucontext_t *uc, uint32_t insn, uint64_t va)
 		set_rt(uc, rs, old, size, 0, size == 8);
 		return 1;
 	}
-	if (o1 && !(insn >> 31)) return -1;	/* CASP */
+	if (o1 && !(insn >> 31)) {	/* CASP: (Rs, Rs+1) expected, (Rt, Rt+1) new, the old pair back in (Rs, Rs+1) */
+		unsigned es = (insn >> 30) & 1 ? 8 : 4;
+		uint64_t m = es == 8 ? ~0ULL : 0xFFFFFFFFULL, o[2] = { 0, 0 };
+		if (!mem(va, &o[0], es, 0) || !mem(va + es, &o[1], es, 0)) return 0;
+		if (o[0] == (*xr(uc, rs, 0) & m) && o[1] == (*xr(uc, rs + 1, 0) & m)) {
+			uint64_t n0 = *xr(uc, rt, 0), n1 = *xr(uc, rt + 1, 0);
+			if (!mem(va, &n0, es, 1) || !mem(va + es, &n1, es, 1)) return 0;
+		}
+		set_rt(uc, rs, o[0], es, 0, es == 8);
+		set_rt(uc, rs + 1, o[1], es, 0, es == 8);
+		return 1;
+	}
 	if (o1) {	/* LDXP / STXP: pairs of 32 or 64 bits */
 		unsigned es = (insn >> 30) & 1 ? 8 : 4;
 		if (L) {

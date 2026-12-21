@@ -15,7 +15,7 @@
 #define KM_SELF_MAP_L0	237			/* PXE_SELFMAP's slot */
 
 /* memory types for the boot descriptors; keep in step with liberoxs.c */
-enum { KM_FREE, KM_CODE, KM_DATA, KM_NLS };
+enum { KM_FREE, KM_CODE, KM_DATA, KM_NLS, KM_REGISTRY };
 
 /* page-table entry bits (ntos/mm/arch/arm64/pte.c) */
 #define KM_VALID	(1ULL << 0)
@@ -54,7 +54,7 @@ int km_runs(km_run *out, int max);
 /* a fault at va: 1 if kmem mirrored it and the access can be retried, 2 if the
  * group cannot be mirrored and the access must be done through km_xlate, 0 if
  * the kernel's tables do not allow it */
-int km_fault(uint64_t va, int write);
+int km_fault(uint64_t va, int write, int exec);
 /* the host address of the kernel's address va (through KSEG0), or NULL */
 uint8_t *km_xlate(uint64_t va, int write);
 /* copy n bytes between the kernel's address va and buf through its tables; 0 if not allowed */
@@ -64,8 +64,11 @@ int km_present(uint64_t va);
 /* the raw last-level entry for va (~0 if a table above it is missing), for reports */
 uint64_t km_entry(uint64_t va);
 void km_dump_walk(uint64_t va);
+int km_check(const char **what, uint64_t *where);
+/* the kernel wrote a system register (TTBR0/1: another address space) */
+void km_msr(uint32_t enc, uint64_t old, uint64_t value);
 /* the kernel ran a TLBI */
 void km_tlbi(uint32_t insn, uint64_t xt);
 /* why km_fault said no, for the report */
 extern char km_why[200];
-extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split; } km_stats;
+extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches; } km_stats;

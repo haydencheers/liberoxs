@@ -11,7 +11,7 @@ uint64_t *ksys_reg(uint32_t enc);
 /* the virtual PSTATE.DAIF (bits 9:6) */
 uint64_t *ksys_daif(void);
 #define KSYS_ENC(op0, op1, crn, crm, op2) ((((op0) - 2) << 14) | ((op1) << 11) | ((crn) << 7) | ((crm) << 3) | (op2))
-struct ksys_stats { long mrs, msr, msr_imm, sys, wfi, brk_print, brk_other; };
+struct ksys_stats { long mrs, msr, msr_imm, sys, wfi, eret, brk_print, brk_other; };
 extern struct ksys_stats ksys_stats;
 extern int ksys_trace;	/* print each emulated instruction */
 /* called when the kernel reaches the brk #0x1234 the host put on KeBugCheckEx */
@@ -19,6 +19,14 @@ extern void (*ksys_on_bugcheck)(void *uc);
 /* called for a brk the emulator does not know, with its immediate: 1 if handled
  * (the handler sets the context to resume from) */
 extern int (*ksys_on_brk)(void *uc, uint32_t imm);
+/* the virtual counter (the real one) */
+uint64_t ksys_counter(void);
+/* called after each emulated instruction, with the context to resume */
+extern void (*ksys_after)(void *uc);
+/* the instruction being emulated */
+extern uint64_t ksys_pc;
+/* called after each MSR to a system register: its encoding and the value */
+extern void (*ksys_on_msr)(uint32_t enc, uint64_t old, uint64_t value);
 /* called for each TLBI the kernel runs: the instruction and its register */
 extern void (*ksys_on_tlbi)(uint32_t insn, uint64_t xt);
 #define KSYS_BRK_BUGCHECK 0xD4224680u

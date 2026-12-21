@@ -6,6 +6,7 @@
 #include "kmem.h"
 #include "kemul.h"
 #include "ktrap.h"
+#include "kirq.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +29,8 @@ typedef struct {
 	uint64_t KernelBase, KernelSize, KernelEntry;
 	const char *LoadOptions;
 	void *NlsAnsi, *NlsOem, *NlsCase;
+	void *RegistryBase;
+	uint64_t RegistryLength;
 	uint32_t RunCount, Reserved2;
 	km_run Runs[32];
 } liberoxs_boot;
@@ -90,6 +93,20 @@ static void backtrace_from(uint64_t fp_)
 	}
 }
 
+/* LIBEROXS_CHECK: after each emulated system instruction, are the mirrors still right? */
+static uint64_t last_bad;
+static void check_mirrors(const char *after)
+{
+	const char *what; uint64_t where, o;
+	if (km_check(&what, &where)) { last_bad = 0; return; }
+	if ((where & ~0x3FFFULL) == last_bad) return;
+	last_bad = where & ~0x3FFFULL;
+	const char *fn = sym_at(ksys_pc, &o);
+	fprintf(stderr, "check: after %s at %s+0x%llx: %s (0x%llx)\n", after, fn, (unsigned long long)o, what, (unsigned long long)where);
+}
+static void tlbi_checked(uint32_t insn, uint64_t xt) { km_tlbi(insn, xt); check_mirrors("TLBI"); }
+static void msr_checked(uint32_t enc, uint64_t old, uint64_t v) { km_msr(enc, old, v); check_mirrors("MSR"); }
+
 static void on_bugcheck(void *ctx)
 {
 	ucontext_t *uc = ctx;
@@ -121,7 +138,7 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	uint32_t esr = uc->uc_mcontext->__es.__esr, ec = esr >> 26;
 	/* data (0x24/0x25) and instruction (0x20/0x21) aborts: perhaps a kernel mapping to mirror */
 	if ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)
-		switch (km_fault((uint64_t)si->si_addr, (ec & ~1u) == 0x24 && (esr & (1u << 6)))) {
+		switch (km_fault((uint64_t)si->si_addr, (ec & ~1u) == 0x24 && (esr & (1u << 6)), (ec & ~1u) == 0x20)) {
 		case 1: return;
 		case 2: if ((ec & ~1u) == 0x24 && kemul_access(uc, km_xlate)) { note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
 			fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", *(uint32_t *)pc);
@@ -136,6 +153,14 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 			for (int i = -2; i < 6; i++) fprintf(stderr, " %llx", (unsigned long long)km_entry((far & ~4095ULL) + i * 4096LL));
 			fprintf(stderr, "\n");
 			km_dump_walk(far);
+			uint64_t o; const char *fn = sym_at(uc->uc_mcontext->__ss.__lr, &o);
+			fprintf(stderr, "  at the fault: lr %s+0x%llx, sp 0x%llx, fp 0x%llx\n", fn, (unsigned long long)o,
+				(unsigned long long)uc->uc_mcontext->__ss.__sp, (unsigned long long)uc->uc_mcontext->__ss.__fp);
+			backtrace_from(uc->uc_mcontext->__ss.__fp);
+			for (int r = 0; r < 29; r += 4)
+				fprintf(stderr, "  x%d %llx %llx %llx %llx\n", r, (unsigned long long)uc->uc_mcontext->__ss.__x[r],
+					(unsigned long long)uc->uc_mcontext->__ss.__x[r + 1], (unsigned long long)uc->uc_mcontext->__ss.__x[r + 2],
+					(unsigned long long)uc->uc_mcontext->__ss.__x[r + 3]);
 		}
 		if (ktrap_deliver(uc, kesr, far)) return;
 	}
@@ -175,8 +200,36 @@ static int on_brk(void *ctx, uint32_t imm)
 	return ktrap_brk(ctx, imm);
 }
 
+/* the newest part of the kernel's print log (LIBEROXS_LOG=bytes, default 4096; 0 for none) */
+static void show_log(void)
+{
+	const char *e = getenv("LIBEROXS_LOG");
+	long want = e ? atol(e) : 4096;
+	uint64_t pbuf = sym("KdPrintCircularBuffer"), pwr = sym("KdPrintWritePointer");
+	uint64_t psize = sym("KdPrintBufferSize"), prc = sym("KdPrintRolloverCount");
+	if (want <= 0 || !pbuf || !pwr || !psize || !prc) return;
+	uint64_t buf = *(uint64_t *)pbuf, wr = *(uint64_t *)pwr;
+	uint32_t size = *(uint32_t *)psize, rolled = *(uint32_t *)prc;
+	if (!buf || !size) return;
+	uint64_t off = wr - buf;
+	if (off > size) off = 0;
+	uint64_t have = rolled ? size : off;
+	if ((uint64_t)want > have) want = have;
+	static char out[8 << 20];	/* no malloc here: this runs in a signal handler */
+	if ((uint64_t)want > sizeof out) want = sizeof out;
+	for (long i = 0; i < want; i++) {
+		uint64_t at = buf + (off + size - want + i) % size;
+		if (!km_rw(at, &out[i], 1, 0)) out[i] = '?';
+	}
+	fprintf(stderr, "---- the kernel's log, last %ld bytes ----\n", want);
+	fflush(stderr);
+	for (long done = 0; done < want; ) { long n = write(2, out + done, want - done); if (n <= 0) break; done += n; }
+	fprintf(stderr, "\n---- end of log ----\n");
+}
+
 static void report(void)
 {
+	show_log();
 	for (int k = 0; k < 6; k++) {	/* the busiest groups */
 		int best = -1;
 		for (int i = 0; i < 64; i++)
@@ -188,11 +241,12 @@ static void report(void)
 		slow[best].n = -slow[best].n;
 	}
 	for (int i = 0; i < 64; i++) if (slow[i].n < 0) slow[i].n = -slow[i].n;
-	fprintf(stderr, "memory: %ld mirrored, %ld removed, %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
-		km_stats.mirrored, km_stats.unmirrored, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
+	fprintf(stderr, "memory: %ld mirrored (%ld write/execute flips), %ld removed (%ld address-space switches), %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
+		km_stats.mirrored, km_stats.flips, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
 		ktrap_stats.delivered, ktrap_stats.resumed);
-	fprintf(stderr, "emulated: mrs %ld, msr %ld, msr #imm %ld, sys %ld, wfi %ld; debug prints %ld\n",
-		ksys_stats.mrs, ksys_stats.msr, ksys_stats.msr_imm, ksys_stats.sys, ksys_stats.wfi, ksys_stats.brk_print);
+	fprintf(stderr, "interrupts: %ld timer, %ld taken, %ld waited for the kernel's code\nemulated: mrs %ld, msr %ld, msr #imm %ld, sys %ld, wfi %ld, eret %ld; debug prints %ld\n",
+		kirq_stats.timer, kirq_stats.taken, kirq_stats.deferred,
+		ksys_stats.mrs, ksys_stats.msr, ksys_stats.msr_imm, ksys_stats.sys, ksys_stats.wfi, ksys_stats.eret, ksys_stats.brk_print);
 }
 
 int main(int argc, char **argv)
@@ -207,7 +261,8 @@ int main(int argc, char **argv)
 	sigaction(SIGALRM, &al, NULL);
 	alarm(getenv("LIBEROXS_TIMEOUT") ? atoi(getenv("LIBEROXS_TIMEOUT")) : 20);
 
-	ksys_on_tlbi = km_tlbi;
+	ksys_on_tlbi = getenv("LIBEROXS_CHECK") ? tlbi_checked : km_tlbi;
+	ksys_on_msr = getenv("LIBEROXS_CHECK") ? msr_checked : km_msr;
 	ksys_on_brk = on_brk;
 	/* the CPU the kernel sees: an Apple core, with what this Mac's M-series has
 	 * (sysctl hw.optional.arm): CSV2/CSV3 (no Meltdown, so no KVA shadow), DIT,
@@ -217,7 +272,7 @@ int main(int argc, char **argv)
 	*ksys_reg(KSYS_ENC(3, 0, 0, 6, 0)) = (2ULL << 20) | (1ULL << 16) | (1ULL << 12) | (1ULL << 8) | (2ULL << 4);	/* ID_AA64ISAR0_EL1 */
 	*ksys_reg(KSYS_ENC(3, 0, 0, 7, 0)) = 5 | (2ULL << 4) | (1ULL << 20) | (0xFULL << 24);	/* ID_AA64MMFR0_EL1 */
 	static liberoxs_boot boot;
-	boot.Version = 3;
+	boot.Version = 4;
 	void *ram = km_init(RAM_FIRST_PAGE, RAM_BYTES / 4096);
 
 	/* the language tables, first in RAM */
@@ -235,6 +290,22 @@ int main(int argc, char **argv)
 			memcpy(km_va(pg), buf, n);
 			*to[i] = km_va(pg);
 		}
+	}
+
+	/* the SYSTEM hive (LIBEROXS_HIVE, else the stock build's preinstall hive) */
+	{
+		const char *hive = getenv("LIBEROXS_HIVE");
+		if (!hive) hive = "libernt/output-Clang-arm64-debug/boot/bootdata/preinstall/system";
+		FILE *f = fopen(hive, "rb");
+		if (!f) { perror(hive); return 1; }
+		fseek(f, 0, SEEK_END);
+		long n = ftell(f);
+		rewind(f);
+		uint64_t pg = km_take((n + 4095) / 4096, 1, KM_REGISTRY);
+		if (fread(km_va(pg), 1, n, f) != (size_t)n) { perror(hive); return 1; }
+		fclose(f);
+		boot.RegistryBase = km_va(pg);
+		boot.RegistryLength = n;
 	}
 
 	/* KUSER_SHARED_DATA: one page in RAM, mapped in the boot tables like a loader
@@ -281,7 +352,13 @@ int main(int argc, char **argv)
 	for (uint32_t i = 0; i < boot.RunCount; i++)
 		printf("  RAM 0x%09llx-0x%09llx %s\n", (unsigned long long)boot.Runs[i].base_page << 12,
 		       (unsigned long long)(boot.Runs[i].base_page + boot.Runs[i].page_count) << 12,
-		       (const char *[]){ "free", "kernel code", "loader data", "NLS" }[boot.Runs[i].type]);
+		       (const char *[]){ "free", "kernel code", "loader data", "NLS", "registry" }[boot.Runs[i].type]);
+	kirq_start(&(kirq_targets){
+		.pending = (volatile uint32_t *)sym("LiberoxsPending"),
+		.enabled = (volatile uint32_t *)sym("LiberoxsEnabled"),
+		.vector = sym("KiArm64PermVectorIrqSpx_Handler"),
+		.code_lo = (uint64_t)k.base, .code_hi = (uint64_t)k.base + k.size,
+	});
 	kx_targets.handler = sym("KiArm64HandleSynchronousException");
 	kx_targets.restore_irql = sym("KiRestoreTrapFrameIrql");
 	kx_targets.pcr_ptr = sym("KeArm64CurrentPcr");

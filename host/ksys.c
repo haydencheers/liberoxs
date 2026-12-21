@@ -11,6 +11,16 @@ struct ksys_stats ksys_stats;
 void (*ksys_on_bugcheck)(void *uc);
 void (*ksys_on_tlbi)(uint32_t insn, uint64_t xt);
 int (*ksys_on_brk)(void *uc, uint32_t imm);
+void (*ksys_on_msr)(uint32_t enc, uint64_t old, uint64_t value);
+uint64_t ksys_pc;
+void (*ksys_after)(void *uc);
+
+uint64_t ksys_counter(void)
+{
+	uint64_t v;
+	__asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(v));
+	return v;
+}
 int ksys_trace;
 static uint64_t regs[1 << 15];	/* the virtual system registers */
 static uint64_t daif = 0x3C0;	/* interrupts masked at reset */
@@ -46,6 +56,7 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 	(void)sig; (void)si;
 	ucontext_t *uc = ctx;
 	uint64_t pc = uc->uc_mcontext->__ss.__pc;
+	ksys_pc = pc;
 	uint32_t insn = *(uint32_t *)pc;
 	int rt = insn & 31;
 	uint32_t enc = (insn >> 5) & 0x7FFF;
@@ -54,12 +65,20 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 		ksys_stats.mrs++;
 		uint64_t v = regs[enc];
 		if (enc == KSYS_ENC(3, 3, 4, 2, 1)) v = daif;	/* DAIF */
+		else if (enc == KSYS_ENC(3, 3, 14, 3, 1)) {	/* CNTV_CTL_EL0: ISTATUS is the counter reaching CVAL */
+			v &= 3;
+			if ((v & 1) && ksys_counter() >= regs[KSYS_ENC(3, 3, 14, 3, 2)]) v |= 4;
+		}
 		*xreg(uc, rt) = v;
 	} else if ((insn & 0xFFF00000) == 0xD5100000) {	/* MSR <sysreg>, Xt */
 		ksys_stats.msr++;
 		uint64_t v = *xreg(uc, rt);
 		if (enc == KSYS_ENC(3, 3, 4, 2, 1)) daif = v & 0x3C0;
-		else regs[enc] = v;
+		else {
+			uint64_t old = regs[enc];
+			regs[enc] = v;
+			if (ksys_on_msr) ksys_on_msr(enc, old, v);
+		}
 	} else if ((insn & 0xFFF8F01F) == 0xD500401F) {	/* MSR <pstatefield>, #imm */
 		ksys_stats.msr_imm++;
 		uint32_t op1 = (insn >> 16) & 7, op2 = (insn >> 5) & 7, crm = (insn >> 8) & 15;
@@ -73,6 +92,15 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 			regs[KSYS_ENC(3, 0, 7, 4, 0)] = 1;	/* PAR_EL1.F */
 		else if (crn == 8 && ksys_on_tlbi)	/* TLBI */
 			ksys_on_tlbi(insn, *xreg(uc, rt));
+	} else if (insn == 0xD69F03E0) {	/* ERET: to EL1h only, for now */
+		uint64_t spsr = regs[KSYS_ENC(3, 0, 4, 0, 0)];
+		if ((spsr & 0x1F) != 5) die(uc, "eret to a mode other than EL1h", insn);
+		daif = spsr & 0x3C0;
+		uc->uc_mcontext->__ss.__cpsr = (uc->uc_mcontext->__ss.__cpsr & ~0xF0000000u) | (uint32_t)(spsr & 0xF0000000u);
+		uc->uc_mcontext->__ss.__pc = regs[KSYS_ENC(3, 0, 4, 0, 1)];
+		ksys_stats.eret++;
+		if (ksys_after) ksys_after(uc);
+		return;
 	} else if (insn == 0xD503207F || insn == 0xD503205F) {	/* WFI, WFE */
 		ksys_stats.wfi++;
 		usleep(100);
@@ -85,6 +113,7 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 		say(b);
 	}
 	uc->uc_mcontext->__ss.__pc = pc + 4;
+	if (ksys_after) ksys_after(uc);
 }
 
 static void on_trap(int sig, siginfo_t *si, void *ctx)

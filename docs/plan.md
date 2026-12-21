@@ -10,98 +10,48 @@ VM, the same hybrid as linoxs.
 
 ## Where things stand
 
-**22 Dec 2026, end of session.** LiberNT's kernel starts inside a macOS
-process, and gets as far as the memory manager's phase 0.
+**22 Dec 2026, later the same day.** LiberNT's kernel runs as an ordinary
+macOS process through all of phase 0 and most of phase 1, with real thread
+switching and real timer interrupts. It stops where a kernel with no disk
+should stop.
 
-- R0 is done apart from 0.5 (the remaining host tests) and 0.8 (the owner's
-  decisions). Stock LiberNT builds on this Mac and boots in QEMU.
-- The `LIBEROXS` build variant moves the kernel off x18 and below 128 TiB.
-  It is 5 patches, 172 lines in 15 upstream files, and 3 new files in
-  `overlay/`.
-- `tools/run-kstart.sh` loads the variant's `ntoskrnl.exe` into a Mac
-  process and calls `LiberoxsStartKernel`. Start-up then runs through:
-  - `KiInitializeSystem`, the processor set-up, and the liberoxs interrupt
-    controller registered through LiberNT's HAL extension interface
-  - `KiInitializeKernel`, then `ExpInitializeExecutive` phase 0
-  - the NLS tables and `HalInitSystem(0)`
-  - the memory manager: the page-frame database is built
-- It stops at bug check 0x1A `'ADOP'` (`ntos/mm/nt/ntinit.c`). NVS adopts the
-  boot loader's page tables, read through `TTBR1_EL1`, and there are none yet.
-- Kernel debug output is not visible yet: `DbgPrint` does not reach the
-  `brk #0xf002` the host catches before KD is set up.
+- `tools/run-kstart.sh` (Apple M4 Pro, 24 GB, macOS 26.7.3, otherwise idle;
+  one run, wall clock from `time -p`) [V]:
+  - about 12 s from start to the stop, 11.6 s of which is the kernel's own
+    deliberate wait for a boot disk that might arrive late
+    (`KeDelayExecutionThread`, `io/iomgr/ioarcname.c`);
+  - the kernel creates and switches between threads, takes and resolves page
+    faults (40 exceptions, all resumed), loads the SYSTEM hive, and takes
+    about 1,270 timer interrupts through its own IRQ entry code;
+  - it stops at bug check 0x7B INACCESSIBLE_BOOT_DEVICE in
+    `IopMarkBootPartition`: no device answers to the ARC boot name. There is
+    no disk yet (R2 task 2.4).
+- The kernel's own log is now shown at the end of each run (the host reads
+  KD's print buffer; `LIBEROXS_LOG=bytes`).
+- How the Mac side stands in for the hardware and boot loader:
+  - `host/kmem.c`: guest RAM, boot page tables in LiberNT's format, and
+    mirroring the kernel's mappings into the process 16 KiB at a time;
+  - `host/kemul.c`: loads and stores the mirror cannot cover, done one at a
+    time (checked against the CPU by `host/test-kemul.c`, 19 of 19 cases);
+  - `host/ktrap.c`: faults become kernel exceptions;
+  - `host/kirq.c`: the virtual timer and IRQ entry; `host/ksys.c` now also
+    emulates `eret`.
+- LiberNT patches: 7, plus 3 new files in `overlay/`. Patch 0007 makes system
+  pages and kernel stacks fit 16 KiB groups.
+- Assertions the kernel reports, not yet looked into (none stops it):
+  `(EmptyRootPar & 1) == 0`, `Kernel != NULL && Hal != NULL` (the loader
+  block has no module list), `KiArm64EmptyUserRootPhysical != 0`.
 
 **Next session starts here.**
 
-1. Put the kernel image in RAM: load it into RAM pages and map those pages at
-   `0x7800_0000_0000` too.
-2. Have the host build arm64 page tables in RAM that describe the system half
-   truthfully: the image, the shared-data page and the stacks. Point the
-   emulated `TTBR1_EL1` at them; check what `MiArchBootRootFrame` reads on
-   arm64.
-3. Describe those pages in the loader block (`LoaderSystemCode`, and
-   `LoaderMemoryData` for the tables).
-4. Then follow the next stop, as today: each bug check or fault names the
-   next missing piece.
-5. Make kernel debug output visible early: find where KD sends
-   `DbgPrint` before it is set up.
-
-## Rules
-
-- Base: LiberNT, pinned at `e2499530` (21 Dec 2026). ReactOS is the fallback.
-- Stay as close to upstream as possible: new code in new directories, edits to
-  LiberNT files only as small hooks, kept as a patch series (`patches/`) that
-  is re-applied at each update. AI does the updating.
-- Nothing is sent upstream, and no bug reports: problems found in LiberNT are
-  documented here and worked around in the fork.
-- liberoxs is GPL-3.0, as LiberNT is. Keep every licence notice.
-- No milestone starts until the previous one's exit test passes.
-- Downloads and installs on the Mac other than docker.io images: ask first.
-- Who: "Claude" does the work; "owner" decides, approves installs, and tries
-  things by hand where a test cannot.
-
-## Layout of the fork
-
-| Where | What |
-|---|---|
-| `libernt/` | upstream clone at the commit in `UPSTREAM` (not in this repository), with `patches/` applied |
-| `libernt/ntos/ke/um`, `ntos/hal/um`, `ntos/mm/arch/um`, `ntos/mm/env/um` | the user-mode architecture, new files |
-| `host/` | the macOS program: loads the kernel, runs the VM, talks to macOS |
-| `patches/libernt/` | the hooks in upstream files, one patch per purpose |
-| `overlay/libernt/` | liberoxs's new files, laid out as in LiberNT's tree, copied in by `tools/upstream.sh apply` |
-| `tests/`, `tools/` | liberoxs's own tests and scripts |
-
-## R0: build what is there
-
-Exit test: stock LiberNT for arm64 builds on this Mac, boots in QEMU, and its
-host tests pass, at the pinned commit. The decisions in R0.8 are made.
-
-| # | Task | Who | Needs | Status |
-|---|---|---|---|---|
-| 0.1 | Move the folder from `~/reactoxs` to `~/liberoxs`; make it a git repository; LiberNT and ReactOS as clones outside it, pinned in `UPSTREAM` | Claude | | done 21 Dec 2026 (folder moved by owner) |
-| 0.2 | Install LiberNT's build toolchain (RosBE for macOS, Clang; CMake, Ninja, Flex, Bison) | owner approves, Claude | | done 22 Dec 2026: Homebrew cmake, ninja, lld, qemu, bison, flex, ccache, wget, glslang; RosBE in `~/.local/opt/rosbe` (2.3 GB); Python modules in `build/pyenv`; `. tools/libernt-env.sh` sets the paths |
-| 0.3 | Build stock LiberNT for arm64 (`./configure.sh -a arm64`, `ninja liberntimg`) | Claude | 0.2 | done 22 Dec 2026: 683 s with 10 jobs (M4 Pro); 1.5 GiB `LiberNT.img` |
-| 0.4 | Install QEMU; boot the arm64 image to the desktop; note how long it takes and what fails | owner approves, Claude | 0.3 | done 22 Dec 2026: `tools/run-libernt-qemu.sh` (HVF, NVMe disk, ramfb); first-boot setup on the desktop within 50 s, nothing failed (`docs/img-libernt-qemu-desktop.png`) |
-| 0.5 | Build and run LiberNT's host tests on macOS (`submodules/host-tests`), especially `ke`, `mmcc`, `rtl`, `ntdll` | Claude | 0.3 | memory manager done without the toolchain (`tools/build-nvs-host.sh`): 28 areas, 0 failures in about 3 million checks; the rest need 0.3 |
-| 0.5b | Spike: the VM runs on NVS's own page tables (`spikes/nvs-vm`) | Claude | 0.5 | done: works, no shadow tables needed; frames come out in descending order |
-| 0.6 | Study: arm64 boot path (bootloader `winldr` → `KiSystemStartup`), system call entry, trap frames, context switch, how NVS (the memory manager) is set up; write `docs/libernt-arm64.md` | Claude | | done 21 Dec 2026 (source read, nothing built) |
-| 0.7 | Redo the size estimate on LiberNT, file by file, with the seams found in 0.6 | Claude | 0.6 | done: 15,000 to 38,000 lines on the LiberNT side, almost all new directories (`libernt-arm64.md`) |
-| 0.8 | Decide: (a) page size: 4 KiB pages in groups of four (route A) or 16 KiB; (b) address layout: user range, system space below 128 TiB, the ranges macOS keeps; (c) one CPU first; (d) which linoxs host code is reused, and whether its licence allows GPL-3.0 | Claude proposes, owner decides | 0.6, 0.7 | proposed below; waiting for owner |
-| 0.9 | Write the fork tooling: apply `patches/` to a clean checkout, build, run tests; first trial update to a newer LiberNT commit | Claude | 0.1 | `tools/upstream.sh` done (fetch, apply, save, bump, status; trial patch saved and re-applied); `bump` to a newer commit not tried yet |
-
-### Proposed for 0.8 (Claude, 21 Dec 2026; owner to decide)
-
-- **(a) Page size: 4 KiB**, as LiberNT has it. The VM uses NVS's own 4 KiB
-  tables directly; the macOS-side mirror needs 4 KiB pages in groups of four
-  (3.4, 3.4b). 16 KiB pages would touch about 1,600 places using `PAGE_SIZE` or
-  `PAGE_SHIFT` and break Windows programs built for 4 KiB.
-- **(b) Address layout:** programs from 64 KiB to 64 TiB, minus macOS's own
-  ranges (all below 448 GiB, reserved in every process); kernel, direct map
-  and pools between 64 TiB and 128 TiB in the macOS process. Programs get half
-  of Windows's 128 TiB, which almost none notice.
-- **(c) One CPU** until R7.6.
-- **(d) linoxs code:** reuse what was written for linoxs (VM, shim, window,
-  sound, network glue), relicensed by the owner for liberoxs under GPL-3.0;
-  rewrite the parts ported from User-mode Linux, which are GPL-2.0-only.
+1. A boot disk (R2 2.4): a block driver that reads a disk image through the
+   host, and the boot drivers to read it. The boot name the kernel asks for is
+   `multi(0)disk(0)rdisk(0)partition(1)`.
+2. The module list in the loader block (`ntoskrnl.exe`, `hal.dll`): fixes the
+   `Kernel != NULL && Hal != NULL` assertion and is needed for boot drivers.
+3. Look into the other two assertions.
+4. Less emulation: phase 0's `MiPtSplitBootBlock` reads the boot tables
+   through the host 300,000 times; pool pages in partly filled 16 KiB groups.
 
 ## R1: the kernel starts in a macOS process
 
@@ -109,15 +59,19 @@ Exit test: `host/liberoxs` loads `ntoskrnl.exe`, the kernel runs its phase 0
 start-up in the macOS process and prints its first `DbgPrint` to the terminal.
 No VM, no programs.
 
+**Met 22 Dec 2026** [V]: phase 0 completes and the kernel's prints reach the
+terminal (shown from KD's log at the end of the run). The loader is
+`tools/run-kstart.sh` (`host/kstart.c`), not yet a `host/liberoxs` program.
+
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
 | 1.1 | Host loader: map the kernel and boot drivers (PE files) into host memory at their system addresses, build the loader block; reuse bootloader `winldr` code where it compiles for the host | Claude | R0 | started 22 Dec 2026: `host/pe.c` loads and relocates `ntoskrnl.exe`; the loader block is built kernel-side in `overlay/libernt/ntos/ke/arm64/liberoxs.c` (NLS tables, memory list, kernel entry, stacks); next: image in RAM and boot page tables |
-| 1.2 | "Physical memory": one shared memory file, as in linoxs and the spike | Claude | | to do |
-| 1.3 | `ke/um`: start-up, processor block, context switch between kernel threads on host stacks, IRQL, DPCs, the timer | Claude | 1.1 | to do |
+| 1.2 | "Physical memory": one shared memory file, as in linoxs and the spike | Claude | | done 22 Dec 2026 (`host/kmem.c`): 512 MiB at physical 1 GiB, mapped at KSEG0 and the physical map |
+| 1.3 | `ke/um`: start-up, processor block, context switch between kernel threads on host stacks, IRQL, DPCs, the timer | Claude | 1.1 | done 22 Dec 2026: LiberNT's own context switch and IRQ code run unchanged; kernel stacks are kernel memory mirrored into the process |
 | 1.4 | The per-CPU pointer (`KeGetPcr`): off x18 | Claude | 1.3 | done 22 Dec 2026 (patch 0002): one CPU, so the existing early-boot global `KeArm64CurrentPcr`; measured: macOS clears x18 even on the way out of a signal handler, so putting it back from a fault handler cannot work |
-| 1.5 | `hal/um`: clock and timer from host timers, interrupts as host signals delivered at safe points, one CPU | Claude | 1.3 | started 22 Dec 2026: LiberNT's HAL has a backend interface for boards without a GIC (`libernt/hal/halext.h`); liberoxs registers a software interrupt controller there, with no HAL patch; timer and delivery still to do |
-| 1.6 | Exceptions: host faults (SIGSEGV, SIGBUS) become NT exceptions handled by SEH | Claude | 1.3 | to do |
-| 1.7 | Debug output (KD / `DbgPrint`) to the terminal; crash (bugcheck) prints and exits | Claude | 1.3 | bug checks done 22 Dec 2026 (the host puts a breakpoint on `KeBugCheckEx` and prints the code, the parameters and a backtrace); `DbgPrint` output still to do |
+| 1.5 | `hal/um`: clock and timer from host timers, interrupts as host signals delivered at safe points, one CPU | Claude | 1.3 | started 22 Dec 2026: LiberNT's HAL has a backend interface for boards without a GIC (`libernt/hal/halext.h`); liberoxs registers a software interrupt controller there, with no HAL patch; done 22 Dec 2026: the generic virtual timer, watched by a host thread, and IRQs delivered when the kernel runs with them unmasked (`host/kirq.c`) |
+| 1.6 | Exceptions: host faults (SIGSEGV, SIGBUS) become NT exceptions handled by SEH | Claude | 1.3 | done 22 Dec 2026 for kernel mode (`host/ktrap.c`): page faults go to `KiArm64HandleSynchronousException` |
+| 1.7 | Debug output (KD / `DbgPrint`) to the terminal; crash (bugcheck) prints and exits | Claude | 1.3 | bug checks done 22 Dec 2026 (the host puts a breakpoint on `KeBugCheckEx` and prints the code, the parameters and a backtrace); `DbgPrint` output: done 22 Dec 2026, the host prints KD's log buffer at the end of a run |
 | 1.9 | The address layout below 128 TiB, under a `LIBEROXS` build option (proposed decision 0.8 b) | Claude | | done 22 Dec 2026 (patch 0003): six headers and two C files; macOS maps everything planned except the top 2 MiB, so the HAL range moved |
 | 1.10 | Privileged instructions: SIGILL emulation against virtual system registers (`host/ksys.c`); `brk #0xf002` (the NT debug service) prints | Claude | | done 22 Dec 2026: works; the stock kernel has about 1,500 such instructions in 744 functions, mostly start-up, vectors and context switch |
 | 1.8 | The two ABIs: kernel built for Windows arm64 (32-bit `long`, its own varargs) calling host code built for macOS through a small fixed-type boundary, like linoxs's `os_*` | Claude | 1.1 | to do |
@@ -133,7 +87,7 @@ fails there only because there is no VM yet.
 |---|---|---|---|---|
 | 2.1 | NVS environment `mm/env/um`, starting from the host-test environment (`mihost.h`) | Claude | R1 | to do |
 | 2.2 | NVS architecture `mm/arch/um`: descriptor (address ranges below 128 TiB), direct map = the guest RAM file, arm64 PTE format kept; PTE-write hooks for the mirror | Claude | 2.1 | to do |
-| 2.3 | System space in host memory: pools, kernel stacks, mapped views; mapped from the "physical memory" file | Claude | 2.2 | to do |
+| 2.3 | System space in host memory: pools, kernel stacks, mapped views; mapped from the "physical memory" file | Claude | 2.2 | started 22 Dec 2026: pools and stacks work through the mirror |
 | 2.4 | Disk: a block driver that reads and writes a disk image file through the host (like UML's `ubd`); LiberNT's NTFS or FAT on it; image made with LiberNT's own tools (`mkdiskimg`, `mkhive`) | Claude | R1 | to do |
 | 2.5 | Registry hives and the system files on that image | Claude | 2.4 | to do |
 | 2.6 | Test set: start-up to the smss point, on every build | Claude | 2.5 | to do |

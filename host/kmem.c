@@ -121,13 +121,15 @@ static int in_fixed(uint64_t va)	/* mapped for good at start: KSEG0 RAM, the phy
 /* the set of mirrored 16 KiB pages: open addressing, 0 = empty, 1 = removed */
 #define NSET (1 << 16)
 static uint64_t set[NSET];
+static uint64_t sbase[NSET];	/* the physical address each mirror shows */
 static long nset;
 static uint32_t hash(uint64_t a) { return (uint32_t)((a >> 14) * 0x9E3779B97F4A7C15ULL >> 48) & (NSET - 1); }
-static void set_add(uint64_t a)
+static void set_add(uint64_t a, uint64_t base)
 {
 	uint32_t h = hash(a);
 	while (set[h] > 1 && set[h] != a) h = (h + 1) & (NSET - 1);
 	if (set[h] != a) { set[h] = a; nset++; }
+	sbase[h] = base;
 }
 static int set_del(uint64_t a)
 {
@@ -204,7 +206,21 @@ int km_present(uint64_t va)
 
 uint64_t km_entry(uint64_t va);
 
-int km_fault(uint64_t va, int write)
+/* for finding bugs: is every mirror still what the kernel's tables say? */
+int km_check(const char **what, uint64_t *where)
+{
+	for (int h = 0; h < NSET; h++) {
+		if (set[h] <= 1) continue;
+		for (int i = 0; i < 4; i++) {
+			uint64_t pa, *e = walk(set[h] + i * 4096ULL, &pa);
+			if (!e) { *what = "a mirrored page is no longer present"; *where = set[h] + i * 4096ULL; return 0; }
+			if (pa != sbase[h] + i * 4096ULL) { *what = "a mirrored page now has another frame"; *where = set[h] + i * 4096ULL; return 0; }
+		}
+	}
+	return 1;
+}
+
+int km_fault(uint64_t va, int write, int exec)
 {
 	uint64_t g = va & ~(G16 - 1), base = 0;
 	uint64_t *e[4];
@@ -228,7 +244,13 @@ int km_fault(uint64_t va, int write)
 	}
 	uint64_t *mine = e[(va - g) >> 12];
 	if (!mine) { snprintf(km_why, sizeof km_why, "no valid entry for 0x%llx in the kernel's tables", (unsigned long long)va); return 0; }
-	if (valid < 4) {
+	static int nomirror = -1;
+	static uint64_t mlo, mhi = ~0ULL;
+	if (nomirror < 0) {	/* for finding bugs: LIBEROXS_NOMIRROR, LIBEROXS_MIRROR=lo-hi (hex) */
+		nomirror = getenv("LIBEROXS_NOMIRROR") != NULL;
+		if (getenv("LIBEROXS_MIRROR")) sscanf(getenv("LIBEROXS_MIRROR"), "%llx-%llx", (unsigned long long *)&mlo, (unsigned long long *)&mhi);
+	}
+	if (valid < 4 || nomirror || g < mlo || g >= mhi) {
 		/* a group with empty slots goes access by access: the kernel expects a
 		 * fault from an empty slot (a page made on first touch, or found from
 		 * the region's description when the entry is 0), which a 16 KiB mirror
@@ -248,14 +270,23 @@ int km_fault(uint64_t va, int write)
 		if (*e[i] & KM_READONLY) prot &= ~VM_PROT_WRITE;
 		if (*e[i] & KM_PXN) prot &= ~VM_PROT_EXECUTE;
 	}
-	if ((prot & VM_PROT_WRITE) && (prot & VM_PROT_EXECUTE)) prot &= ~VM_PROT_EXECUTE;	/* W^X: data first */
+	if (exec && !(prot & VM_PROT_EXECUTE)) {
+		snprintf(km_why, sizeof km_why, "running code at 0x%llx, which is not executable", (unsigned long long)va);
+		return 0;
+	}
+	/* macOS will not map memory writable and executable at once: what the
+	 * access needs now, and the other way round when the next access needs that */
+	if ((prot & VM_PROT_WRITE) && (prot & VM_PROT_EXECUTE)) {
+		prot &= exec ? ~VM_PROT_WRITE : ~VM_PROT_EXECUTE;
+		km_stats.flips++;
+	}
 	mach_vm_address_t at = g;
 	vm_prot_t cur, max;
 	kern_return_t kr = mach_vm_remap(mach_task_self(), &at, G16, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
 					 (mach_vm_address_t)km_va(base >> 12), FALSE, &cur, &max, VM_INHERIT_NONE);
 	if (kr == KERN_SUCCESS) kr = mach_vm_protect(mach_task_self(), g, G16, FALSE, prot);
 	if (kr != KERN_SUCCESS) { snprintf(km_why, sizeof km_why, "mirroring 0x%llx: %s", (unsigned long long)g, mach_error_string(kr)); return 0; }
-	set_add(g);
+	set_add(g, base);
 	km_stats.mirrored++;
 	return 1;
 }
@@ -263,6 +294,23 @@ int km_fault(uint64_t va, int write)
 static void unmirror(uint64_t g)
 {
 	if (set_del(g)) { munmap((void *)g, G16); km_stats.unmirrored++; }
+}
+
+static void unmirror_all(void)
+{
+	if (!nset) return;
+	for (int h = 0; h < NSET; h++)
+		if (set[h] > 1) { munmap((void *)set[h], G16); km_stats.unmirrored++; }
+	memset(set, 0, sizeof set);
+	nset = 0;
+}
+
+void km_msr(uint32_t enc, uint64_t old, uint64_t value)
+{
+	if ((enc == KSYS_ENC(3, 0, 2, 0, 0) || enc == KSYS_ENC(3, 0, 2, 0, 1)) && old != value) {
+		km_stats.switches++;
+		unmirror_all();
+	}
 }
 
 void km_tlbi(uint32_t insn, uint64_t xt)

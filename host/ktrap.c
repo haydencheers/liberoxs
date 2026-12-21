@@ -68,8 +68,8 @@ int ktrap_deliver(void *ctx, uint32_t esr, uint64_t far)
 
 	if (!kx_targets.handler) return 0;
 	if (ktrap_verbose)
-		fprintf(stderr, "ktrap: exception ESR 0x%08x at pc 0x%llx, address 0x%llx\n", esr,
-			(unsigned long long)ss->__pc, (unsigned long long)far);
+		fprintf(stderr, "ktrap: exception ESR 0x%08x at pc 0x%llx (lr 0x%llx), address 0x%llx\n", esr,
+			(unsigned long long)ss->__pc, (unsigned long long)ss->__lr, (unsigned long long)far);
 	memset(f, 0, sizeof f);
 	U64(f, C_VECTOR) = 4;	/* sync, current EL, SPx */
 	U64(f, C_ESR) = esr;

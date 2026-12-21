@@ -10,7 +10,7 @@
 #define NDEBUG
 #include <debug.h>
 
-/* What the host tells the kernel. Version 3. Keep in step with host/kstart.c and host/kmem.h. */
+/* What the host tells the kernel. Version 4. Keep in step with host/kstart.c and host/kmem.h. */
 typedef struct _LIBEROXS_BOOT
 {
     ULONG Version;
@@ -28,6 +28,8 @@ typedef struct _LIBEROXS_BOOT
     PVOID NlsCase;
     /* what each run of RAM holds: the host has put the NLS tables, the kernel
      * image and the boot page tables in it, and the rest is free */
+    PVOID RegistryBase;     /* the SYSTEM hive, as a loader reads it from disk */
+    ULONG64 RegistryLength;
     ULONG RunCount;
     ULONG Reserved2;
     struct
@@ -39,7 +41,7 @@ typedef struct _LIBEROXS_BOOT
     } Runs[32];
 } LIBEROXS_BOOT, *PLIBEROXS_BOOT;
 
-enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS };
+enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS, LIBEROXS_RAM_REGISTRY };
 
 /* the host finds the entry in the export table; this also keeps the linker
  * from dropping it, since nothing in the kernel calls it */
@@ -87,17 +89,17 @@ static ULONG LiberoxsIcAcknowledge(VOID)
 
     for (i = 0; i < LIBEROXS_INTIDS; i++)
     {
-        if ((LiberoxsPending[i / 32] & LiberoxsEnabled[i / 32] & (1L << (i % 32))) &&
+        if ((LiberoxsPending[i / 32] & LiberoxsEnabled[i / 32] & (LONG)(1UL << (i % 32))) &&
             (Best == LIBEROXS_SPURIOUS || LiberoxsPriority[i] < LiberoxsPriority[Best]))
             Best = i;
     }
     if (Best != LIBEROXS_SPURIOUS)
-        InterlockedAnd(&LiberoxsPending[Best / 32], ~(1L << (Best % 32)));
+        InterlockedAnd(&LiberoxsPending[Best / 32], ~(LONG)(1UL << (Best % 32)));
     return Best;
 }
 static VOID LiberoxsIcEnd(_In_ ULONG IntId) { UNREFERENCED_PARAMETER(IntId); }
-static VOID LiberoxsIcEnable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) LiberoxsEnabled[IntId / 32] |= 1L << (IntId % 32); }
-static VOID LiberoxsIcDisable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) LiberoxsEnabled[IntId / 32] &= ~(1L << (IntId % 32)); }
+static VOID LiberoxsIcEnable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) LiberoxsEnabled[IntId / 32] |= (LONG)(1UL << (IntId % 32)); }
+static VOID LiberoxsIcDisable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) LiberoxsEnabled[IntId / 32] &= ~(LONG)(1UL << (IntId % 32)); }
 static VOID LiberoxsIcSetPriority(_In_ ULONG IntId, _In_ ULONG Priority) { if (IntId < LIBEROXS_INTIDS) LiberoxsPriority[IntId] = (UCHAR)Priority; }
 static VOID LiberoxsIcSetTrigger(_In_ ULONG IntId, _In_ BOOLEAN Edge) { UNREFERENCED_PARAMETER(IntId); UNREFERENCED_PARAMETER(Edge); }
 static VOID LiberoxsIcSetMask(_In_ KIRQL Irql) { LiberoxsMaskIrql = Irql; }
@@ -105,7 +107,7 @@ static ULONG LiberoxsIcGetMask(VOID) { return LiberoxsMaskIrql; }
 static VOID LiberoxsIcSendSgi(_In_ KAFFINITY Targets, _In_ ULONG SgiId)
 {
     if ((Targets & 1) && SgiId < 16)
-        InterlockedOr(&LiberoxsPending[0], 1L << SgiId);
+        InterlockedOr(&LiberoxsPending[0], (LONG)(1UL << SgiId));
 }
 static VOID LiberoxsIcInitializeProcessor(_In_ ULONG ProcessorNumber) { UNREFERENCED_PARAMETER(ProcessorNumber); }
 static BOOLEAN LiberoxsIcPhase0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock) { UNREFERENCED_PARAMETER(LoaderBlock); return TRUE; }
@@ -137,7 +139,7 @@ NTAPI
 LiberoxsRaiseInterrupt(_In_ ULONG IntId)
 {
     if (IntId < LIBEROXS_INTIDS)
-        InterlockedOr(&LiberoxsPending[IntId / 32], 1L << (IntId % 32));
+        InterlockedOr(&LiberoxsPending[IntId / 32], (LONG)(1UL << (IntId % 32)));
 }
 #pragma comment(linker, "/export:LiberoxsRaiseInterrupt")
 
@@ -189,7 +191,8 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
     /* RAM, as the host describes it */
     for (i = 0; i < Boot->RunCount && i < RTL_NUMBER_OF(Boot->Runs); i++)
     {
-        static const TYPE_OF_MEMORY Types[] = { LoaderFree, LoaderSystemCode, LoaderMemoryData, LoaderNlsData };
+        static const TYPE_OF_MEMORY Types[] = { LoaderFree, LoaderSystemCode, LoaderMemoryData, LoaderNlsData,
+                                                LoaderRegistryData };
 
         if (Boot->Runs[i].Type < RTL_NUMBER_OF(Types))
             LiberoxsAddMemory(&Count, Types[Boot->Runs[i].Type], (PFN_NUMBER)Boot->Runs[i].BasePage,
@@ -199,6 +202,8 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
     LiberoxsNls.OemCodePageData = Boot->NlsOem;
     LiberoxsNls.UnicodeCodePageData = Boot->NlsCase;
     Lpb->NlsData = &LiberoxsNls;
+    Lpb->RegistryBase = Boot->RegistryBase;
+    Lpb->RegistryLength = (ULONG)Boot->RegistryLength;
 
     Lpb->Thread = (ULONG_PTR)&LiberoxsIdleThread.Tcb;
     Lpb->KernelStack = (ULONG_PTR)KiArm64P0BootStack;
@@ -211,10 +216,10 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         LiberoxsLoadOptions[i] = Boot->LoadOptions[i];
     Lpb->LoadOptions = LiberoxsLoadOptions;
 
-    if (Boot->Version != 3)
+    if (Boot->Version != 4)
     {
-        DbgPrint("liberoxs: the host speaks version %lu, the kernel 3\n", Boot->Version);
-        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 3, 0);
+        DbgPrint("liberoxs: the host speaks version %lu, the kernel 4\n", Boot->Version);
+        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 4, 0);
     }
     LiberoxsLoaderExtension.Size = sizeof(LiberoxsLoaderExtension);
     Lpb->Extension = &LiberoxsLoaderExtension;

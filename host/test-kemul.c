@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// liberoxs: check kemul (the host's one-access-at-a-time loads and stores)
+// against the CPU. Each case runs once on ordinary memory and once on a
+// region that faults, where kemul does the accesses into a second buffer;
+// the memory and the registers each case returns must match.
+//   cc -O1 -o build/test-kemul host/test-kemul.c host/kemul.c && build/test-kemul
+#include "kemul.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/ucontext.h>
+
+#define SZ 0x4000
+static uint8_t *trap;		/* PROT_NONE: every access faults */
+static uint8_t backing[SZ] __attribute__((aligned(SZ)));
+
+static uint8_t *xlate(uint64_t va, int write)
+{
+	(void)write;
+	if (va < (uint64_t)trap || va >= (uint64_t)trap + SZ) return NULL;
+	return backing + (va - (uint64_t)trap);
+}
+
+static void on_segv(int sig, siginfo_t *si, void *ctx)
+{
+	(void)sig; (void)si;
+	if (!kemul_access(ctx, xlate)) {
+		ucontext_t *uc = ctx;
+		fprintf(stderr, "kemul refused 0x%08x\n", *(uint32_t *)uc->uc_mcontext->__ss.__pc);
+		exit(2);
+	}
+}
+
+typedef struct { uint64_t r[8]; uint8_t v[32]; } out_t;
+typedef void case_fn(uint8_t *p, out_t *o);
+
+#define CASE(name, body, ...) \
+	static void name(uint8_t *p, out_t *o) { \
+		uint64_t a = 0, b = 0, c = 0, d = 0; uint8_t *q = p; \
+		__asm__ volatile(body : "+r"(a), "+r"(b), "+r"(c), "+r"(d), "+r"(q) : "r"(o) : "memory" __VA_ARGS__); \
+		o->r[0] = a; o->r[1] = b; o->r[2] = c; o->r[3] = d; o->r[4] = (uint64_t)(q - p); }
+
+/* %0..%3 scratch (a..d), %4 the pointer (may be written back), %5 the out block */
+CASE(t_str_x, "mov %0, #0x1234\n movk %0, #0xabcd, lsl #48\n str %0, [%4, #8]\n ldr %1, [%4, #8]")
+CASE(t_str_w, "mov %w0, #0x5678\n str %w0, [%4, #12]\n ldr %w1, [%4, #12]")
+CASE(t_strh_b, "mov %w0, #0xfedc\n strh %w0, [%4, #2]\n strb %w0, [%4, #7]\n ldrh %w1, [%4, #2]\n ldrb %w2, [%4, #7]")
+CASE(t_signed, "mov %w0, #0x80\n strb %w0, [%4]\n mov %w0, #0x8001\n strh %w0, [%4, #2]\n mov %w0, #0x80000000\n str %w0, [%4, #4]\n"
+	       " ldrsb %1, [%4]\n ldrsh %w2, [%4, #2]\n ldrsw %3, [%4, #4]")
+CASE(t_pre_post, "mov %0, #7\n str %0, [%4, #16]!\n str %0, [%4], #8\n ldr %1, [%4, #-8]!\n ldr %2, [%4], #-8")
+CASE(t_unscaled, "mov %0, #99\n stur %0, [%4, #3]\n ldur %1, [%4, #3]\n sturh %w0, [%4, #-0]\n ldurb %w2, [%4, #0]")
+CASE(t_regoff, "mov %0, #3\n mov %1, #0x55\n str %1, [%4, %0, lsl #3]\n ldr %2, [%4, #24]\n mov %w0, #4\n ldr %w3, [%4, %w0, uxtw #0]\n"
+	       " mov %0, #-8\n add %4, %4, #32\n ldr %1, [%4, %0]\n sub %4, %4, #32")
+CASE(t_sxtw, "mov %w0, #-2\n add %4, %4, #64\n mov %1, #0x77\n str %1, [%4, %w0, sxtw #3]\n ldr %2, [%4, %w0, sxtw #3]\n sub %4, %4, #64")
+CASE(t_pair, "mov %0, #1\n mov %1, #2\n stp %0, %1, [%4, #32]\n ldp %2, %3, [%4, #32]\n stp %w1, %w0, [%4, #48]!\n ldp %w0, %w1, [%4], #-48")
+CASE(t_ldpsw, "mov %w0, #-5\n mov %w1, #6\n stp %w0, %w1, [%4]\n ldpsw %2, %3, [%4]")
+CASE(t_simd, "mov %0, #0x1111\n fmov d0, %0\n mov v0.d[1], %0\n str q0, [%4, #64]\n ldr q1, [%4, #64]\n str d1, [%4, #96]\n str s1, [%4, #104]\n"
+	     " ldr s2, [%4, #96]\n fmov %w1, s2\n stp q0, q1, [%4, #128]\n ldp q2, q3, [%4, #128]\n add x9, %5, #64\n st1 {v3.16b}, [x9]", , "v0", "v1", "v2", "v3", "x9")
+CASE(t_simd_pre, "mov %0, #0x2222\n dup v0.2d, %0\n str q0, [%4, #16]!\n ldr q1, [%4], #-16\n mov %1, v1.d[1]", , "v0", "v1")
+CASE(t_excl, "mov %0, #41\n str %0, [%4]\n 1: ldxr %1, [%4]\n add %1, %1, #1\n stxr %w2, %1, [%4]\n cbnz %w2, 1b\n ldaxr %3, [%4]\n stlxr %w2, %3, [%4]\n"
+	     " ldar %0, [%4]\n add %4, %4, #8\n stlr %0, [%4]\n sub %4, %4, #8")
+CASE(t_lse, "mov %0, #10\n str %0, [%4]\n mov %1, #5\n ldadd %1, %2, [%4]\n ldaddal %1, %3, [%4]\n mov %1, #0xff\n ldset %1, %0, [%4]\n"
+	    " mov %1, #1\n ldclr %1, %0, [%4]\n ldeor %1, %0, [%4]\n swpal %1, %0, [%4]\n ldr %3, [%4]")
+CASE(t_cas, "mov %0, #3\n str %0, [%4]\n mov %1, #3\n mov %2, #9\n casal %1, %2, [%4]\n mov %3, %1\n mov %1, #4\n cas %1, %2, [%4]\n ldr %0, [%4]")
+CASE(t_cas_w, "mov %w0, #3\n str %w0, [%4, #4]\n mov %w1, #3\n mov %w2, #9\n add %4, %4, #4\n casa %w1, %w2, [%4]\n sub %4, %4, #4\n ldr %w3, [%4, #4]")
+static void t_casp(uint8_t *p, out_t *o)
+{
+	register uint64_t x0 __asm__("x0") = 0, x1 __asm__("x1") = 0, x2 __asm__("x2") = 7, x3 __asm__("x3") = 8;
+	register uint8_t *x4 __asm__("x4") = p;
+	((uint64_t *)p)[0] = 0; ((uint64_t *)p)[1] = 0;
+	__asm__ volatile("caspal x0, x1, x2, x3, [x4]" : "+r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "r"(x4) : "memory");
+	o->r[0] = x0; o->r[1] = x1;
+	x0 = 1; x1 = 2;
+	__asm__ volatile("caspal x0, x1, x2, x3, [x4]" : "+r"(x0), "+r"(x1) : "r"(x2), "r"(x3), "r"(x4) : "memory");
+	o->r[2] = x0; o->r[3] = x1;
+}
+CASE(t_zva, "mov %0, #-1\n stp %0, %0, [%4, #128]\n stp %0, %0, [%4, #144]\n add %1, %4, #128\n dc zva, %1\n ldr %2, [%4, #128]\n ldr %3, [%4, #136]\n sub %1, %1, %4")
+CASE(t_xzr, "str xzr, [%4]\n strb wzr, [%4], #1\n add %4, %4, #7\n stp xzr, xzr, [%4]\n sub %4, %4, #7\n sub %4, %4, #1\n ldr %0, [%4]")
+
+static struct { const char *name; case_fn *fn; } cases[] = {
+	{ "str/ldr x", t_str_x }, { "str/ldr w", t_str_w }, { "strh/strb", t_strh_b }, { "signed loads", t_signed },
+	{ "pre/post index", t_pre_post }, { "unscaled", t_unscaled }, { "register offset", t_regoff },
+	{ "sxtw offset", t_sxtw }, { "pairs", t_pair }, { "ldpsw", t_ldpsw }, { "simd", t_simd },
+	{ "simd pre/post", t_simd_pre }, { "exclusives", t_excl }, { "lse atomics", t_lse }, { "cas", t_cas },
+	{ "cas w", t_cas_w }, { "casp", t_casp }, { "dc zva", t_zva }, { "zero register", t_xzr },
+};
+
+int main(void)
+{
+	static uint8_t real[SZ] __attribute__((aligned(SZ)));
+	trap = mmap(NULL, SZ, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	struct sigaction sa = { .sa_sigaction = on_segv, .sa_flags = SA_SIGINFO };
+	sigaction(SIGSEGV, &sa, NULL);
+	sigaction(SIGBUS, &sa, NULL);
+	int bad = 0, n = sizeof cases / sizeof cases[0];
+	for (int i = 0; i < n; i++) {
+		out_t want, got;
+		for (int j = 0; j < SZ; j++) real[j] = backing[j] = (uint8_t)(j * 7 + 1);
+		memset(&want, 0, sizeof want);
+		memset(&got, 0, sizeof got);
+		cases[i].fn(real + 256, &want);
+		long before = kemul_stats.done;
+		cases[i].fn(trap + 256, &got);
+		int ok = !memcmp(real, backing, SZ) && !memcmp(&want, &got, sizeof want);
+		printf("%-16s %s (%ld accesses emulated)\n", cases[i].name, ok ? "ok" : "DIFFERENT", kemul_stats.done - before);
+		if (!ok) {
+			bad++;
+			for (int r = 0; r < 5; r++)
+				if (want.r[r] != got.r[r]) printf("  r%d: cpu 0x%llx, kemul 0x%llx\n", r, (unsigned long long)want.r[r], (unsigned long long)got.r[r]);
+			for (int j = 0; j < SZ; j++)
+				if (real[j] != backing[j]) { printf("  memory differs first at +0x%x: cpu %02x, kemul %02x\n", j, real[j], backing[j]); break; }
+		}
+	}
+	printf("%d of %d cases match\n", n - bad, n);
+	return bad != 0;
+}
