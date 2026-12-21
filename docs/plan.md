@@ -44,10 +44,25 @@ host tests pass, at the pinned commit. The decisions in R0.8 are made.
 | 0.3 | Build stock LiberNT for arm64 (`./configure.sh -a arm64`, `ninja liberntimg`) | Claude | 0.2 | to do |
 | 0.4 | Install QEMU; boot the arm64 image to the desktop; note how long it takes and what fails | owner approves, Claude | 0.3 | to do |
 | 0.5 | Build and run LiberNT's host tests on macOS (`submodules/host-tests`), especially `ke`, `mmcc`, `rtl`, `ntdll` | Claude | 0.3 | to do |
-| 0.6 | Study: arm64 boot path (bootloader `winldr` → `KiSystemStartup`), system call entry, trap frames, context switch, how NVS (the memory manager) is set up; write `docs/libernt-arm64.md` | Claude | | to do |
-| 0.7 | Redo the size estimate on LiberNT, file by file, with the seams found in 0.6 | Claude | 0.6 | to do |
-| 0.8 | Decide: (a) page size: 4 KiB pages in groups of four (route A) or 16 KiB; (b) address layout: user range, system space below 128 TiB, the ranges macOS keeps; (c) one CPU first; (d) which linoxs host code is reused, and whether its licence allows GPL-3.0 | Claude proposes, owner decides | 0.6, 0.7 | to do |
+| 0.6 | Study: arm64 boot path (bootloader `winldr` → `KiSystemStartup`), system call entry, trap frames, context switch, how NVS (the memory manager) is set up; write `docs/libernt-arm64.md` | Claude | | done 21 Dec 2026 (source read, nothing built) |
+| 0.7 | Redo the size estimate on LiberNT, file by file, with the seams found in 0.6 | Claude | 0.6 | done: 15,000 to 38,000 lines on the LiberNT side, almost all new directories (`libernt-arm64.md`) |
+| 0.8 | Decide: (a) page size: 4 KiB pages in groups of four (route A) or 16 KiB; (b) address layout: user range, system space below 128 TiB, the ranges macOS keeps; (c) one CPU first; (d) which linoxs host code is reused, and whether its licence allows GPL-3.0 | Claude proposes, owner decides | 0.6, 0.7 | proposed below; waiting for owner |
 | 0.9 | Write the fork tooling: apply `patches/` to a clean checkout, build, run tests; first trial update to a newer LiberNT commit | Claude | 0.1 | to do |
+
+### Proposed for 0.8 (Claude, 21 Dec 2026; owner to decide)
+
+- **(a) Page size: 4 KiB**, as LiberNT has it. The VM uses NVS's own 4 KiB
+  tables directly; the macOS-side mirror needs 4 KiB pages in groups of four
+  (3.4, 3.4b). 16 KiB pages would touch about 1,600 places using `PAGE_SIZE` or
+  `PAGE_SHIFT` and break Windows programs built for 4 KiB.
+- **(b) Address layout:** programs from 64 KiB to 64 TiB, minus macOS's own
+  ranges (all below 448 GiB, reserved in every process); kernel, direct map
+  and pools between 64 TiB and 128 TiB in the macOS process. Programs get half
+  of Windows's 128 TiB, which almost none notice.
+- **(c) One CPU** until R7.6.
+- **(d) linoxs code:** reuse what was written for linoxs (VM, shim, window,
+  sound, network glue), relicensed by the owner for liberoxs under GPL-3.0;
+  rewrite the parts ported from User-mode Linux, which are GPL-2.0-only.
 
 ## R1: the kernel starts in a macOS process
 
@@ -76,7 +91,7 @@ fails there only because there is no VM yet.
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
 | 2.1 | NVS environment `mm/env/um`, starting from the host-test environment (`mihost.h`) | Claude | R1 | to do |
-| 2.2 | NVS architecture `mm/arch/um`: descriptor (page size, address ranges, no recursive map); page-table writes keep a record for the VM and the mirror | Claude | 2.1 | to do |
+| 2.2 | NVS architecture `mm/arch/um`: descriptor (address ranges below 128 TiB), direct map = the guest RAM file, arm64 PTE format kept; PTE-write hooks for the mirror | Claude | 2.1 | to do |
 | 2.3 | System space in host memory: pools, kernel stacks, mapped views; mapped from the "physical memory" file | Claude | 2.2 | to do |
 | 2.4 | Disk: a block driver that reads and writes a disk image file through the host (like UML's `ubd`); LiberNT's NTFS or FAT on it; image made with LiberNT's own tools (`mkdiskimg`, `mkhive`) | Claude | R1 | to do |
 | 2.5 | Registry hives and the system files on that image | Claude | 2.4 | to do |
@@ -90,10 +105,11 @@ manager would be, runs in the VM and prints through the kernel
 
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
-| 3.1 | VM and EL1 shim from linoxs: guest RAM = the "physical memory" file; stage-1 tables built from NVS's records (2.2) | Claude | R2 | to do |
+| 3.1 | VM and EL1 shim from linoxs: guest RAM = the "physical memory" file; the VM's TTBR0 = the process's NVS root table (no shadow tables) | Claude | R2 | to do |
 | 3.2 | System calls: `svc` in the VM → shim → host → NT system call dispatcher with a trap frame; return to the program | Claude | 3.1 | to do |
 | 3.3 | Page faults from the program → NVS fault handler; exceptions → user-mode SEH dispatch (`KiUserExceptionDispatcher`) | Claude | 3.2 | to do |
-| 3.4 | The mirror: the program's memory at its own addresses in the macOS process, mapped on first touch, lazy switch, prepared copies (spike parts 1-3) | Claude | 3.1 | to do |
+| 3.4 | The mirror: the program's memory at its own addresses in the macOS process, mapped on first touch, lazy switch, prepared copies (spike parts 1-3); groups that are not contiguous handled by doing the access in the fault handler | Claude | 3.1 | to do |
+| 3.4b | NVS frame allocator: user pages in contiguous, aligned groups of four, so every group can be mirrored (a hook in NVS's core) | Claude | 3.4 | to do |
 | 3.5 | Process and thread creation, APCs, user-mode callbacks, attaching to another process (`KeStackAttachProcess`) switching the mirror | Claude | 3.4 | to do |
 | 3.6 | Test set: system call speed, fault speed, mirror correctness | Claude | 3.5 | to do |
 

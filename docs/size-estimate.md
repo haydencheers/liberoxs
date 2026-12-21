@@ -1,5 +1,8 @@
 # How big a change to ReactOS?
 
+> Redone on LiberNT, 21 Dec 2026: `libernt-arm64.md` (15,000 to 38,000 lines
+> on the LiberNT side). This file is the ReactOS estimate, kept for comparison.
+
 21 Dec 2026. A first estimate from the file list, then counts in the source
 (below, "Counted in the source").
 
