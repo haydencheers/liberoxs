@@ -135,6 +135,9 @@ int pe_load_into(pe_image *img, const char *path, uint64_t at, int premapped)
 		for (uint32_t i = 0; i < nfunc; i++) {
 			img->exports[i].ordinal = obase + i;
 			img->exports[i].addr = funcs[i] ? (uint64_t)b + funcs[i] : 0;
+			/* an address inside the export directory is a forwarder: "dll.name" */
+			if (funcs[i] >= rva && funcs[i] < rva + DIRSZ(0))
+				img->exports[i].forward = (const char *)(b + funcs[i]);
 		}
 		for (uint32_t i = 0; i < nnames; i++)
 			img->exports[ords[i]].name = (const char *)(b + names[i]);

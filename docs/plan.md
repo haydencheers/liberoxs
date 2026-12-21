@@ -10,48 +10,53 @@ VM, the same hybrid as linoxs.
 
 ## Where things stand
 
-**22 Dec 2026, later the same day.** LiberNT's kernel runs as an ordinary
-macOS process through all of phase 0 and most of phase 1, with real thread
-switching and real timer interrupts. It stops where a kernel with no disk
-should stop.
+**22 Dec 2026, evening.** R2's exit test is met: LiberNT's kernel starts
+completely as an ordinary macOS process, runs the rest of Windows' start-up
+from a disk image, and stops at the first program, `smss.exe`, only because
+programs need the VM.
 
 - `tools/run-kstart.sh` (Apple M4 Pro, 24 GB, macOS 26.7.3, otherwise idle;
-  one run, wall clock from `time -p`) [V]:
-  - about 12 s from start to the stop, 11.6 s of which is the kernel's own
-    deliberate wait for a boot disk that might arrive late
-    (`KeDelayExecutionThread`, `io/iomgr/ioarcname.c`);
-  - the kernel creates and switches between threads, takes and resolves page
-    faults (40 exceptions, all resumed), loads the SYSTEM hive, and takes
-    about 1,270 timer interrupts through its own IRQ entry code;
-  - it stops at bug check 0x7B INACCESSIBLE_BOOT_DEVICE in
-    `IopMarkBootPartition`: no device answers to the ARC boot name. There is
-    no disk yet (R2 task 2.4).
-- The kernel's own log is now shown at the end of each run (the host reads
-  KD's print buffer; `LIBEROXS_LOG=bytes`).
-- How the Mac side stands in for the hardware and boot loader:
-  - `host/kmem.c`: guest RAM, boot page tables in LiberNT's format, and
-    mirroring the kernel's mappings into the process 16 KiB at a time;
-  - `host/kemul.c`: loads and stores the mirror cannot cover, done one at a
-    time (checked against the CPU by `host/test-kemul.c`, 19 of 19 cases);
-  - `host/ktrap.c`: faults become kernel exceptions;
-  - `host/kirq.c`: the virtual timer and IRQ entry; `host/ksys.c` now also
-    emulates `eret`.
-- LiberNT patches: 7, plus 3 new files in `overlay/`. Patch 0007 makes system
-  pages and kernel stacks fit 16 KiB groups.
+  one run, `time -p`): about 16 s from start to `smss.exe` [V]. It prints
+  `user mode: the first program is ready to run: smss.exe`.
+- On the way [V], from the kernel's own log:
+  - the boot disk is the liberoxs build's `LiberNT.img`: its NTFS volume
+    (1,471 MiB) goes into the kernel's RAM, and the kernel boots from it as a
+    RAM disk (`ramdisk(0)`), with LiberNT's own `ramdisk.sys` and `ntfs.sys`;
+  - the host loads `hal.dll`, `bootvid.dll`, `kdcom.dll` and the boot drivers
+    (`mountmgr`, `ramdisk`, `ntfs`) as LiberNT's boot loader would
+    (`host/kload.c`);
+  - Plug and Play then loads drivers from the disk itself: the display stack
+    (`dxgkrnl`, a headless 1024x768 software screen), keyboard, network;
+  - 43 address-space switches (processes), about 5,000 timer interrupts,
+    2,447 exceptions, all resumed.
+- Drivers on the disk must come from the liberoxs build: the normal build's
+  drivers read the shared-data page at its standard address
+  (`0xFFFFF78000000000`), which a macOS process cannot have. The whole image
+  is built in the liberoxs variant (`ninja liberntimg` in
+  `output-Clang-arm64-debug-liberoxs`, about 11 minutes for a full build).
+  None of the drivers checked uses x18 [V].
+- LiberNT patches: 8 (0008: no ACPI device when there are no ACPI tables),
+  plus 3 new files in `overlay/`. They re-apply cleanly onto the pinned commit.
+- Bugs found in my own code and fixed: kernel stacks overlapped (patch 0007);
+  a group mixing code and data could not run; cache maintenance on read-only
+  pages was refused.
 - Assertions the kernel reports, not yet looked into (none stops it):
-  `(EmptyRootPar & 1) == 0`, `Kernel != NULL && Hal != NULL` (the loader
-  block has no module list), `KiArm64EmptyUserRootPhysical != 0`.
+  `(EmptyRootPar & 1) == 0` once, `KiArm64EmptyUserRootPhysical != 0` once
+  per process (22). The second matters for the VM step.
+- Not checked: the user-mode start address the host prints for `smss.exe`
+  (`pc 0x484b0`) looks low for `ntdll`; the trap-frame offset it reads may be
+  wrong.
 
 **Next session starts here.**
 
-1. A boot disk (R2 2.4): a block driver that reads a disk image through the
-   host, and the boot drivers to read it. The boot name the kernel asks for is
-   `multi(0)disk(0)rdisk(0)partition(1)`.
-2. The module list in the loader block (`ntoskrnl.exe`, `hal.dll`): fixes the
-   `Kernel != NULL && Hal != NULL` assertion and is needed for boot drivers.
-3. Look into the other two assertions.
-4. Less emulation: phase 0's `MiPtSplitBootBlock` reads the boot tables
-   through the host 300,000 times; pool pages in partly filled 16 KiB groups.
+1. R3, the first Windows program: run `smss.exe`'s thread in a
+   Hypervisor.framework VM (as linoxs runs Linux programs), with system calls
+   coming back to the kernel in this process.
+2. Look into `KiArm64EmptyUserRootPhysical != 0` (each new process) first.
+3. A writable disk that keeps its changes (task 2.4): the RAM disk is lost at
+   exit.
+4. Speed: the host spends most of the 16 s in the macOS kernel (`sys` time),
+   mapping and unmapping 16 KiB groups.
 
 ## R1: the kernel starts in a macOS process
 
@@ -83,13 +88,17 @@ object manager, registry from a hive file, I/O manager with boot drivers and a
 disk; it reaches the point of starting the session manager (`smss.exe`), and
 fails there only because there is no VM yet.
 
+**Met 22 Dec 2026** [V], with a RAM disk (the image's NTFS volume in the
+kernel's RAM) instead of a disk driver; a disk that keeps its changes is
+still to do (2.4).
+
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
 | 2.1 | NVS environment `mm/env/um`, starting from the host-test environment (`mihost.h`) | Claude | R1 | to do |
 | 2.2 | NVS architecture `mm/arch/um`: descriptor (address ranges below 128 TiB), direct map = the guest RAM file, arm64 PTE format kept; PTE-write hooks for the mirror | Claude | 2.1 | to do |
 | 2.3 | System space in host memory: pools, kernel stacks, mapped views; mapped from the "physical memory" file | Claude | 2.2 | started 22 Dec 2026: pools and stacks work through the mirror |
-| 2.4 | Disk: a block driver that reads and writes a disk image file through the host (like UML's `ubd`); LiberNT's NTFS or FAT on it; image made with LiberNT's own tools (`mkdiskimg`, `mkhive`) | Claude | R1 | to do |
-| 2.5 | Registry hives and the system files on that image | Claude | 2.4 | to do |
+| 2.4 | Disk: a block driver that reads and writes a disk image file through the host (like UML's `ubd`); LiberNT's NTFS or FAT on it; image made with LiberNT's own tools (`mkdiskimg`, `mkhive`) | Claude | R1 | started 22 Dec 2026: boots from the image as a RAM disk with LiberNT's own drivers; changes are not kept. Options for a kept disk: our own small driver, or the host imitating a virtio disk for LiberNT's existing `vioblk` (which needs a PCI bus too) |
+| 2.5 | Registry hives and the system files on that image | Claude | 2.4 | done 22 Dec 2026: the liberoxs build's own `LiberNT.img` |
 | 2.6 | Test set: start-up to the smss point, on every build | Claude | 2.5 | to do |
 
 ## R3: the first Windows program

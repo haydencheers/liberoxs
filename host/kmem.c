@@ -210,7 +210,7 @@ uint64_t km_entry(uint64_t va);
 int km_check(const char **what, uint64_t *where)
 {
 	for (int h = 0; h < NSET; h++) {
-		if (set[h] <= 1) continue;
+		if (set[h] <= 1 || sbase[h] == ~0ULL) continue;	/* (a copy of code has no one place) */
 		for (int i = 0; i < 4; i++) {
 			uint64_t pa, *e = walk(set[h] + i * 4096ULL, &pa);
 			if (!e) { *what = "a mirrored page is no longer present"; *where = set[h] + i * 4096ULL; return 0; }
@@ -220,10 +220,41 @@ int km_check(const char **what, uint64_t *where)
 	return 1;
 }
 
+/*
+ * Code in four pages that are not neighbours in RAM (a driver the kernel loaded
+ * from disk): macOS can only show 16 KiB of one place, and code cannot be run
+ * access by access. When the kernel's tables make all four pages read-only and
+ * executable, a copy is as good: nothing may write them through this address,
+ * and changing the tables means a TLBI, which removes the copy.
+ * Returns 1 when the copy is in place, -1 when it cannot be used.
+ */
+static int copy_code(uint64_t g, uint64_t **e, uint64_t *frames, int seen)
+{
+	for (int i = 0; i < 4; i++) {
+		uint64_t pa;
+		if (i >= seen || !e[i]) {
+			e[i] = walk(g + i * 4096ULL, &pa);
+			if (!e[i]) return -1;
+			frames[i] = pa;
+		}
+		if (!is_ram(frames[i] >> 12)) return -1;
+		if (!(*e[i] & KM_READONLY) || (*e[i] & KM_SW_WRITE) || (*e[i] & KM_PXN)) return -1;
+	}
+	void *at = mmap((void *)g, G16, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (at != (void *)g) return -1;
+	for (int i = 0; i < 4; i++) memcpy((uint8_t *)g + i * 4096, km_va(frames[i] >> 12), 4096);
+	if (mprotect((void *)g, G16, PROT_READ | PROT_EXEC)) { munmap((void *)g, G16); return -1; }
+	set_add(g, ~0ULL);
+	km_stats.mirrored++;
+	km_stats.copies++;
+	return 1;
+}
+
 int km_fault(uint64_t va, int write, int exec)
 {
-	uint64_t g = va & ~(G16 - 1), base = 0;
+	uint64_t g = va & ~(G16 - 1), base = 0, frames[4] = { 0 };
 	uint64_t *e[4];
+	int copied;
 	int valid = 0, prot = VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE;
 	km_why[0] = 0;
 	if (in_fixed(va)) { snprintf(km_why, sizeof km_why, "an access the protections forbid"); return 0; }
@@ -233,7 +264,9 @@ int km_fault(uint64_t va, int write, int exec)
 		if (!e[i]) continue;
 		uint64_t want = (pa & ~(G16 - 1)) + i * 4096ULL;
 		if (!valid) base = pa - i * 4096ULL;
+		frames[i] = pa;
 		if (pa != want || pa - i * 4096ULL != base || !is_ram(pa >> 12)) {
+			if (exec && (copied = copy_code(g, e, frames, i)) >= 0) return copied;
 			/* not four neighbours: this group's accesses are done one by one */
 			snprintf(km_why, sizeof km_why, "16 KiB at 0x%llx: page %d is at physical 0x%llx (entry 0x%llx), not next to the others",
 				 (unsigned long long)g, i, (unsigned long long)pa, (unsigned long long)*e[i]);
@@ -265,14 +298,23 @@ int km_fault(uint64_t va, int write, int exec)
 		for (int i = 0; i < 4; i++)
 			if (e[i] && (*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { *e[i] &= ~KM_READONLY; km_stats.dirtied++; }
 	}
+	/* macOS gives the 16 KiB one protection: writable only if all four pages
+	 * are; executable if the page being run is (a group can hold the end of a
+	 * driver's code and the start of its data, and running data the kernel
+	 * would not run does no harm here) */
 	for (int i = 0; i < 4; i++) {
 		if (!e[i]) continue;
 		if (*e[i] & KM_READONLY) prot &= ~VM_PROT_WRITE;
-		if (*e[i] & KM_PXN) prot &= ~VM_PROT_EXECUTE;
+		if ((*e[i] & KM_PXN) && !exec) prot &= ~VM_PROT_EXECUTE;
 	}
-	if (exec && !(prot & VM_PROT_EXECUTE)) {
+	if (exec && (*mine & KM_PXN)) {
 		snprintf(km_why, sizeof km_why, "running code at 0x%llx, which is not executable", (unsigned long long)va);
 		return 0;
+	}
+	if (write && !(prot & VM_PROT_WRITE)) {
+		/* this page may be written but a neighbour may not: this access by hand */
+		km_stats.split++;
+		return km_xlate(va, write) ? 2 : 0;
 	}
 	/* macOS will not map memory writable and executable at once: what the
 	 * access needs now, and the other way round when the next access needs that */

@@ -10,7 +10,10 @@
 #define NDEBUG
 #include <debug.h>
 
-/* What the host tells the kernel. Version 4. Keep in step with host/kstart.c and host/kmem.h. */
+/* What the host tells the kernel. Version 5. Keep in step with host/kstart.c and host/kmem.h. */
+#define LIBEROXS_MAX_MODULES 16
+#define LIBEROXS_NAME_CHARS 160
+
 typedef struct _LIBEROXS_BOOT
 {
     ULONG Version;
@@ -39,9 +42,23 @@ typedef struct _LIBEROXS_BOOT
         ULONG64 BasePage;
         ULONG64 PageCount;
     } Runs[32];
+    PCSTR ArcBootDevice;    /* "ramdisk(0)" when the host put a disk in RAM; NULL for none */
+    ULONG ModuleCount;
+    ULONG Reserved3;
+    struct                  /* after the kernel: the HAL and the boot drivers, in load order */
+    {
+        ULONG64 Base;
+        ULONG64 Size;
+        ULONG64 Entry;
+        CHAR BaseName[32];
+        CHAR FilePath[96];  /* relative to the system root */
+        CHAR Service[32];   /* the key under Services; empty for the HAL */
+        CHAR Group[48];
+    } Modules[LIBEROXS_MAX_MODULES];
 } LIBEROXS_BOOT, *PLIBEROXS_BOOT;
 
-enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS, LIBEROXS_RAM_REGISTRY };
+enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS, LIBEROXS_RAM_REGISTRY,
+       LIBEROXS_RAM_HAL, LIBEROXS_RAM_DRIVER, LIBEROXS_RAM_DISK };
 
 /* the host finds the entry in the export table; this also keeps the linker
  * from dropping it, since nothing in the kernel calls it */
@@ -58,6 +75,11 @@ static LOADER_PARAMETER_BLOCK LiberoxsLoaderBlock;
 static LOADER_PARAMETER_EXTENSION LiberoxsLoaderExtension;
 static MEMORY_ALLOCATION_DESCRIPTOR LiberoxsMemory[LIBEROXS_MAX_DESCRIPTORS];
 static LDR_DATA_TABLE_ENTRY LiberoxsKernelEntry;
+/* the HAL and boot drivers: their entries, names, and the boot driver list */
+static LDR_DATA_TABLE_ENTRY LiberoxsModuleEntry[LIBEROXS_MAX_MODULES];
+static BOOT_DRIVER_NODE LiberoxsDriverNode[LIBEROXS_MAX_MODULES];
+static WCHAR LiberoxsNames[LIBEROXS_MAX_MODULES][5][LIBEROXS_NAME_CHARS];
+static CHAR LiberoxsArcBootDevice[64];
 static NLS_DATA_BLOCK LiberoxsNls;
 static ETHREAD DECLSPEC_ALIGN(64) LiberoxsIdleThread;
 static UCHAR DECLSPEC_ALIGN(PAGE_SIZE) LiberoxsPcrPage[2 * PAGE_SIZE];
@@ -157,6 +179,62 @@ LiberoxsAddMemory(ULONG *Count, TYPE_OF_MEMORY Type, PFN_NUMBER Base, PFN_NUMBER
     InsertTailList(&LiberoxsLoaderBlock.MemoryDescriptorListHead, &Md->ListEntry);
 }
 
+
+/* a UNICODE_STRING in Buffer from an ASCII prefix and text */
+static VOID
+LiberoxsName(_Out_ PUNICODE_STRING String, _Out_writes_(LIBEROXS_NAME_CHARS) PWCHAR Buffer, _In_ PCSTR Prefix, _In_ PCSTR Text)
+{
+    SIZE_T n = 0, i;
+
+    for (i = 0; Prefix[i] && n + 1 < LIBEROXS_NAME_CHARS; i++)
+        Buffer[n++] = (WCHAR)(UCHAR)Prefix[i];
+    for (i = 0; Text[i] && n + 1 < LIBEROXS_NAME_CHARS; i++)
+        Buffer[n++] = (WCHAR)(UCHAR)Text[i];
+    Buffer[n] = UNICODE_NULL;
+    String->Buffer = Buffer;
+    String->Length = (USHORT)(n * sizeof(WCHAR));
+    String->MaximumLength = (USHORT)((n + 1) * sizeof(WCHAR));
+}
+
+/* the HAL and boot drivers the host loaded, as LiberNT's loader lists them */
+static VOID
+LiberoxsAddModules(_Inout_ PLOADER_PARAMETER_BLOCK Lpb, _In_ PLIBEROXS_BOOT Boot)
+{
+    ULONG i;
+
+    for (i = 0; i < Boot->ModuleCount && i < LIBEROXS_MAX_MODULES; i++)
+    {
+        PLDR_DATA_TABLE_ENTRY Entry = &LiberoxsModuleEntry[i];
+        PBOOT_DRIVER_NODE Node = &LiberoxsDriverNode[i];
+
+        Entry->DllBase = (PVOID)Boot->Modules[i].Base;
+        Entry->EntryPoint = (PVOID)Boot->Modules[i].Entry;
+        Entry->SizeOfImage = (ULONG)Boot->Modules[i].Size;
+        Entry->Flags = LDRP_ENTRY_PROCESSED;
+        LiberoxsName(&Entry->BaseDllName, LiberoxsNames[i][0], "", Boot->Modules[i].BaseName);
+        LiberoxsName(&Entry->FullDllName, LiberoxsNames[i][1], "\\SystemRoot\\", Boot->Modules[i].FilePath);
+        InsertTailList(&Lpb->LoadOrderListHead, &Entry->InLoadOrderLinks);
+
+        if (Boot->Modules[i].Service[0] == ANSI_NULL)
+            continue;
+        LiberoxsName(&Node->ListEntry.FilePath, LiberoxsNames[i][2], "", Boot->Modules[i].FilePath);
+        LiberoxsName(&Node->ListEntry.RegistryPath, LiberoxsNames[i][3],
+                     "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\", Boot->Modules[i].Service);
+        LiberoxsName(&Node->Name, LiberoxsNames[i][4], "", Boot->Modules[i].Service);
+        RtlInitEmptyUnicodeString(&Node->Group, NULL, 0);
+        Node->ListEntry.LdrEntry = (PKLDR_DATA_TABLE_ENTRY)Entry;
+        Node->ErrorControl = 1;
+        InsertTailList(&Lpb->BootDriverListHead, &Node->ListEntry.Link);
+    }
+
+    if (Boot->ArcBootDevice != NULL)
+    {
+        for (i = 0; Boot->ArcBootDevice[i] && i + 1 < sizeof(LiberoxsArcBootDevice); i++)
+            LiberoxsArcBootDevice[i] = Boot->ArcBootDevice[i];
+        Lpb->ArcBootDeviceName = LiberoxsArcBootDevice;
+    }
+}
+
 DECLSPEC_NORETURN
 VOID
 NTAPI
@@ -192,7 +270,8 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
     for (i = 0; i < Boot->RunCount && i < RTL_NUMBER_OF(Boot->Runs); i++)
     {
         static const TYPE_OF_MEMORY Types[] = { LoaderFree, LoaderSystemCode, LoaderMemoryData, LoaderNlsData,
-                                                LoaderRegistryData };
+                                                LoaderRegistryData, LoaderHalCode, LoaderBootDriver,
+                                                LoaderXIPRom };
 
         if (Boot->Runs[i].Type < RTL_NUMBER_OF(Types))
             LiberoxsAddMemory(&Count, Types[Boot->Runs[i].Type], (PFN_NUMBER)Boot->Runs[i].BasePage,
@@ -216,11 +295,12 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         LiberoxsLoadOptions[i] = Boot->LoadOptions[i];
     Lpb->LoadOptions = LiberoxsLoadOptions;
 
-    if (Boot->Version != 4)
+    if (Boot->Version != 5)
     {
-        DbgPrint("liberoxs: the host speaks version %lu, the kernel 4\n", Boot->Version);
-        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 4, 0);
+        DbgPrint("liberoxs: the host speaks version %lu, the kernel 5\n", Boot->Version);
+        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 5, 0);
     }
+    LiberoxsAddModules(Lpb, Boot);
     LiberoxsLoaderExtension.Size = sizeof(LiberoxsLoaderExtension);
     Lpb->Extension = &LiberoxsLoaderExtension;
 

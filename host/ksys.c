@@ -39,7 +39,7 @@ static void die(ucontext_t *uc, const char *why, uint32_t insn)
 	snprintf(b, sizeof b, "ksys: %s: instruction 0x%08x at pc 0x%llx (lr 0x%llx)\n", why, insn,
 		 (unsigned long long)uc->uc_mcontext->__ss.__pc, (unsigned long long)uc->uc_mcontext->__ss.__lr);
 	say(b);
-	_exit(70);
+	exit(70);	/* the host's end-of-run report (atexit) still runs */
 }
 
 static uint64_t *xreg(ucontext_t *uc, int r)

@@ -7,6 +7,11 @@
 #include "kemul.h"
 #include "ktrap.h"
 #include "kirq.h"
+#include "kload.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <libgen.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +24,7 @@
 
 #define SHARED_DATA	0x778000000000ULL	/* KI_USER_SHARED_DATA */
 #define IMPORT_TRAP	0x7E0000000000ULL	/* unmapped: calls to unbound imports land here */
-#define RAM_BYTES	(512ULL << 20)
+static uint64_t RAM_BYTES = 512ULL << 20;	/* more when there is a disk to hold */
 #define RAM_FIRST_PAGE	0x40000ULL	/* physical 1 GiB, as on QEMU's virt machine */
 
 /* keep in step with LIBEROXS_BOOT in overlay/libernt/ntos/ke/arm64/liberoxs.c */
@@ -33,7 +38,58 @@ typedef struct {
 	uint64_t RegistryLength;
 	uint32_t RunCount, Reserved2;
 	km_run Runs[32];
+	const char *ArcBootDevice;	/* "ramdisk(0)" with a disk in RAM */
+	uint32_t ModuleCount, Reserved3;
+	struct {	/* after the kernel: the HAL and the boot drivers, in load order */
+		uint64_t Base, Size, Entry;
+		char BaseName[32], FilePath[96], Service[32], Group[48];
+	} Modules[KL_MAX];
 } liberoxs_boot;
+
+/* an import no module has: a trap that names it when called (only the kernel's, by index) */
+static pe_image *trap_image;
+static uint64_t import_trap(pe_import *im)
+{
+	if (!trap_image || im < trap_image->imports || im >= trap_image->imports + trap_image->nimports) return 0;
+	return IMPORT_TRAP + 4ULL * (im - trap_image->imports);
+}
+
+/* the Windows volume of a disk image: the first NTFS partition (MBR type 7), else the whole file */
+static void find_volume(int fd, uint64_t *off, uint64_t *len)
+{
+	uint8_t mbr[512];
+	struct stat st;
+	fstat(fd, &st);
+	*off = 0;
+	*len = st.st_size;
+	if (pread(fd, mbr, 512, 0) != 512 || mbr[510] != 0x55 || mbr[511] != 0xAA) return;
+	for (int i = 0; i < 4; i++) {
+		uint8_t *e = mbr + 446 + 16 * i;
+		if (e[4] != 7) continue;
+		*off = (uint64_t)(e[8] | e[9] << 8 | e[10] << 16 | (uint32_t)e[11] << 24) * 512;
+		*len = (uint64_t)(e[12] | e[13] << 8 | e[14] << 16 | (uint32_t)e[15] << 24) * 512;
+		return;
+	}
+}
+
+/* copy what the file holds, skipping its holes (they read as zero, and RAM starts zeroed) */
+static int read_sparse(int fd, uint64_t off, uint64_t len, uint8_t *to)
+{
+	uint64_t at = off, end = off + len;
+	while (at < end) {
+		off_t data = lseek(fd, at, SEEK_DATA);
+		if (data < 0 || (uint64_t)data >= end) break;
+		off_t hole = lseek(fd, data, SEEK_HOLE);
+		uint64_t stop = hole < 0 || (uint64_t)hole > end ? end : (uint64_t)hole;
+		for (uint64_t p = data; p < stop; ) {
+			ssize_t n = pread(fd, to + (p - off), stop - p > (64 << 20) ? (64 << 20) : stop - p, p);
+			if (n <= 0) return -1;
+			p += n;
+		}
+		at = stop;
+	}
+	return 0;
+}
 
 /* read a file to dst; returns its size rounded up to 4 KiB */
 static uint64_t load_file(const char *path, uint8_t *dst, uint64_t room)
@@ -136,18 +192,24 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	ucontext_t *uc = ctx;
 	uint64_t pc = uc->uc_mcontext->__ss.__pc, off;
 	uint32_t esr = uc->uc_mcontext->__es.__esr, ec = esr >> 26;
+	/* cache maintenance (DC CIVAC and the like, ESR.CM) reports WnR=1, but its
+	 * permission check is a read's; where the host does each access itself it
+	 * has nothing to do, as RAM here is coherent */
+	int cm = (ec & ~1u) == 0x24 && (esr & (1u << 8));
 	/* data (0x24/0x25) and instruction (0x20/0x21) aborts: perhaps a kernel mapping to mirror */
 	if ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)
-		switch (km_fault((uint64_t)si->si_addr, (ec & ~1u) == 0x24 && (esr & (1u << 6)), (ec & ~1u) == 0x20)) {
+		switch (km_fault((uint64_t)si->si_addr, (ec & ~1u) == 0x24 && (esr & (1u << 6)) && !cm, (ec & ~1u) == 0x20)) {
 		case 1: return;
-		case 2: if ((ec & ~1u) == 0x24 && kemul_access(uc, km_xlate)) { note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
+		case 2: if (cm) { uc->uc_mcontext->__ss.__pc = pc + 4; return; }
+			if ((ec & ~1u) == 0x24 && kemul_access(uc, km_xlate)) { note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
 			fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", *(uint32_t *)pc);
 		}
 	/* anything else the kernel's own code did: the kernel's fault handler decides */
 	if (pc >= KM_KSEG0_BASE && pc < IMPORT_TRAP && ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)) {
 		uint64_t far = (uint64_t)si->si_addr;
 		int write = (ec & ~1u) == 0x24 && (esr & (1u << 6));
-		uint32_t kesr = ((ec | 1u) << 26) | (1u << 25) | (write ? 1u << 6 : 0) | (km_present(far) ? 0x0F : 0x07);
+		uint32_t kesr = ((ec | 1u) << 26) | (1u << 25) | (write ? 1u << 6 : 0) | (cm ? 1u << 8 : 0) |
+				(km_present(far) ? 0x0F : 0x07);
 		if (ktrap_verbose && km_why[0]) {
 			fprintf(stderr, "kmem: %s; entries:", km_why);
 			for (int i = -2; i < 6; i++) fprintf(stderr, " %llx", (unsigned long long)km_entry((far & ~4095ULL) + i * 4096LL));
@@ -196,7 +258,26 @@ static void on_alarm(int sig, siginfo_t *si, void *ctx)
 static int on_brk(void *ctx, uint32_t imm)
 {
 	ucontext_t *uc = ctx;
-	(void)uc;
+	uint64_t pc = uc->uc_mcontext->__ss.__pc, off;
+	const char *fn = sym_at(pc, &off);
+	if (imm == 0xf000 && !strcmp(fn, "KiThreadStartup")) {
+		/* a thread's system routine returned: it is a user thread, about to
+		 * leave for user mode (KiThreadStartup reads x18 there, which macOS
+		 * has cleared). Programs run in the VM, which is not there yet. */
+		uint64_t pcr = *(uint64_t *)sym("KeArm64CurrentPcr"), thread = 0, trap = 0, process = 0, upc = 0, usp = 0;
+		char name[16] = "?";
+		km_rw(pcr + 0x988, &thread, 8, 0);	/* PcCurrentThread */
+		km_rw(thread + 0x88, &trap, 8, 0);	/* ThTrapFrame */
+		km_rw(thread + 0x240, &process, 8, 0);	/* ThProcess */
+		km_rw(process + 0x328, name, 15, 0);	/* EPROCESS ImageFileName (PsGetProcessImageFileName) */
+		km_rw(trap + 0x148, &upc, 8, 0);	/* KTRAP_FRAME Pc */
+		km_rw(trap + 0x98, &usp, 8, 0);	/* KTRAP_FRAME Sp */
+		name[15] = 0;
+		printf("user mode: the first program is ready to run: %s, thread %#llx, pc %#llx, sp %#llx\n", name,
+		       (unsigned long long)thread, (unsigned long long)upc, (unsigned long long)usp);
+		printf("(programs run in the VM, which is the next step; stopping here)\n");
+		exit(0);
+	}
 	return ktrap_brk(ctx, imm);
 }
 
@@ -241,8 +322,8 @@ static void report(void)
 		slow[best].n = -slow[best].n;
 	}
 	for (int i = 0; i < 64; i++) if (slow[i].n < 0) slow[i].n = -slow[i].n;
-	fprintf(stderr, "memory: %ld mirrored (%ld write/execute flips), %ld removed (%ld address-space switches), %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
-		km_stats.mirrored, km_stats.flips, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
+	fprintf(stderr, "memory: %ld mirrored (%ld write/execute flips, %ld copies of code), %ld removed (%ld address-space switches), %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
+		km_stats.mirrored, km_stats.flips, km_stats.copies, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
 		ktrap_stats.delivered, ktrap_stats.resumed);
 	fprintf(stderr, "interrupts: %ld timer, %ld taken, %ld waited for the kernel's code\nemulated: mrs %ld, msr %ld, msr #imm %ld, sys %ld, wfi %ld, eret %ld; debug prints %ld\n",
 		kirq_stats.timer, kirq_stats.taken, kirq_stats.deferred,
@@ -272,8 +353,31 @@ int main(int argc, char **argv)
 	*ksys_reg(KSYS_ENC(3, 0, 0, 6, 0)) = (2ULL << 20) | (1ULL << 16) | (1ULL << 12) | (1ULL << 8) | (2ULL << 4);	/* ID_AA64ISAR0_EL1 */
 	*ksys_reg(KSYS_ENC(3, 0, 0, 7, 0)) = 5 | (2ULL << 4) | (1ULL << 20) | (0xFULL << 24);	/* ID_AA64MMFR0_EL1 */
 	static liberoxs_boot boot;
-	boot.Version = 4;
+	boot.Version = 5;
+	/* the boot disk (LIBEROXS_DISK, else the stock build's image; LIBEROXS_DISK=none for none),
+	 * whose Windows volume goes into RAM as a boot loader's RAM disk does */
+	char outdir[1024], default_disk[1100];
+	snprintf(outdir, sizeof outdir, "%s", argv[1]);
+	snprintf(outdir, sizeof outdir, "%s", dirname(dirname(outdir)));	/* the build: .../ntos/ntoskrnl.exe */
+	snprintf(default_disk, sizeof default_disk, "%s/LiberNT.img", outdir);
+	const char *disk = getenv("LIBEROXS_DISK");
+	if (!disk) disk = default_disk;	/* the image of the same build as the kernel */
+	int disk_fd = strcmp(disk, "none") ? open(disk, O_RDONLY) : -1;
+	uint64_t disk_off = 0, disk_len = 0;
+	if (disk_fd >= 0) {
+		find_volume(disk_fd, &disk_off, &disk_len);
+		RAM_BYTES += (disk_len + (2 << 20) - 1) & ~((2ULL << 20) - 1);
+	} else if (strcmp(disk, "none"))
+		fprintf(stderr, "kstart: no disk (%s: %s)\n", disk, strerror(errno));
 	void *ram = km_init(RAM_FIRST_PAGE, RAM_BYTES / 4096);
+	if (disk_fd >= 0) {
+		uint64_t pg = km_take((disk_len + 4095) / 4096, 16, KM_DISK);
+		if (read_sparse(disk_fd, disk_off, disk_len, km_va(pg))) { perror(disk); return 1; }
+		close(disk_fd);
+		boot.ArcBootDevice = "ramdisk(0)";
+		printf("disk: %s, volume at %llu MiB, %llu MiB, in RAM\n", disk,
+		       (unsigned long long)(disk_off >> 20), (unsigned long long)(disk_len >> 20));
+	}
 
 	/* the language tables, first in RAM */
 	{
@@ -321,8 +425,46 @@ int main(int argc, char **argv)
 	if (!ksize) { fprintf(stderr, "kstart: %s is not a PE image\n", argv[1]); return 1; }
 	uint64_t kpage = km_take((ksize + 4095) / 4096, 512, KM_CODE);
 	if (pe_load_into(&k, argv[1], (uint64_t)km_va(kpage), 1)) return 1;
-	for (int i = 0; i < k.nimports; i++)
-		*k.imports[i].slot = IMPORT_TRAP + 4ULL * i;
+	/* the HAL and the boot drivers, from the same build as the kernel */
+	{
+		const char *out = outdir;
+		char path[1200];
+		kl_module *km = kload_add_loaded(&k, "ntoskrnl.exe");
+		trap_image = &km->img;
+		km->first_page = kpage;
+		static const struct { const char *file, *name, *service, *group; } mods[] = {
+			{ "hal/halarm/hal.dll", "hal.dll", NULL, NULL },
+			{ "drivers/base/bootvid/bootvid.dll", "bootvid.dll", NULL, NULL },
+			{ "drivers/base/kdrosdbg/kdcom.dll", "kdcom.dll", NULL, NULL },
+			{ "drivers/storage/mountmgr/mountmgr.sys", "mountmgr.sys", "MountMgr", "System Bus Extender" },
+			{ "drivers/storage/class/ramdisk/ramdisk.sys", "ramdisk.sys", "RamDisk", NULL },
+			{ "drivers/filesystems/ntfs_new/ntfs.sys", "ntfs.sys", "Ntfs", "Boot File System" },
+		};
+		int nmods = boot.ArcBootDevice ? 6 : 3;
+		for (int i = 0; i < nmods; i++) {
+			char rel[96];
+			snprintf(path, sizeof path, "%s/%s", out, mods[i].file);
+			snprintf(rel, sizeof rel, "system32\\%s%s", mods[i].service ? "drivers\\" : "", mods[i].name);
+			if (!kload_file(path, mods[i].name, rel, mods[i].service, mods[i].group, mods[i].service ? KM_DRIVER : KM_HAL))
+				return 1;
+		}
+		for (int i = 0; i < kl_count; i++)	/* the kernel's imports too, before its code is read-only */
+			if (kload_bind(&kl_modules[i], import_trap)) return 1;
+		for (int i = 1; i < kl_count; i++)
+			if (kload_protect(&kl_modules[i])) return 1;
+		for (int i = 1; i < kl_count && i - 1 < KL_MAX; i++) {
+			kl_module *m = &kl_modules[i];
+			__typeof__(boot.Modules[0]) *b = &boot.Modules[boot.ModuleCount++];
+			b->Base = (uint64_t)m->img.base;
+			b->Size = m->img.size;
+			b->Entry = m->img.entry;
+			snprintf(b->BaseName, sizeof b->BaseName, "%s", m->base_name);
+			snprintf(b->FilePath, sizeof b->FilePath, "%s", m->file_path);
+			snprintf(b->Service, sizeof b->Service, "%s", m->service);
+			snprintf(b->Group, sizeof b->Group, "%s", m->group);
+			printf("%s at %p\n", m->base_name, m->img.base);
+		}
+	}
 	load_syms(argv[2]);
 	*(uint32_t *)sym("KeBugCheckEx") = KSYS_BRK_BUGCHECK;	/* before the code goes read-only */
 	ksys_on_bugcheck = on_bugcheck;
@@ -352,12 +494,12 @@ int main(int argc, char **argv)
 	for (uint32_t i = 0; i < boot.RunCount; i++)
 		printf("  RAM 0x%09llx-0x%09llx %s\n", (unsigned long long)boot.Runs[i].base_page << 12,
 		       (unsigned long long)(boot.Runs[i].base_page + boot.Runs[i].page_count) << 12,
-		       (const char *[]){ "free", "kernel code", "loader data", "NLS", "registry" }[boot.Runs[i].type]);
+		       (const char *[]){ "free", "kernel code", "loader data", "NLS", "registry", "HAL", "boot driver", "disk" }[boot.Runs[i].type]);
 	kirq_start(&(kirq_targets){
 		.pending = (volatile uint32_t *)sym("LiberoxsPending"),
 		.enabled = (volatile uint32_t *)sym("LiberoxsEnabled"),
 		.vector = sym("KiArm64PermVectorIrqSpx_Handler"),
-		.code_lo = (uint64_t)k.base, .code_hi = (uint64_t)k.base + k.size,
+		.code_lo = KM_KSEG0_BASE + (RAM_FIRST_PAGE << 12), .code_hi = KM_KSEG0_BASE + (RAM_FIRST_PAGE << 12) + RAM_BYTES,
 	});
 	kx_targets.handler = sym("KiArm64HandleSynchronousException");
 	kx_targets.restore_irql = sym("KiRestoreTrapFrameIrql");

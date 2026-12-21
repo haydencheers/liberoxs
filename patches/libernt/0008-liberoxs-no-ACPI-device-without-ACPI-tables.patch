@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 08:27:11 +1100
+Subject: [PATCH] liberoxs: no ACPI device without ACPI tables
+
+A macOS process has no firmware tables. The HAL created the ACPI device
+whenever no device tree was found, and acpi.sys then had nothing to drive.
+Under LIBEROXS, the device is made only when the FADT exists.
+---
+ hal/arch/common/acpi/halpnpdd.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/hal/arch/common/acpi/halpnpdd.c b/hal/arch/common/acpi/halpnpdd.c
+index 1f357b44..a3eccb2f 100644
+--- a/hal/arch/common/acpi/halpnpdd.c
++++ b/hal/arch/common/acpi/halpnpdd.c
+@@ -369,6 +369,13 @@ HalpAddDevice(IN PDRIVER_OBJECT DriverObject,
+         if (NT_SUCCESS(Status) && HalAcpiGetTable(0, 'PCAF'))
+             Status = HalpCreatePdo(DriverObject, FdoExtension, AcpiPdo, NULL);
+     }
++#if defined(LIBEROXS)
++    /* liberoxs: a macOS process has no firmware tables; ACPI has nothing to drive there */
++    else if (HalAcpiGetTable(0, 'PCAF') == NULL)
++    {
++        Status = STATUS_SUCCESS;
++    }
++#endif
+     else
+     {
+         Status = HalpCreatePdo(DriverObject, FdoExtension, AcpiPdo, NULL);

@@ -15,7 +15,7 @@
 #define KM_SELF_MAP_L0	237			/* PXE_SELFMAP's slot */
 
 /* memory types for the boot descriptors; keep in step with liberoxs.c */
-enum { KM_FREE, KM_CODE, KM_DATA, KM_NLS, KM_REGISTRY };
+enum { KM_FREE, KM_CODE, KM_DATA, KM_NLS, KM_REGISTRY, KM_HAL, KM_DRIVER, KM_DISK };
 
 /* page-table entry bits (ntos/mm/arch/arm64/pte.c) */
 #define KM_VALID	(1ULL << 0)
@@ -71,4 +71,4 @@ void km_msr(uint32_t enc, uint64_t old, uint64_t value);
 void km_tlbi(uint32_t insn, uint64_t xt);
 /* why km_fault said no, for the report */
 extern char km_why[200];
-extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches; } km_stats;
+extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches, copies; } km_stats;

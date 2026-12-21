@@ -23,7 +23,7 @@ typedef struct pe_image {
 	struct pe_section { char name[9]; uint64_t va, size; uint32_t flags; } *sections;
 	pe_import *imports;
 	int nimports;
-	struct pe_export { const char *name; uint16_t ordinal; uint64_t addr; } *exports;
+	struct pe_export { const char *name; uint16_t ordinal; uint64_t addr; const char *forward; } *exports;
 	int nexports;
 	const char *dllname;	/* from the export directory */
 	uint64_t pdata, pdata_size;	/* exception directory (unwind data) */
