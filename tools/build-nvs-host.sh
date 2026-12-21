@@ -2,10 +2,13 @@
 # Build LiberNT's memory manager (NVS) host tests for arm64 without CMake:
 # the same sources and flags as submodules/host-tests/mmcc/nvs/core/CMakeLists.txt
 # (mm_arm64). Usage: tools/build-nvs-host.sh [out-dir]
+# UMFRAMES=1: build with liberoxs's frame grouping (ntos/mm/arch/um/umframes.c,
+# from overlay/libernt, applied by tools/upstream.sh apply).
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 L=$here/libernt
 OUT=${1:-$here/build/nvs-host}
+mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd)
 NVS=$L/ntos/mm
 CC_ROOT=$L/ntos/cc
 HT=$L/submodules/host-tests
@@ -28,6 +31,11 @@ t_highmem.c t_fixup.c t_viewcharge.c t_imagecache.c"
 CFLAGS="-std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-multichar -DMM_HOST_TEST -DMM_HOST_ALLOC_TEST
 -DCC_HOST_TEST -DMACHINE_ARM64 ${EXTRA_CFLAGS:-}"
 INC="-I$L/ntos -I$HT -I$NVS/arch/arm64 -I$CORE"
+FAULT_EXTRA=""
+if [ "${UMFRAMES:-0}" = 1 ]; then
+	FAULT_EXTRA="-include $NVS/arch/um/umframes.h"
+	MM_CORE="$MM_CORE arch/um/umframes.c"
+fi
 objs=""
 compile() { # src extra-flags
 	o=$OUT/obj/$(echo "$1" | sed "s|$L/||; s|/|_|g; s|\.c$|.o|")
@@ -37,7 +45,9 @@ compile() { # src extra-flags
 	fi
 }
 : > "$OUT/warnings.txt"
-for f in $MM_CORE; do compile "$NVS/$f"; done
+for f in $MM_CORE; do
+	case $f in fault/fault.c) compile "$NVS/$f" "$FAULT_EXTRA" ;; *) compile "$NVS/$f" ;; esac
+done
 for f in $CC_SRC; do compile "$CC_ROOT/$f"; done
 for f in $TESTS; do compile "$CORE/$f"; done
 compile "$HT/mmcc/nvs/machine/machine.c"

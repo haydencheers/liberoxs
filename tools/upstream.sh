@@ -80,7 +80,8 @@ status)
 	if [ -d "$L/.git" ] && git -C "$L" rev-parse -q --verify liberoxs >/dev/null; then
 		echo "upstream files changed by the patches (the number to keep small):"
 		ov=$(git -C "$L" log --format=%H --grep='^liberoxs overlay' -1 "$pin"..liberoxs)
-		git -C "$L" diff --shortstat "$pin" "${ov:+$ov~1}${ov:-liberoxs}"
+		if [ -n "$ov" ]; then end="$ov~1"; else end=liberoxs; fi
+		git -C "$L" diff --shortstat "$pin" "$end"
 	fi
 	;;
 *)

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 02:37:44 +1100
+Subject: [PATCH] NVS: let an architecture choose the frame of a demand-zero
+ page
+
+MiPfnAllocatePagePreferred tries one frame first, then allocates as usual.
+MI_ALLOCATE_DEMAND_ZERO_PAGE (default: MiPfnAllocatePage) is the hook in the
+demand-zero fault path. liberoxs uses it to put the four user pages of a
+16 KiB group in four contiguous frames, so the macOS side can map them.
+---
+ ntos/mm/core/pfndb.c      | 28 ++++++++++++++++++++++++++++
+ ntos/mm/fault/fault.c     |  8 +++++++-
+ ntos/mm/include/mipfndb.h |  1 +
+ 3 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/ntos/mm/core/pfndb.c b/ntos/mm/core/pfndb.c
+index 48d184ea..a9974cd4 100644
+--- a/ntos/mm/core/pfndb.c
++++ b/ntos/mm/core/pfndb.c
+@@ -839,6 +839,34 @@ MiPfnClaimFrame(
+     return Claimed;
+ }
+ 
++/*
++ * Allocate a page, trying one particular frame first. Used by architectures
++ * that need related pages in related frames (liberoxs: four user pages of a
++ * 16 KiB group in four contiguous frames, so the host can map them at once).
++ */
++ULONG
++MiPfnAllocatePagePreferred(
++    _Inout_ PMI_PFN_DATABASE Db,
++    _In_ ULONG Flags,
++    _In_ ULONG Preferred)
++{
++    if (Preferred >= Db->FirstFrame && Preferred < Db->DirectFrames)
++    {
++        UCHAR State = MI_PEEK(Db->Pfn[Preferred].State);
++
++        if ((State == MiPageFree || State == MiPageZeroed) && MiPfnClaimFrame(Db, Preferred))
++        {
++            if ((Flags & MI_ALLOCATE_ZEROED) && State != MiPageZeroed)
++            {
++                MiPfnZeroFrame(Db, Preferred);
++                MI_ATOMIC_ADD64(&Db->ZeroedOnDemand, 1);
++            }
++            return Preferred;
++        }
++    }
++    return MiPfnAllocatePage(Db, Flags);
++}
++
+ static
+ ULONG
+ MiPfnScanContiguous(
+diff --git a/ntos/mm/fault/fault.c b/ntos/mm/fault/fault.c
+index 4bb6cae2..2743dd5c 100644
+--- a/ntos/mm/fault/fault.c
++++ b/ntos/mm/fault/fault.c
+@@ -9,6 +9,11 @@
+ 
+ #include <mm/include/mm.h>
+ 
++/* An architecture may choose the frame for a demand-zero page (liberoxs). */
++#ifndef MI_ALLOCATE_DEMAND_ZERO_PAGE
++#define MI_ALLOCATE_DEMAND_ZERO_PAGE(Db, Flags, Space, Slot, Va) MiPfnAllocatePage((Db), (Flags))
++#endif
++
+ PMI_VAD
+ MiVadLocate(
+     _In_ PMI_ADDRESS_SPACE Space,
+@@ -603,7 +608,8 @@ RetryPage:
+     {
+         case MiSoftDemandZero:
+             MiPfnUnlock(&System->Pfn, TableFrame, OldIrql);
+-            Frame = MiPfnAllocatePage(&System->Pfn, MI_ALLOCATE_ZEROED | (Space->IsSystem ? 0 : MI_ALLOCATE_HIGH));
++            Frame = MI_ALLOCATE_DEMAND_ZERO_PAGE(&System->Pfn, MI_ALLOCATE_ZEROED | (Space->IsSystem ? 0 : MI_ALLOCATE_HIGH),
++                                                 Space, Slot, PageVa);
+             OldIrql = MiPfnLock(&System->Pfn, TableFrame);
+ 
+             if (MiArchPteRead(Slot) != RawPte)
+diff --git a/ntos/mm/include/mipfndb.h b/ntos/mm/include/mipfndb.h
+index ebab7ca1..2aed1418 100644
+--- a/ntos/mm/include/mipfndb.h
++++ b/ntos/mm/include/mipfndb.h
+@@ -219,6 +219,7 @@ ULONG MiPfnAllocateContiguous(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG Count, _In
+ ULONG MiPfnAllocatePageInRange(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG LowestFrame, _In_ ULONG HighestFrame,
+                                _Inout_ PULONG Cursor);
+ ULONG MiPfnAllocatePage(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG Flags);
++ULONG MiPfnAllocatePagePreferred(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG Flags, _In_ ULONG Preferred);
+ VOID MiPfnInitializePage(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG Frame, _In_ ULONG64 PteAddress,
+                          _In_ ULONG PteFrame, _In_ MI_PTE OriginalPte, _In_ UCHAR Flags);
+ NTSTATUS MiPfnSetCache(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG Frame, _In_ ULONG Flags);

@@ -1,8 +1,8 @@
 # Spike: the VM runs on LiberNT's own page tables
 
-21 Dec 2026, Apple M4 Pro, macOS 26.7.3, LiberNT `e2499530`. Build and run:
+21 Dec 2026, Apple M4 Pro, macOS 26.7.3, LiberNT `e2499530`. Build and run (after `tools/upstream.sh apply`):
 `spikes/nvs-vm/build.sh && build/nvs-vm/nvs-vm` (uses Apple clang only; no
-LiberNT toolchain needed). Output: `results.txt`.
+LiberNT toolchain needed; `UMFRAMES=0` builds stock frame choice). Output: `results.txt`.
 
 ## The question
 
@@ -33,8 +33,9 @@ directly on those tables: no second copy of the tables as linoxs needs
 | Its write to an untouched page faults; NVS makes the page (demand zero) | 1 fault, handled; the value reads back right through NVS |
 | Process B, same addresses, own data | right; switching is just a new TTBR0 |
 | Back to A | right |
-| System call round trip (EL0 → shim → host → back, TLB flushed each time) | 1.1 us (linoxs: 0.73 to 0.83 us, without the flush) |
-| 16 KiB groups of four contiguous, aligned frames (for the mirror) | 0 of 32: NVS hands out frames counting **down** (25, 24, 23, 22 ...) |
+| System call round trip (EL0 → shim → host → back, TLB flushed each time) | 1.0 to 1.1 us (linoxs: 0.73 to 0.83 us, without the flush) |
+| 16 KiB groups of four contiguous, aligned frames (for the mirror), stock NVS | 0 of 32: NVS hands out frames counting **down** (25, 24, 23, 22 ...) |
+| The same with liberoxs's frame choice (below) | **32 of 32**; 260 of 260 pages placed next to their group |
 
 ## What it means
 
@@ -45,13 +46,22 @@ directly on those tables: no second copy of the tables as linoxs needs
   (`T0SZ` = 17, root indexes 0 to 255). This removes a large piece of linoxs's
   design from liberoxs.
 - **Faults go straight to NVS** with the fault address and kind from ESR/FAR.
-- **The mirror's 16 KiB groups need a small change**: pages are already
-  contiguous, but in descending order, so a group's four frames are reversed.
-  An NVS frame-allocation hook that hands user pages out in aligned, ascending
-  blocks of four should make every group mirrorable (plan R3.4b).
+- **The mirror's 16 KiB groups need a small change, now made**: stock NVS
+  gives contiguous frames in descending order, so a group's four frames are
+  reversed. liberoxs's first patch (`patches/libernt/0001-*.patch`, 3 files,
+  36 lines) adds a hook in the demand-zero fault path and a "try this frame
+  first" allocation; the policy is liberoxs's own file
+  (`overlay/libernt/ntos/mm/arch/um/umframes.c`): a page goes next to a page
+  of its group already in place, and a group's first page takes an aligned
+  block of four free frames. With it every group is mirrorable. LiberNT's own
+  memory-manager tests pass with the hook (3.1 million checks, 0 failures)
+  and with the policy on (0 failures, after the policy steps aside for memory
+  outside the direct map, which liberoxs does not have).
 - The TLB flush on every return is the spike's shortcut; the real shim flushes
   only when NVS changed a valid entry (NVS calls `MiArchTlbInvalidate*`), and
   uses ASIDs for process switches.
 
-Not tested: the macOS-side mirror on NVS memory, several CPUs, NVS's TLB
+Not tested: memory pressure (when the preferred frame is taken, the page
+goes anywhere and that group needs the slow path), pages that are not demand
+zero (copy-on-write, paged back in, file-backed), the macOS-side mirror on NVS memory, several CPUs, NVS's TLB
 calls, large pages, process switches with ASIDs.

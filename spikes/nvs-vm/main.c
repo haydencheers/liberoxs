@@ -50,6 +50,8 @@ int liberoxs_ram_memalign(void **out, size_t align, size_t size)
 	return 0;
 }
 
+extern volatile LONG64 MiUmGroupHits, MiUmGroupMisses;
+
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
 static TEST_WORLD World;
@@ -208,6 +210,8 @@ int main(void)
 		printf(" %llu", (unsigned long long)f);
 	}
 	printf("\n");
+	printf("6. Frame choice (liberoxs hook): %lld pages placed next to their group, %lld not\n",
+	       (long long)MiUmGroupHits, (long long)MiUmGroupMisses);
 	printf("%s\n", bad ? "FAILED" : "all checks right");
 	return bad;
 }

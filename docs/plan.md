@@ -10,7 +10,7 @@ VM, the same hybrid as linoxs.
 
 ## Where things stand
 
-21 Dec 2026: R0.1, R0.5 (memory manager part), R0.5b, R0.6 and R0.7 done. **Next session starts here:** ask the
+22 Dec 2026: R0.1, R0.5 (memory manager part), R0.5b, R0.6, R0.7 and R0.9 done; R3.4b started early (the first patch). **Next session starts here:** ask the
 owner to approve installing LiberNT's build tools (RosBE for macOS, CMake,
 Ninja, Flex, Bison) and QEMU (R0.2, R0.4), and to decide the four proposals in
 R0.8; then build and boot stock LiberNT for arm64 (R0.3 to R0.5).
@@ -118,7 +118,7 @@ manager would be, runs in the VM and prints through the kernel
 | 3.2 | System calls: `svc` in the VM → shim → host → NT system call dispatcher with a trap frame; return to the program | Claude | 3.1 | to do |
 | 3.3 | Page faults from the program → NVS fault handler; exceptions → user-mode SEH dispatch (`KiUserExceptionDispatcher`) | Claude | 3.2 | to do |
 | 3.4 | The mirror: the program's memory at its own addresses in the macOS process, mapped on first touch, lazy switch, prepared copies (spike parts 1-3); groups that are not contiguous handled by doing the access in the fault handler | Claude | 3.1 | to do |
-| 3.4b | NVS frame allocator: user pages in contiguous, aligned groups of four, so every group can be mirrored (a hook in NVS's core) | Claude | 3.4 | to do |
+| 3.4b | NVS frame allocator: user pages in contiguous, aligned groups of four, so every group can be mirrored (a hook in NVS's core) | Claude | 3.4 | demand-zero pages done early (patch 0001 + `umframes.c`; NVS tests pass; 32 of 32 groups in `spikes/nvs-vm`); other page kinds and memory pressure to do |
 | 3.5 | Process and thread creation, APCs, user-mode callbacks, attaching to another process (`KeStackAttachProcess`) switching the mirror | Claude | 3.4 | to do |
 | 3.6 | Test set: system call speed, fault speed, mirror correctness | Claude | 3.5 | to do |
 
