@@ -10,10 +10,21 @@ VM, the same hybrid as linoxs.
 
 ## Where things stand
 
-22 Dec 2026: R0.1, R0.5 (memory manager part), R0.5b, R0.6, R0.7 and R0.9 done; R3.4b started early (the first patch). **Next session starts here:** ask the
-owner to approve installing LiberNT's build tools (RosBE for macOS, CMake,
-Ninja, Flex, Bison) and QEMU (R0.2, R0.4), and to decide the four proposals in
-R0.8; then build and boot stock LiberNT for arm64 (R0.3 to R0.5).
+22 Dec 2026: R0.1, R0.5 (memory manager part), R0.5b, R0.6, R0.7 and R0.9
+done; R3.4b started early. The design's core chain is shown working in
+`spikes/nvs-vm`: LiberNT's memory manager (NVS) builds a process; a
+Hypervisor.framework VM runs it on NVS's own page tables (no shadow tables);
+faults go to NVS; host code sees the program's memory at its own addresses
+through the mirror; the first LiberNT patch (frame grouping) makes every
+16 KiB group mirrorable. All of NVS's own tests pass with the patch.
+
+**Next session starts here:** ask the owner to approve installing LiberNT's
+build tools (RosBE for macOS, CMake, Ninja, Flex, Bison; Homebrew LLVM is
+already here but has no `lld`) and QEMU (R0.2, R0.4), and to decide the four
+proposals in R0.8; then build and boot stock LiberNT for arm64 (R0.3 to R0.5).
+Work that needs no installs, if the owner is away: frame grouping for pages
+that are not demand zero (copy-on-write, paged back in); the real shim's TLB
+policy (flush only on NVS's `MiArchTlbInvalidate*`, ASIDs per process).
 
 ## Rules
 
