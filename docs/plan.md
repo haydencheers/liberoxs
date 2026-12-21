@@ -8,6 +8,13 @@ Background: `brainstorm.md` (how it works), `foundation.md` (why LiberNT),
 Apple Silicon, Windows programs running in a kernel-less Hypervisor.framework
 VM, the same hybrid as linoxs.
 
+## Where things stand
+
+21 Dec 2026: R0.1, R0.6 and R0.7 done. **Next session starts here:** ask the
+owner to approve installing LiberNT's build tools (RosBE for macOS, CMake,
+Ninja, Flex, Bison) and QEMU (R0.2, R0.4), and to decide the four proposals in
+R0.8; then build and boot stock LiberNT for arm64 (R0.3 to R0.5).
+
 ## Rules
 
 - Base: LiberNT, pinned at `e2499530` (21 Dec 2026). ReactOS is the fallback.
