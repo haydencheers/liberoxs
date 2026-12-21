@@ -107,3 +107,24 @@ linoxs is GPL-2.0. Its files ported from User-mode Linux (`host/main.c`,
 GPL-2.0-only from their authors and **cannot** go into GPL-3.0 liberoxs; they
 are rewritten. Files written for linoxs (the VM, shim, page tables, window,
 sound, network glue) can be reused if the owner relicenses them for liberoxs.
+
+## Where NVS chooses frames, and which matter to the mirror (22 Dec 2026)
+
+The mirror maps a program's 16 KiB group only if its four 4 KiB pages sit in
+four contiguous, aligned frames. NVS chooses frames in 19 places [V, grep of
+`MiPfnAllocatePage` in `ntos/mm`]:
+
+| Where | What | For the mirror |
+|---|---|---|
+| `fault/fault.c` demand zero | new private pages (heap, stack, data) | **done**: patch 0001 + `umframes.c` |
+| `fault/fault.c` (2 more) | copy-on-write copies, pages read back from the page file | to do: the same hook, same policy |
+| `proc/clone.c` (3) | copies made when a process is cloned (fork-style) | the same policy |
+| `section/section.c` (5) | pages of mapped files and images (DLLs, EXEs): one frame shared by every process that maps it, chosen by file offset, not address | group by file offset (offset / 4 KiB mod 4); works when files are mapped at 16 KiB-aligned offsets, which Windows does (64 KiB) |
+| `vm/awe.c`, `vm/rotate.c`, `vm/cfg.c` | AWE pages, region rotation, control-flow-guard bitmap | rare; the slow path is fine |
+| `core/pagetable.c` (2) | page tables | never seen by the kernel through user addresses: no grouping |
+
+A group that cannot be mirrored still works: the host does those accesses
+the slow way (decode the load or store, use the direct map). So grouping is
+about speed, and the work is worth doing in order of how often the kernel
+reads those pages through user pointers: private data (done), file views
+(often: buffers passed to `WriteFile` from mapped files), copy-on-write, the rest.
