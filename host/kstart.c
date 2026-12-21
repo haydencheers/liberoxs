@@ -3,6 +3,9 @@
 //   kstart <ntoskrnl.exe> <ntoskrnl.syms (llvm-nm of the symbols build)> [step]
 #include "ksys.h"
 #include "pe.h"
+#include "kmem.h"
+#include "kemul.h"
+#include "ktrap.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,9 +16,7 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 
-#define KSEG0_BASE	0x400000000000ULL	/* the kernel's direct map of RAM */
-#define PHYS_MAP_BASE	0x7C0000000000ULL	/* MI_ARM64_PHYS_MAP_BASE: a second direct map */
-#define IMAGE_BASE	0x780000000000ULL	/* MI_ARM64_BOOT_IMAGE_BASE */
+#define SHARED_DATA	0x778000000000ULL	/* KI_USER_SHARED_DATA */
 #define IMPORT_TRAP	0x7E0000000000ULL	/* unmapped: calls to unbound imports land here */
 #define RAM_BYTES	(512ULL << 20)
 #define RAM_FIRST_PAGE	0x40000ULL	/* physical 1 GiB, as on QEMU's virt machine */
@@ -27,7 +28,8 @@ typedef struct {
 	uint64_t KernelBase, KernelSize, KernelEntry;
 	const char *LoadOptions;
 	void *NlsAnsi, *NlsOem, *NlsCase;
-	uint64_t NlsPageCount;
+	uint32_t RunCount, Reserved2;
+	km_run Runs[32];
 } liberoxs_boot;
 
 /* read a file to dst; returns its size rounded up to 4 KiB */
@@ -100,10 +102,43 @@ static void on_bugcheck(void *ctx)
 	report();
 }
 
+/* where the accesses the host does one by one come from: 16 KiB group, a pc, a count */
+static struct { uint64_t g, pc, lr, lr2; long n; } slow[64];
+static void note_slow(uint64_t va, uint64_t pc, uint64_t lr, uint64_t fp)
+{
+	uint64_t g = va & ~0x3FFFULL;
+	int i;
+	for (i = 0; i < 64 && slow[i].n && slow[i].g != g; i++) ;
+	if (i == 64) return;
+	if (!slow[i].n) { slow[i].g = g; slow[i].pc = pc; slow[i].lr = lr; slow[i].lr2 = fp ? ((uint64_t *)fp)[1] : 0; }
+	slow[i].n++;
+}
+
 static void on_segv(int sig, siginfo_t *si, void *ctx)
 {
 	ucontext_t *uc = ctx;
 	uint64_t pc = uc->uc_mcontext->__ss.__pc, off;
+	uint32_t esr = uc->uc_mcontext->__es.__esr, ec = esr >> 26;
+	/* data (0x24/0x25) and instruction (0x20/0x21) aborts: perhaps a kernel mapping to mirror */
+	if ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)
+		switch (km_fault((uint64_t)si->si_addr, (ec & ~1u) == 0x24 && (esr & (1u << 6)))) {
+		case 1: return;
+		case 2: if ((ec & ~1u) == 0x24 && kemul_access(uc, km_xlate)) { note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
+			fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", *(uint32_t *)pc);
+		}
+	/* anything else the kernel's own code did: the kernel's fault handler decides */
+	if (pc >= KM_KSEG0_BASE && pc < IMPORT_TRAP && ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)) {
+		uint64_t far = (uint64_t)si->si_addr;
+		int write = (ec & ~1u) == 0x24 && (esr & (1u << 6));
+		uint32_t kesr = ((ec | 1u) << 26) | (1u << 25) | (write ? 1u << 6 : 0) | (km_present(far) ? 0x0F : 0x07);
+		if (ktrap_verbose && km_why[0]) {
+			fprintf(stderr, "kmem: %s; entries:", km_why);
+			for (int i = -2; i < 6; i++) fprintf(stderr, " %llx", (unsigned long long)km_entry((far & ~4095ULL) + i * 4096LL));
+			fprintf(stderr, "\n");
+			km_dump_walk(far);
+		}
+		if (ktrap_deliver(uc, kesr, far)) return;
+	}
 	if (pc >= IMPORT_TRAP && pc < IMPORT_TRAP + 4ULL * k.nimports) {
 		pe_import *im = &k.imports[(pc - IMPORT_TRAP) / 4];
 		fprintf(stderr, "import: %s!%s called; returning 0\n", im->dll, im->name ? im->name : "#");
@@ -115,13 +150,47 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	uint64_t lroff; const char *lf = sym_at(uc->uc_mcontext->__ss.__lr, &lroff);
 	fprintf(stderr, "kstart: signal %d, address %p, pc %s+0x%llx, lr %s+0x%llx\n", sig, si->si_addr,
 		f, (unsigned long long)off, lf, (unsigned long long)lroff);
+	if (km_why[0]) fprintf(stderr, "kmem: %s\n", km_why);
 	backtrace_from(uc->uc_mcontext->__ss.__fp);
 	report();
 	_exit(71);
 }
 
+static void on_alarm(int sig, siginfo_t *si, void *ctx)
+{
+	(void)sig; (void)si;
+	ucontext_t *uc = ctx;
+	uint64_t o, lo;
+	const char *f = sym_at(uc->uc_mcontext->__ss.__pc, &o), *l = sym_at(uc->uc_mcontext->__ss.__lr, &lo);
+	fprintf(stderr, "kstart: timed out; pc %s+0x%llx, lr %s+0x%llx\n", f, (unsigned long long)o, l, (unsigned long long)lo);
+	backtrace_from(uc->uc_mcontext->__ss.__fp);
+	report();
+	_exit(73);
+}
+
+static int on_brk(void *ctx, uint32_t imm)
+{
+	ucontext_t *uc = ctx;
+	(void)uc;
+	return ktrap_brk(ctx, imm);
+}
+
 static void report(void)
 {
+	for (int k = 0; k < 6; k++) {	/* the busiest groups */
+		int best = -1;
+		for (int i = 0; i < 64; i++)
+			if (slow[i].n > 0 && (best < 0 || slow[i].n > slow[best].n)) best = i;
+		if (best < 0) break;
+		uint64_t o, o2, o3; const char *f = sym_at(slow[best].pc, &o), *f2 = sym_at(slow[best].lr, &o2), *f3 = sym_at(slow[best].lr2, &o3);
+		fprintf(stderr, "  slow: %ld at 0x%llx (first from %s+0x%llx < %s+0x%llx < %s+0x%llx)\n", slow[best].n, (unsigned long long)slow[best].g,
+			f, (unsigned long long)o, f2, (unsigned long long)o2, f3, (unsigned long long)o3);
+		slow[best].n = -slow[best].n;
+	}
+	for (int i = 0; i < 64; i++) if (slow[i].n < 0) slow[i].n = -slow[i].n;
+	fprintf(stderr, "memory: %ld mirrored, %ld removed, %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
+		km_stats.mirrored, km_stats.unmirrored, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
+		ktrap_stats.delivered, ktrap_stats.resumed);
 	fprintf(stderr, "emulated: mrs %ld, msr %ld, msr #imm %ld, sys %ld, wfi %ld; debug prints %ld\n",
 		ksys_stats.mrs, ksys_stats.msr, ksys_stats.msr_imm, ksys_stats.sys, ksys_stats.wfi, ksys_stats.brk_print);
 }
@@ -131,59 +200,91 @@ int main(int argc, char **argv)
 	if (argc < 3) { fprintf(stderr, "usage: kstart ntoskrnl.exe ntoskrnl.syms [step]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
 	ksys_install();
-	struct sigaction sa = { .sa_sigaction = on_segv, .sa_flags = SA_SIGINFO };
+	struct sigaction sa = { .sa_sigaction = on_segv, .sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK };
 	sigaction(SIGSEGV, &sa, NULL);
 	sigaction(SIGBUS, &sa, NULL);
+	struct sigaction al = { .sa_sigaction = on_alarm, .sa_flags = SA_SIGINFO | SA_ONSTACK };
+	sigaction(SIGALRM, &al, NULL);
+	alarm(getenv("LIBEROXS_TIMEOUT") ? atoi(getenv("LIBEROXS_TIMEOUT")) : 20);
 
-	void *ram = mmap((void *)(KSEG0_BASE + RAM_FIRST_PAGE * 4096), RAM_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON | MAP_FIXED, -1, 0);
-	if (ram == MAP_FAILED) { perror("ram"); return 1; }
-	/* the same RAM again at the physical map: one memory, two addresses */
-	mach_vm_address_t phys = PHYS_MAP_BASE + RAM_FIRST_PAGE * 4096;
-	vm_prot_t cur, max;
-	kern_return_t kr = mach_vm_remap(mach_task_self(), &phys, RAM_BYTES, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
-					 mach_task_self(), (mach_vm_address_t)ram, FALSE, &cur, &max, VM_INHERIT_NONE);
-	if (kr != KERN_SUCCESS) { fprintf(stderr, "physical map: %s\n", mach_error_string(kr)); return 1; }
-	if (pe_load(&k, argv[1], IMAGE_BASE)) return 1;
+	ksys_on_tlbi = km_tlbi;
+	ksys_on_brk = on_brk;
+	/* the CPU the kernel sees: an Apple core, with what this Mac's M-series has
+	 * (sysctl hw.optional.arm): CSV2/CSV3 (no Meltdown, so no KVA shadow), DIT,
+	 * LSE atomics, AES/SHA/CRC32; 48-bit physical addresses, 16-bit ASIDs, 4 KiB granule */
+	*ksys_reg(KSYS_ENC(3, 0, 0, 0, 0)) = 0x611F0000ULL;	/* MIDR_EL1: implementer Apple */
+	*ksys_reg(KSYS_ENC(3, 0, 0, 4, 0)) = (1ULL << 60) | (1ULL << 56) | (1ULL << 48) | 0x11;	/* ID_AA64PFR0_EL1 */
+	*ksys_reg(KSYS_ENC(3, 0, 0, 6, 0)) = (2ULL << 20) | (1ULL << 16) | (1ULL << 12) | (1ULL << 8) | (2ULL << 4);	/* ID_AA64ISAR0_EL1 */
+	*ksys_reg(KSYS_ENC(3, 0, 0, 7, 0)) = 5 | (2ULL << 4) | (1ULL << 20) | (0xFULL << 24);	/* ID_AA64MMFR0_EL1 */
+	static liberoxs_boot boot;
+	boot.Version = 3;
+	void *ram = km_init(RAM_FIRST_PAGE, RAM_BYTES / 4096);
+
+	/* the language tables, first in RAM */
+	{
+		const char *nls = getenv("LIBEROXS_NLS");	/* folder with c_1252.nls, c_437.nls, l_intl.nls */
+		const char *names[3] = { "c_1252.nls", "c_437.nls", "l_intl.nls" };
+		void **to[3] = { &boot.NlsAnsi, &boot.NlsOem, &boot.NlsCase };
+		uint8_t buf[1 << 20];
+		if (!nls) nls = "build/nls";
+		for (int i = 0; i < 3; i++) {
+			char p[1024];
+			snprintf(p, sizeof p, "%s/%s", nls, names[i]);
+			uint64_t n = load_file(p, buf, sizeof buf);
+			uint64_t pg = km_take(n / 4096, 1, KM_NLS);
+			memcpy(km_va(pg), buf, n);
+			*to[i] = km_va(pg);
+		}
+	}
+
+	/* KUSER_SHARED_DATA: one page in RAM, mapped in the boot tables like a loader
+	 * would; with the three pages after it, so that macOS can mirror the 16 KiB */
+	uint64_t shared = km_take(4, 4, KM_DATA);
+
+	/* the boot page tables */
+	km_build_tables();
+	for (int i = 0; i < 4; i++) km_map(SHARED_DATA + i * 4096ULL, shared + i, KM_KERNEL_RW);
+
+	/* the kernel itself, in RAM: at its KSEG0 address, as LiberNT's loader puts it */
+	uint64_t ksize = pe_size(argv[1]);
+	if (!ksize) { fprintf(stderr, "kstart: %s is not a PE image\n", argv[1]); return 1; }
+	uint64_t kpage = km_take((ksize + 4095) / 4096, 512, KM_CODE);
+	if (pe_load_into(&k, argv[1], (uint64_t)km_va(kpage), 1)) return 1;
 	for (int i = 0; i < k.nimports; i++)
 		*k.imports[i].slot = IMPORT_TRAP + 4ULL * i;
 	load_syms(argv[2]);
 	*(uint32_t *)sym("KeBugCheckEx") = KSYS_BRK_BUGCHECK;	/* before the code goes read-only */
 	ksys_on_bugcheck = on_bugcheck;
 	if (pe_protect(&k)) { perror("protect"); return 1; }
+	for (uint32_t i = 0; i < k.nsections; i++) {	/* and the same in the boot tables */
+		struct pe_section *sc = &k.sections[i];
+		uint64_t first = kpage + sc->va / 4096, n = (sc->size + 4095) / 4096;
+		if (sc->flags & 0x20000000) km_set_kseg0(first, n, KM_KERNEL_RX);	/* IMAGE_SCN_MEM_EXECUTE */
+		else if (!(sc->flags & 0x80000000)) km_set_kseg0(first, n, KM_KERNEL_RO);	/* not MEM_WRITE */
+	}
 	printf("ntoskrnl.exe at %p (%ld relocations), RAM %llu MiB at %p, %d symbols\n",
 	       k.base, k.relocs_applied, RAM_BYTES >> 20, ram, nsyms);
-
-	/* KUSER_SHARED_DATA, the kernel's view (KI_USER_SHARED_DATA): mapped here
-	 * until the memory manager takes it over */
-	if (mmap((void *)0x778000000000ULL, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
-		{ perror("shared data"); return 1; }
 
 	/* until KiInitializeSystem installs its own, a zeroed per-CPU block */
 	static uint8_t early_pcr[0x10000] __attribute__((aligned(4096)));
 	*(uint64_t *)sym("KeArm64CurrentPcr") = (uint64_t)early_pcr;
 
-	int (*DbgPrint)(const char *, const char *, uint64_t) = (void *)pe_export(&k, "DbgPrint");
-	DbgPrint("liberoxs: %s, KSEG0 at 0x%llx\n", "hello from LiberNT's DbgPrint", KSEG0_BASE);
-
-	static liberoxs_boot boot;
-	boot.Version = 2;
-	{
-		const char *nls = getenv("LIBEROXS_NLS");	/* folder with c_1252.nls, c_437.nls, l_intl.nls */
-		char p[1024];
-		uint8_t *at = ram;
-		if (!nls) nls = "build/nls";
-		snprintf(p, sizeof p, "%s/c_1252.nls", nls); boot.NlsAnsi = at; at += load_file(p, at, 1 << 20);
-		snprintf(p, sizeof p, "%s/c_437.nls", nls); boot.NlsOem = at; at += load_file(p, at, 1 << 20);
-		snprintf(p, sizeof p, "%s/l_intl.nls", nls); boot.NlsCase = at; at += load_file(p, at, 1 << 20);
-		boot.NlsPageCount = (uint64_t)(at - (uint8_t *)ram) / 4096;
-	}
 	boot.RamBase = (uint64_t)ram;
 	boot.RamFirstPage = RAM_FIRST_PAGE;
 	boot.RamPageCount = RAM_BYTES / 4096;
 	boot.KernelBase = (uint64_t)k.base;
 	boot.KernelSize = k.size;
 	boot.KernelEntry = k.entry;
-	boot.LoadOptions = "DEBUG DEBUGPORT=SCREEN";
+	boot.LoadOptions = getenv("LIBEROXS_OPTIONS") ? getenv("LIBEROXS_OPTIONS") : "";
+	ktrap_verbose = getenv("LIBEROXS_VERBOSE") != NULL;
+	boot.RunCount = km_runs(boot.Runs, 32);
+	for (uint32_t i = 0; i < boot.RunCount; i++)
+		printf("  RAM 0x%09llx-0x%09llx %s\n", (unsigned long long)boot.Runs[i].base_page << 12,
+		       (unsigned long long)(boot.Runs[i].base_page + boot.Runs[i].page_count) << 12,
+		       (const char *[]){ "free", "kernel code", "loader data", "NLS" }[boot.Runs[i].type]);
+	kx_targets.handler = sym("KiArm64HandleSynchronousException");
+	kx_targets.restore_irql = sym("KiRestoreTrapFrameIrql");
+	kx_targets.pcr_ptr = sym("KeArm64CurrentPcr");
 	void (*start)(liberoxs_boot *) = (void *)sym("LiberoxsStartKernel");
 	atexit(report);
 	start(&boot);

@@ -19,7 +19,7 @@ static int fail(pe_image *img, const char *what)
 	return -1;
 }
 
-int pe_load(pe_image *img, const char *path, uint64_t at)
+int pe_load_into(pe_image *img, const char *path, uint64_t at, int premapped)
 {
 	memset(img, 0, sizeof(*img));
 	img->path = path;
@@ -53,7 +53,7 @@ int pe_load(pe_image *img, const char *path, uint64_t at)
 	/* reserve and map */
 	size_t size = (img->size + 0x3FFF) & ~0x3FFFULL;
 	int flags = MAP_PRIVATE | MAP_ANON | (at ? MAP_FIXED : 0);
-	uint8_t *b = mmap((void *)at, size, PROT_READ | PROT_WRITE, flags, -1, 0);
+	uint8_t *b = premapped ? (uint8_t *)at : mmap((void *)at, size, PROT_READ | PROT_WRITE, flags, -1, 0);
 	if (b == MAP_FAILED)
 		return fail(img, "cannot map the image there");
 	img->base = b;
@@ -173,4 +173,22 @@ int pe_protect(pe_image *img)
 			return -1;
 	}
 	return 0;
+}
+
+int pe_load(pe_image *img, const char *path, uint64_t at)
+{
+	return pe_load_into(img, path, at, 0);
+}
+
+uint64_t pe_size(const char *path)
+{
+	pe_image img;
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) return 0;
+	uint8_t h[4096];
+	ssize_t n = read(fd, h, sizeof h);
+	close(fd);
+	(void)img;
+	if (n < 0x40 || RD16(h) != 0x5A4D || RD32(h + 0x3C) + 0x60 > (uint32_t)n) return 0;
+	return RD32(h + RD32(h + 0x3C) + 24 + 56);
 }

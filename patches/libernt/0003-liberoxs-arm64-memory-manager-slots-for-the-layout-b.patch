@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 06:54:36 +1100
+Subject: [PATCH] liberoxs: arm64 memory manager slots for the layout below 128
+ TiB
+
+Under LIBEROXS, system space is the L0 slots 128-255 of the shared root (not
+256-511), the self-map is slot 237 and hyperspace 238. The user half that
+MiArchBootClearUserHalf clears and the system half that a new process root
+copies follow, and MiArchDebugRootFrame picks TTBR1 by KSEG0_BASE.
+---
+ ntos/mm/arch/arm64/archdef.h |  9 +++++++++
+ ntos/mm/arch/arm64/cpu.c     |  6 +++++-
+ ntos/mm/arch/arm64/root.c    | 16 +++++++++++++---
+ 3 files changed, 27 insertions(+), 4 deletions(-)
+
+diff --git a/ntos/mm/arch/arm64/archdef.h b/ntos/mm/arch/arm64/archdef.h
+index d340333c..14f2cd22 100644
+--- a/ntos/mm/arch/arm64/archdef.h
++++ b/ntos/mm/arch/arm64/archdef.h
+@@ -34,3 +34,12 @@
+ #define MI_ARCH_LEAF_PRIVILEGED_EXECUTE_NEVER (1ULL << 53)
+ 
+ #define MI_ARM64_SESSION_TOP_ENTRIES 1
++
++/* First and one-past-last top-level (L0) slots of system space. */
++#if defined(LIBEROXS)
++#define MI_ARM64_SYSTEM_L0_FIRST 128
++#define MI_ARM64_SYSTEM_L0_END   256
++#else
++#define MI_ARM64_SYSTEM_L0_FIRST 256
++#define MI_ARM64_SYSTEM_L0_END   512
++#endif
+diff --git a/ntos/mm/arch/arm64/cpu.c b/ntos/mm/arch/arm64/cpu.c
+index aa7084c4..c3ca321c 100644
+--- a/ntos/mm/arch/arm64/cpu.c
++++ b/ntos/mm/arch/arm64/cpu.c
+@@ -201,7 +201,11 @@ MiArchDebugRootFrame(_In_ ULONG64 VirtualAddress)
+ {
+     ULONG64 Ttbr;
+ 
++#if defined(LIBEROXS)
++    if (VirtualAddress >= KSEG0_BASE)
++#else
+     if (VirtualAddress & (1ULL << 63))
++#endif
+         Ttbr = ARM64_READ_SYSREG(TTBR1_EL1);
+     else
+         Ttbr = ARM64_READ_SYSREG(TTBR0_EL1);
+@@ -216,7 +220,7 @@ MiArchBootClearUserHalf(
+     PMI_PTE Root = (PMI_PTE)MI_ARM64_PFN_TO_VA(RootFrame);
+     ULONG Index;
+ 
+-    for (Index = 0; Index < 256; Index++)
++    for (Index = 0; Index < MI_ARM64_SYSTEM_L0_FIRST; Index++)
+ #if defined(_MSC_VER) && !defined(__clang__)
+         WriteULong64Release((volatile ULONG64 *)&Root[Index], 0ULL);
+ #else
+diff --git a/ntos/mm/arch/arm64/root.c b/ntos/mm/arch/arm64/root.c
+index 78dba5c4..160de74c 100644
+--- a/ntos/mm/arch/arm64/root.c
++++ b/ntos/mm/arch/arm64/root.c
+@@ -8,14 +8,24 @@
+  */
+ 
+ #include <mm/include/mienv.h>
+-
++#include "archdef.h"
++
++#if defined(LIBEROXS)
++#define A64_SELF_MAP_INDEX   237
++#define A64_HYPERSPACE_INDEX 238
++#define A64_SELF_MAP_FIRST   0x0000768000000000ULL
++#define A64_SELF_MAP_LAST    0x000076FFFFFFFFFFULL
++#else
+ #define A64_SELF_MAP_INDEX   493
+ #define A64_HYPERSPACE_INDEX 494
++#define A64_SELF_MAP_FIRST   0xFFFFF68000000000ULL
++#define A64_SELF_MAP_LAST    0xFFFFF6FFFFFFFFFFULL
++#endif
+ 
+ BOOLEAN
+ MiArchIsSelfMapAddress(_In_ ULONG64 VirtualAddress)
+ {
+-    return VirtualAddress >= 0xFFFFF68000000000ULL && VirtualAddress <= 0xFFFFF6FFFFFFFFFFULL;
++    return VirtualAddress >= A64_SELF_MAP_FIRST && VirtualAddress <= A64_SELF_MAP_LAST;
+ }
+ 
+ BOOLEAN
+@@ -38,7 +48,7 @@ MiArchInitializeProcessRoot(_In_ ULONG64 SystemRootFrame, _In_ ULONG64 ProcessRo
+     ULONG Index;
+ 
+     MI_ASSERT(SystemRootFrame != ProcessRootFrame);
+-    for (Index = 256; Index < 512; Index++)
++    for (Index = MI_ARM64_SYSTEM_L0_FIRST; Index < MI_ARM64_SYSTEM_L0_END; Index++)
+     {
+         if (Index != A64_SELF_MAP_INDEX && Index != A64_HYPERSPACE_INDEX)
+             Process[Index] = System[Index];

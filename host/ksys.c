@@ -9,11 +9,14 @@
 
 struct ksys_stats ksys_stats;
 void (*ksys_on_bugcheck)(void *uc);
+void (*ksys_on_tlbi)(uint32_t insn, uint64_t xt);
+int (*ksys_on_brk)(void *uc, uint32_t imm);
 int ksys_trace;
 static uint64_t regs[1 << 15];	/* the virtual system registers */
 static uint64_t daif = 0x3C0;	/* interrupts masked at reset */
 
 uint64_t *ksys_reg(uint32_t enc) { return &regs[enc & 0x7FFF]; }
+uint64_t *ksys_daif(void) { return &daif; }
 
 static void say(const char *s)
 {
@@ -68,6 +71,8 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 		uint32_t op1 = (insn >> 16) & 7, crn = (insn >> 12) & 15;
 		if (crn == 7 && op1 == 0 && ((insn >> 8) & 15) == 8)	/* AT: say it failed */
 			regs[KSYS_ENC(3, 0, 7, 4, 0)] = 1;	/* PAR_EL1.F */
+		else if (crn == 8 && ksys_on_tlbi)	/* TLBI */
+			ksys_on_tlbi(insn, *xreg(uc, rt));
 	} else if (insn == 0xD503207F || insn == 0xD503205F) {	/* WFI, WFE */
 		ksys_stats.wfi++;
 		usleep(100);
@@ -105,12 +110,20 @@ static void on_trap(int sig, siginfo_t *si, void *ctx)
 		ksys_on_bugcheck(uc);
 		_exit(72);
 	}
+	if ((insn & 0xFFE0001F) == 0xD4200000 && ksys_on_brk && ksys_on_brk(uc, (insn >> 5) & 0xFFFF))
+		return;
 	die(uc, "breakpoint", insn);
 }
 
 void ksys_install(void)
 {
-	struct sigaction sa = { .sa_flags = SA_SIGINFO | SA_NODEFER };
+	/* handlers run on a stack of their own: the kernel's stack may be an
+	 * address the host has not mirrored yet, and macOS kills a process whose
+	 * signal it cannot deliver */
+	static uint8_t altstack[1 << 20] __attribute__((aligned(16)));
+	stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
+	sigaltstack(&ss, NULL);
+	struct sigaction sa = { .sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK };
 	sa.sa_sigaction = on_ill;
 	sigaction(SIGILL, &sa, NULL);
 	sa.sa_sigaction = on_trap;

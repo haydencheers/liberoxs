@@ -1,18 +1,21 @@
 /*
  * PROJECT:     liberoxs
  * FILE:        ntos/mm/arch/um/umframes.h
- * PURPOSE:     Frame choice for user pages: 16 KiB groups in contiguous frames
+ * PURPOSE:     Frame choice: 16 KiB groups of pages in contiguous frames
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once
 
 #include <mm/include/mienv.h>
 
-/* NVS's demand-zero hook (fault.c) */
+/* NVS's hooks: a demand-zero fault (fault.c), and a page committed at a known address */
+#define MI_ALLOCATE_PAGE_FOR_VA(Db, Flags, Space, Va) MiUmAllocatePageForVa((Db), (Flags), (Space), (Va))
 #define MI_ALLOCATE_DEMAND_ZERO_PAGE(Db, Flags, Space, Slot, Va) \
     MiUmAllocateDemandZeroPage((Db), (Flags), (Space), (Slot), (Va))
 
 struct _MI_PFN_DATABASE;
 struct _MI_ADDRESS_SPACE;
+ULONG MiUmAllocatePageForVa(struct _MI_PFN_DATABASE *Db, ULONG Flags, struct _MI_ADDRESS_SPACE *Space,
+                            ULONG64 VirtualAddress);
 ULONG MiUmAllocateDemandZeroPage(struct _MI_PFN_DATABASE *Db, ULONG Flags, struct _MI_ADDRESS_SPACE *Space,
                                  PMI_PTE Slot, ULONG64 VirtualAddress);

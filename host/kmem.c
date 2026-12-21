@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "kmem.h"
+#include "ksys.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+
+#define G16 0x4000ULL	/* the macOS page */
+
+char km_why[200];
+struct km_stats km_stats;
+
+static uint64_t ram_first, ram_pages, next_free;	/* physical pages */
+static km_run runs[32];
+static int nruns;
+static uint64_t tables_next, tables_end, root;	/* the pool the tables come from */
+
+void *km_init(uint64_t first_page, uint64_t pages)
+{
+	void *ram = mmap(km_va(first_page), pages << 12, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON | MAP_FIXED, -1, 0);
+	if (ram == MAP_FAILED) { perror("kmem: RAM"); exit(1); }
+	mach_vm_address_t phys = KM_PHYS_MAP + (first_page << 12);
+	vm_prot_t cur, max;
+	kern_return_t kr = mach_vm_remap(mach_task_self(), &phys, pages << 12, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+					 mach_task_self(), (mach_vm_address_t)ram, FALSE, &cur, &max, VM_INHERIT_NONE);
+	if (kr != KERN_SUCCESS) { fprintf(stderr, "kmem: physical map: %s\n", mach_error_string(kr)); exit(1); }
+	ram_first = next_free = first_page;
+	ram_pages = pages;
+	return ram;
+}
+
+uint64_t km_take(uint64_t pages, uint64_t align_pages, uint32_t type)
+{
+	if (align_pages < 4) align_pages = 4;
+	uint64_t at = (next_free + align_pages - 1) & ~(align_pages - 1);
+	pages = (pages + 3) & ~3ULL;
+	if (at + pages > ram_first + ram_pages) { fprintf(stderr, "kmem: out of RAM\n"); exit(1); }
+	if (at > next_free) {	/* the alignment gap stays free */
+		runs[nruns++] = (km_run){ KM_FREE, 0, next_free, at - next_free };
+	}
+	if (nruns && runs[nruns - 1].type == type && runs[nruns - 1].base_page + runs[nruns - 1].page_count == at)
+		runs[nruns - 1].page_count += pages;
+	else
+		runs[nruns++] = (km_run){ type, 0, at, pages };
+	next_free = at + pages;
+	return at;
+}
+
+int km_runs(km_run *out, int max)
+{
+	int n = 0;
+	for (int i = 0; i < nruns && n < max; i++) out[n++] = runs[i];
+	if (next_free < ram_first + ram_pages && n < max)
+		out[n++] = (km_run){ KM_FREE, 0, next_free, ram_first + ram_pages - next_free };
+	return n;
+}
+
+/* ---- the boot tables ---- */
+
+static uint64_t *table(uint64_t page) { return km_va(page); }
+
+static uint64_t new_table(void)
+{
+	if (tables_next >= tables_end) { fprintf(stderr, "kmem: out of table pages\n"); exit(1); }
+	memset(km_va(tables_next), 0, 4096);
+	return tables_next++;
+}
+
+/* the slot for va at `level` (3: L0 .. 0: L3), making tables down to it */
+static uint64_t *slot(uint64_t va, int level)
+{
+	uint64_t t = root;
+	for (int l = 3; l > level; l--) {
+		uint64_t *e = &table(t)[(va >> (12 + 9 * l)) & 511];
+		if (!(*e & KM_VALID)) *e = KM_TABLE | (new_table() << 12);
+		t = (*e & KM_FRAME_MASK) >> 12;
+	}
+	return &table(t)[(va >> (12 + 9 * level)) & 511];
+}
+
+void km_map(uint64_t va, uint64_t page, uint64_t attrs)
+{
+	*slot(va, 0) = attrs | (page << 12);
+}
+
+void km_set_kseg0(uint64_t page, uint64_t pages, uint64_t attrs)
+{
+	for (uint64_t p = page; p < page + pages; p++) km_map(KM_KSEG0_BASE + (p << 12), p, attrs);
+}
+
+void km_build_tables(void)
+{
+	uint64_t gib = (ram_pages + 0x3FFFF) >> 18;
+	uint64_t need = 64 + (ram_pages + 511) / 512 + 4 * gib;
+	tables_next = km_take(need, 4, KM_DATA);
+	tables_end = tables_next + ((need + 3) & ~3ULL);
+	root = new_table();
+	km_set_kseg0(ram_first, ram_pages, KM_KERNEL_RW);
+	/* the physical map in 2 MiB blocks: an L2 entry with the page bit clear */
+	for (uint64_t p = ram_first & ~511ULL; p < ram_first + ram_pages; p += 512)
+		*slot(KM_PHYS_MAP + (p << 12), 1) = (KM_KERNEL_RW & ~KM_PAGE) | (p << 12);
+	table(root)[KM_SELF_MAP_L0] = KM_TABLE | (root << 12);
+	*ksys_reg(KSYS_ENC(3, 0, 2, 0, 0)) = root << 12;	/* TTBR0_EL1 */
+	*ksys_reg(KSYS_ENC(3, 0, 2, 0, 1)) = root << 12;	/* TTBR1_EL1 */
+	/* TCR_EL1: T0SZ = T1SZ = 17, 4 KiB granules, IPS 48 bits, as kiinit.c wants it */
+	*ksys_reg(KSYS_ENC(3, 0, 2, 0, 2)) = 17 | (1ULL << 8) | (1ULL << 10) | (3ULL << 12) | (17ULL << 16) |
+					    (1ULL << 24) | (1ULL << 26) | (3ULL << 28) | (2ULL << 30) | (5ULL << 32);
+}
+
+/* ---- the mirror ---- */
+
+static int in_fixed(uint64_t va)	/* mapped for good at start: KSEG0 RAM, the physical map */
+{
+	uint64_t lo = ram_first << 12, hi = (ram_first + ram_pages) << 12;
+	return (va >= KM_KSEG0_BASE + lo && va < KM_KSEG0_BASE + hi) || (va >= KM_PHYS_MAP + lo && va < KM_PHYS_MAP + hi);
+}
+
+/* the set of mirrored 16 KiB pages: open addressing, 0 = empty, 1 = removed */
+#define NSET (1 << 16)
+static uint64_t set[NSET];
+static long nset;
+static uint32_t hash(uint64_t a) { return (uint32_t)((a >> 14) * 0x9E3779B97F4A7C15ULL >> 48) & (NSET - 1); }
+static void set_add(uint64_t a)
+{
+	uint32_t h = hash(a);
+	while (set[h] > 1 && set[h] != a) h = (h + 1) & (NSET - 1);
+	if (set[h] != a) { set[h] = a; nset++; }
+}
+static int set_del(uint64_t a)
+{
+	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
+		if (set[h] == a) { set[h] = 1; nset--; return 1; }
+	return 0;
+}
+
+static uint64_t ttbr_root(uint64_t va)
+{
+	uint64_t t = *ksys_reg(KSYS_ENC(3, 0, 2, 0, va >= KM_KSEG0_BASE ? 1 : 0));
+	return (t & KM_FRAME_MASK) >> 12;
+}
+
+static int is_ram(uint64_t page) { return page >= ram_first && page < ram_first + ram_pages; }
+
+/* the leaf entry for va in the kernel's tables; NULL if there is none */
+static uint64_t *walk(uint64_t va, uint64_t *pa)
+{
+	uint64_t t = ttbr_root(va);
+	for (int l = 3; l >= 0; l--) {
+		if (!is_ram(t)) return NULL;
+		uint64_t *e = &table(t)[(va >> (12 + 9 * l)) & 511];
+		/* as the hardware reads them: bits 1:0 are 11 for a table or a last-level
+		 * page, 01 for a block (levels 1 and 2 only); anything else faults */
+		if ((*e & 3) == 0 || (*e & 3) == 2) return NULL;
+		if ((*e & 3) == 1 && (l == 0 || l == 3)) return NULL;
+		if (l == 0 || (*e & 3) == 1) {	/* a page, or a block */
+			uint64_t size = 1ULL << (12 + 9 * l);
+			*pa = (*e & KM_FRAME_MASK & ~(size - 1)) | (va & (size - 1) & ~0xFFFULL);
+			return e;
+		}
+		t = (*e & KM_FRAME_MASK) >> 12;
+	}
+	return NULL;
+}
+
+/* a write to a clean page the kernel allows to be written: mark it dirty, as DBM would */
+static int writable(uint64_t *e)
+{
+	if (!(*e & KM_READONLY)) return 1;
+	if (!(*e & KM_SW_WRITE)) return 0;
+	*e &= ~KM_READONLY;
+	km_stats.dirtied++;
+	return 1;
+}
+
+uint8_t *km_xlate(uint64_t va, int write)
+{
+	uint64_t pa, *e = walk(va, &pa);
+	if (!e || !is_ram(pa >> 12) || (write && !writable(e))) return NULL;
+	return (uint8_t *)km_va(pa >> 12) + (va & 4095);
+}
+
+int km_rw(uint64_t va, void *buf, uint64_t n, int write)
+{
+	uint8_t *b = buf;
+	while (n) {
+		uint64_t chunk = 4096 - (va & 4095);
+		if (chunk > n) chunk = n;
+		uint8_t *p = km_xlate(va, write);
+		if (!p) return 0;
+		if (write) memcpy(p, b, chunk); else memcpy(b, p, chunk);
+		va += chunk; b += chunk; n -= chunk;
+	}
+	return 1;
+}
+
+int km_present(uint64_t va)
+{
+	uint64_t pa;
+	return walk(va, &pa) != NULL;
+}
+
+uint64_t km_entry(uint64_t va);
+
+int km_fault(uint64_t va, int write)
+{
+	uint64_t g = va & ~(G16 - 1), base = 0;
+	uint64_t *e[4];
+	int valid = 0, prot = VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE;
+	km_why[0] = 0;
+	if (in_fixed(va)) { snprintf(km_why, sizeof km_why, "an access the protections forbid"); return 0; }
+	for (int i = 0; i < 4; i++) {
+		uint64_t pa;
+		e[i] = walk(g + i * 4096ULL, &pa);
+		if (!e[i]) continue;
+		uint64_t want = (pa & ~(G16 - 1)) + i * 4096ULL;
+		if (!valid) base = pa - i * 4096ULL;
+		if (pa != want || pa - i * 4096ULL != base || !is_ram(pa >> 12)) {
+			/* not four neighbours: this group's accesses are done one by one */
+			snprintf(km_why, sizeof km_why, "16 KiB at 0x%llx: page %d is at physical 0x%llx (entry 0x%llx), not next to the others",
+				 (unsigned long long)g, i, (unsigned long long)pa, (unsigned long long)*e[i]);
+			km_stats.split++;
+			return km_xlate(va, write) ? 2 : 0;
+		}
+		valid++;
+	}
+	uint64_t *mine = e[(va - g) >> 12];
+	if (!mine) { snprintf(km_why, sizeof km_why, "no valid entry for 0x%llx in the kernel's tables", (unsigned long long)va); return 0; }
+	if (valid < 4) {
+		/* a group with empty slots goes access by access: the kernel expects a
+		 * fault from an empty slot (a page made on first touch, or found from
+		 * the region's description when the entry is 0), which a 16 KiB mirror
+		 * would hide; and a slot filled later needs no TLBI */
+		snprintf(km_why, sizeof km_why, "16 KiB at 0x%llx: only %d of its pages are present", (unsigned long long)g, valid);
+		km_stats.split++;
+		return km_xlate(va, write) ? 2 : 0;
+	}
+	if (write && (*mine & KM_READONLY)) {
+		if (!(*mine & KM_SW_WRITE)) { snprintf(km_why, sizeof km_why, "a write to read-only 0x%llx", (unsigned long long)va); return 0; }
+		/* hardware dirty tracking, as DBM would do it: the whole group, since macOS maps it as one */
+		for (int i = 0; i < 4; i++)
+			if (e[i] && (*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { *e[i] &= ~KM_READONLY; km_stats.dirtied++; }
+	}
+	for (int i = 0; i < 4; i++) {
+		if (!e[i]) continue;
+		if (*e[i] & KM_READONLY) prot &= ~VM_PROT_WRITE;
+		if (*e[i] & KM_PXN) prot &= ~VM_PROT_EXECUTE;
+	}
+	if ((prot & VM_PROT_WRITE) && (prot & VM_PROT_EXECUTE)) prot &= ~VM_PROT_EXECUTE;	/* W^X: data first */
+	mach_vm_address_t at = g;
+	vm_prot_t cur, max;
+	kern_return_t kr = mach_vm_remap(mach_task_self(), &at, G16, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+					 (mach_vm_address_t)km_va(base >> 12), FALSE, &cur, &max, VM_INHERIT_NONE);
+	if (kr == KERN_SUCCESS) kr = mach_vm_protect(mach_task_self(), g, G16, FALSE, prot);
+	if (kr != KERN_SUCCESS) { snprintf(km_why, sizeof km_why, "mirroring 0x%llx: %s", (unsigned long long)g, mach_error_string(kr)); return 0; }
+	set_add(g);
+	km_stats.mirrored++;
+	return 1;
+}
+
+static void unmirror(uint64_t g)
+{
+	if (set_del(g)) { munmap((void *)g, G16); km_stats.unmirrored++; }
+}
+
+void km_tlbi(uint32_t insn, uint64_t xt)
+{
+	uint32_t crm = (insn >> 8) & 15, op2 = (insn >> 5) & 7;
+	km_stats.tlbi++;
+	if ((crm & 1) && (op2 & 1)) {	/* by address: VAE1, VAAE1, VALE1, VAALE1 and their IS/OS forms */
+		uint64_t va = (xt & 0xFFFFFFFFFFFULL) << 12;
+		if (!in_fixed(va)) unmirror(va & ~(G16 - 1));
+		return;
+	}
+	if (!nset) return;
+	for (int h = 0; h < NSET; h++)	/* everything */
+		if (set[h] > 1) { munmap((void *)set[h], G16); set[h] = 1; km_stats.unmirrored++; }
+	memset(set, 0, sizeof set);
+	nset = 0;
+}
+
+uint64_t km_entry(uint64_t va)
+{
+	uint64_t t = ttbr_root(va);
+	for (int l = 3; l > 0; l--) {
+		if (!is_ram(t)) return ~0ULL;
+		uint64_t e = table(t)[(va >> (12 + 9 * l)) & 511];
+		if ((e & 3) != 3) return e ? e : ~0ULL;
+		t = (e & KM_FRAME_MASK) >> 12;
+	}
+	return is_ram(t) ? table(t)[(va >> 12) & 511] : ~0ULL;
+}
+
+void km_dump_walk(uint64_t va)
+{
+	uint64_t t = ttbr_root(va);
+	fprintf(stderr, "kmem: walk of 0x%llx: root frame 0x%llx", (unsigned long long)va, (unsigned long long)t);
+	for (int l = 3; l > 0; l--) {
+		uint64_t e = is_ram(t) ? table(t)[(va >> (12 + 9 * l)) & 511] : 0;
+		fprintf(stderr, " -> L%d[%llu]=0x%llx", 3 - l, (unsigned long long)((va >> (12 + 9 * l)) & 511), (unsigned long long)e);
+		if ((e & 3) != 3) break;
+		t = (e & KM_FRAME_MASK) >> 12;
+	}
+	fprintf(stderr, "\n");
+}

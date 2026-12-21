@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// liberoxs: the kernel's memory, seen from the macOS process.
+//
+// RAM is one block mapped twice: at KSEG0 (the kernel's direct map) and at the
+// physical map. The host builds the arm64 page tables a boot loader would
+// (4 KiB pages, NVS's PTE format) inside RAM and points the virtual TTBR0/1 at
+// them. Other kernel addresses are mirrored on demand: when the kernel touches
+// an address macOS has nothing at, kmem walks the kernel's own tables and maps
+// the RAM behind it, 16 KiB at a time; a TLBI from the kernel removes mirrors.
+#pragma once
+#include <stdint.h>
+
+#define KM_KSEG0_BASE	0x400000000000ULL	/* KSEG0_BASE under LIBEROXS */
+#define KM_PHYS_MAP	0x7C0000000000ULL	/* MI_ARM64_PHYS_MAP_BASE */
+#define KM_SELF_MAP_L0	237			/* PXE_SELFMAP's slot */
+
+/* memory types for the boot descriptors; keep in step with liberoxs.c */
+enum { KM_FREE, KM_CODE, KM_DATA, KM_NLS };
+
+/* page-table entry bits (ntos/mm/arch/arm64/pte.c) */
+#define KM_VALID	(1ULL << 0)
+#define KM_PAGE		(1ULL << 1)
+#define KM_NORMAL	(4ULL << 2)
+#define KM_READONLY	(1ULL << 7)
+#define KM_SH_INNER	(3ULL << 8)
+#define KM_AF		(1ULL << 10)
+#define KM_NG		(1ULL << 11)
+#define KM_PXN		(1ULL << 53)
+#define KM_UXN		(1ULL << 54)
+#define KM_SW_WRITE	(1ULL << 55)
+#define KM_TABLE	0x00E0000000000F03ULL	/* A64_TABLE_ATTRIBUTES */
+#define KM_FRAME_MASK	0x0000FFFFFFFFF000ULL
+
+#define KM_KERNEL_RW	(KM_VALID | KM_PAGE | KM_NORMAL | KM_SH_INNER | KM_AF | KM_PXN | KM_UXN | KM_SW_WRITE)
+#define KM_KERNEL_RX	(KM_VALID | KM_PAGE | KM_NORMAL | KM_SH_INNER | KM_AF | KM_UXN | KM_READONLY)
+#define KM_KERNEL_RO	(KM_VALID | KM_PAGE | KM_NORMAL | KM_SH_INNER | KM_AF | KM_PXN | KM_UXN | KM_READONLY)
+
+typedef struct { uint32_t type; uint32_t reserved; uint64_t base_page, page_count; } km_run;
+
+/* map RAM (first_page, pages) at KSEG0 and the physical map */
+void *km_init(uint64_t first_page, uint64_t pages);
+/* take pages from the start of free RAM (aligned to 16 KiB); returns the physical page */
+uint64_t km_take(uint64_t pages, uint64_t align_pages, uint32_t type);
+static inline void *km_va(uint64_t page) { return (void *)(KM_KSEG0_BASE + (page << 12)); }
+/* build the boot tables: KSEG0 over all RAM, the physical map in 2 MiB blocks,
+ * the self-map, and the root's frame in TTBR0_EL1/TTBR1_EL1 */
+void km_build_tables(void);
+/* change the leaf entries of KSEG0 pages (after km_build_tables) */
+void km_set_kseg0(uint64_t page, uint64_t pages, uint64_t attrs);
+/* map one 4 KiB page in the boot tables */
+void km_map(uint64_t va, uint64_t page, uint64_t attrs);
+/* the descriptors: what the host took, then the rest as free */
+int km_runs(km_run *out, int max);
+/* a fault at va: 1 if kmem mirrored it and the access can be retried, 2 if the
+ * group cannot be mirrored and the access must be done through km_xlate, 0 if
+ * the kernel's tables do not allow it */
+int km_fault(uint64_t va, int write);
+/* the host address of the kernel's address va (through KSEG0), or NULL */
+uint8_t *km_xlate(uint64_t va, int write);
+/* copy n bytes between the kernel's address va and buf through its tables; 0 if not allowed */
+int km_rw(uint64_t va, void *buf, uint64_t n, int write);
+/* what km_fault found for va: 0 no valid entry, 1 valid */
+int km_present(uint64_t va);
+/* the raw last-level entry for va (~0 if a table above it is missing), for reports */
+uint64_t km_entry(uint64_t va);
+void km_dump_walk(uint64_t va);
+/* the kernel ran a TLBI */
+void km_tlbi(uint32_t insn, uint64_t xt);
+/* why km_fault said no, for the report */
+extern char km_why[200];
+extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split; } km_stats;

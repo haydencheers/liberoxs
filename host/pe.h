@@ -32,6 +32,10 @@ typedef struct pe_image {
 
 /* map the file at `at` (0: anywhere), apply base relocations, read imports and exports */
 int pe_load(pe_image *img, const char *path, uint64_t at);
+/* the same, into memory already mapped at `at` (premapped != 0) */
+int pe_load_into(pe_image *img, const char *path, uint64_t at, int premapped);
+/* SizeOfImage, read from the headers; 0 if it is not a PE file */
+uint64_t pe_size(const char *path);
 /* find an export by name */
 uint64_t pe_export(const pe_image *img, const char *name);
 /* apply section protections (call after imports are bound) */

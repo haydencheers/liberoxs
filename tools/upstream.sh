@@ -49,19 +49,14 @@ apply)
 	;;
 save)
 	rm -f "$P"/*.patch
-	# patches are the commits after the pin, except the overlay commit
-	git -C "$L" log --reverse --format='%H %s' "$pin"..liberoxs | while read -r h s; do
-		case $s in "liberoxs overlay"*) continue ;; esac
-		git -C "$L" format-patch -q -1 --zero-commit --no-signature -o "$P" "$h"
-	done
-	n=$(ls "$P"/*.patch 2>/dev/null | wc -l | tr -d ' ')
-	# number them in order
-	i=1
-	for p in $(ls "$P"/*.patch 2>/dev/null); do
-		mv "$p" "$P/$(printf %04d $i)-$(basename "$p" | sed 's/^[0-9]*-//')"
+	# patches are the commits after the pin, except the overlay commit, numbered in commit order
+	i=0
+	for h in $(git -C "$L" log --reverse --format=%H "$pin"..liberoxs); do
+		case $(git -C "$L" log -1 --format=%s "$h") in "liberoxs overlay"*) continue ;; esac
 		i=$((i + 1))
+		git -C "$L" format-patch -q -1 --zero-commit --no-signature --start-number "$i" -o "$P" "$h"
 	done
-	echo "saved $n patches to patches/libernt/"
+	echo "saved $i patches to patches/libernt/"
 	;;
 bump)
 	new=${2:?usage: tools/upstream.sh bump <commit>}

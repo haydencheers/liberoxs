@@ -1,13 +1,14 @@
 /*
  * PROJECT:     liberoxs
  * FILE:        ntos/mm/arch/um/umframes.c
- * PURPOSE:     Frame choice for user pages: 16 KiB groups in contiguous frames
+ * PURPOSE:     Frame choice: 16 KiB groups of pages in contiguous frames
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * macOS maps memory 16 KiB at a time. The NT kernel in the macOS process sees
- * a program's memory through a mirror at the program's own addresses, so the
- * four 4 KiB pages of an aligned 16 KiB group must sit in four contiguous,
- * aligned frames of guest RAM: page i of the group in frame Base + i.
+ * its own mappings, and a program's memory, through mirrors at the same
+ * addresses, so the four 4 KiB pages of an aligned 16 KiB group must sit in
+ * four contiguous, aligned frames of guest RAM: page i of the group in frame
+ * Base + i.
  *
  * A page whose group already has a page in place goes next to it. The first
  * page of a group looks for an aligned block of four free frames. Either way,
@@ -31,23 +32,24 @@ MiUmFrameFree(PMI_PFN_DATABASE Db, ULONG Frame)
 }
 
 ULONG
-MiUmAllocateDemandZeroPage(PMI_PFN_DATABASE Db, ULONG Flags, PMI_ADDRESS_SPACE Space, PMI_PTE Slot,
-                           ULONG64 VirtualAddress)
+MiUmAllocatePageForVa(PMI_PFN_DATABASE Db, ULONG Flags, PMI_ADDRESS_SPACE Space, ULONG64 VirtualAddress)
 {
     ULONG Index = (ULONG)(VirtualAddress >> PAGE_SHIFT) & (UM_GROUP - 1);
-    PMI_PTE First = Slot - Index;	/* a group never crosses a table page */
+    PMI_PTE First;
     ULONG Preferred = MI_FRAME_INVALID, Frame, Other, Scanned, Limit;
 
-    /* system pages, and machines with memory outside the direct map (user pages
-       belong there; liberoxs maps all guest RAM directly, so never), as usual */
-    if (Space->IsSystem || ((Flags & MI_ALLOCATE_HIGH) && MI_PEEK(Db->Window.SlotCount) != 0))
+    /* machines with memory outside the direct map (liberoxs maps all guest RAM directly, so never), as usual */
+    if ((Flags & MI_ALLOCATE_HIGH) && MI_PEEK(Db->Window.SlotCount) != 0)
         return MiPfnAllocatePage(Db, Flags);
+
+    /* a group never crosses a table page; no table yet means no page of the group yet */
+    First = MiPtLookup(Space, VirtualAddress & ~((ULONG64)UM_GROUP * PAGE_SIZE - 1), NULL);
 
     for (Other = 0; Other < UM_GROUP; Other++)
     {
         MI_PTE Pte;
 
-        if (Other == Index)
+        if (Other == Index || First == NULL)
             continue;
         Pte = MiArchPteRead(&First[Other]);
         if (MiArchPteIsValid(Pte) && !MiArchPteIsBlock(Pte, 0))
@@ -87,4 +89,12 @@ MiUmAllocateDemandZeroPage(PMI_PFN_DATABASE Db, ULONG Flags, PMI_ADDRESS_SPACE S
     else
         MI_ATOMIC_ADD64(&MiUmGroupMisses, 1);
     return Frame;
+}
+
+ULONG
+MiUmAllocateDemandZeroPage(PMI_PFN_DATABASE Db, ULONG Flags, PMI_ADDRESS_SPACE Space, PMI_PTE Slot,
+                           ULONG64 VirtualAddress)
+{
+    UNREFERENCED_PARAMETER(Slot);
+    return MiUmAllocatePageForVa(Db, Flags, Space, VirtualAddress);
 }

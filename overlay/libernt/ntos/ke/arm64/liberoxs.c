@@ -10,7 +10,7 @@
 #define NDEBUG
 #include <debug.h>
 
-/* What the host tells the kernel. Version 2. Keep in step with host/kstart.c. */
+/* What the host tells the kernel. Version 3. Keep in step with host/kstart.c and host/kmem.h. */
 typedef struct _LIBEROXS_BOOT
 {
     ULONG Version;
@@ -22,12 +22,24 @@ typedef struct _LIBEROXS_BOOT
     ULONG64 KernelSize;
     ULONG64 KernelEntry;
     PCSTR LoadOptions;
-    /* the code page and case tables, one after another at the start of RAM */
+    /* the code page and case tables */
     PVOID NlsAnsi;
     PVOID NlsOem;
     PVOID NlsCase;
-    ULONG64 NlsPageCount;
+    /* what each run of RAM holds: the host has put the NLS tables, the kernel
+     * image and the boot page tables in it, and the rest is free */
+    ULONG RunCount;
+    ULONG Reserved2;
+    struct
+    {
+        ULONG Type;         /* LIBEROXS_RAM_* */
+        ULONG Reserved;
+        ULONG64 BasePage;
+        ULONG64 PageCount;
+    } Runs[32];
 } LIBEROXS_BOOT, *PLIBEROXS_BOOT;
+
+enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS };
 
 /* the host finds the entry in the export table; this also keeps the linker
  * from dropping it, since nothing in the kernel calls it */
@@ -37,7 +49,7 @@ extern PVOID KiArm64P0BootStack;
 DECLSPEC_NORETURN VOID KiArm64SwitchToBootStack(ULONG_PTR InitialStack,
                                                 PLOADER_PARAMETER_BLOCK LoaderBlock);
 
-#define LIBEROXS_MAX_DESCRIPTORS 8
+#define LIBEROXS_MAX_DESCRIPTORS 32
 #define LIBEROXS_STACK_SIZE (64 * 1024)
 
 static LOADER_PARAMETER_BLOCK LiberoxsLoaderBlock;
@@ -174,10 +186,15 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
     RtlInitUnicodeString(&LiberoxsKernelEntry.BaseDllName, L"ntoskrnl.exe");
     InsertTailList(&Lpb->LoadOrderListHead, &LiberoxsKernelEntry.InLoadOrderLinks);
 
-    /* RAM: the NLS tables first, the rest free; the kernel image lives outside it for now */
-    LiberoxsAddMemory(&Count, LoaderNlsData, (PFN_NUMBER)Boot->RamFirstPage, (PFN_NUMBER)Boot->NlsPageCount);
-    LiberoxsAddMemory(&Count, LoaderFree, (PFN_NUMBER)(Boot->RamFirstPage + Boot->NlsPageCount),
-                      (PFN_NUMBER)(Boot->RamPageCount - Boot->NlsPageCount));
+    /* RAM, as the host describes it */
+    for (i = 0; i < Boot->RunCount && i < RTL_NUMBER_OF(Boot->Runs); i++)
+    {
+        static const TYPE_OF_MEMORY Types[] = { LoaderFree, LoaderSystemCode, LoaderMemoryData, LoaderNlsData };
+
+        if (Boot->Runs[i].Type < RTL_NUMBER_OF(Types))
+            LiberoxsAddMemory(&Count, Types[Boot->Runs[i].Type], (PFN_NUMBER)Boot->Runs[i].BasePage,
+                              (PFN_NUMBER)Boot->Runs[i].PageCount);
+    }
     LiberoxsNls.AnsiCodePageData = Boot->NlsAnsi;
     LiberoxsNls.OemCodePageData = Boot->NlsOem;
     LiberoxsNls.UnicodeCodePageData = Boot->NlsCase;
@@ -194,10 +211,10 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         LiberoxsLoadOptions[i] = Boot->LoadOptions[i];
     Lpb->LoadOptions = LiberoxsLoadOptions;
 
-    if (Boot->Version != 2)
+    if (Boot->Version != 3)
     {
-        DbgPrint("liberoxs: the host speaks version %lu, the kernel 2\n", Boot->Version);
-        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 2, 0);
+        DbgPrint("liberoxs: the host speaks version %lu, the kernel 3\n", Boot->Version);
+        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 3, 0);
     }
     LiberoxsLoaderExtension.Size = sizeof(LiberoxsLoaderExtension);
     Lpb->Extension = &LiberoxsLoaderExtension;
