@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// liberoxs: run LiberNT kernel code in a macOS process. Privileged arm64
+// instructions raise SIGILL at EL0; ksys emulates them against a table of
+// virtual system registers. brk #0xf002 (the NT debug service) prints.
+#pragma once
+#include <stdint.h>
+
+void ksys_install(void);
+/* virtual system register by its MRS/MSR encoding (op0:op1:CRn:CRm:op2, 15 bits) */
+uint64_t *ksys_reg(uint32_t enc);
+#define KSYS_ENC(op0, op1, crn, crm, op2) ((((op0) - 2) << 14) | ((op1) << 11) | ((crn) << 7) | ((crm) << 3) | (op2))
+struct ksys_stats { long mrs, msr, msr_imm, sys, wfi, brk_print, brk_other; };
+extern struct ksys_stats ksys_stats;
+extern int ksys_trace;	/* print each emulated instruction */
+/* called when the kernel reaches the brk #0x1234 the host put on KeBugCheckEx */
+extern void (*ksys_on_bugcheck)(void *uc);
+#define KSYS_BRK_BUGCHECK 0xD4224680u

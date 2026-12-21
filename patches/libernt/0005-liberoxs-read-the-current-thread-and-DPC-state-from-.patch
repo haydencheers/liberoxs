@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 03:47:33 +1100
+Subject: [PATCH] liberoxs: read the current thread and DPC state from the
+ per-CPU block, not x18
+
+KeGetCurrentThread, the previous mode and KeIsExecutingDpc read x18 through
+inline assembly in ndk/arm64/ketypes.h; under LIBEROXS they go through
+KeGetPcr() like the rest. x18 uses in ntoskrnl.exe drop from 4,958 to 78,
+all in the assembly trap vectors, which liberoxs does not use.
+---
+ sdk/include/ndk/arm64/ketypes.h | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/sdk/include/ndk/arm64/ketypes.h b/sdk/include/ndk/arm64/ketypes.h
+index 37aef5da..80bfbaef 100644
+--- a/sdk/include/ndk/arm64/ketypes.h
++++ b/sdk/include/ndk/arm64/ketypes.h
+@@ -1116,6 +1116,11 @@ _KeIsExecutingDpc(VOID)
+     ARM64_WRITE_SYSREG(DAIF, Daif);
+     return DpcActive;
+ }
++#elif defined(LIBEROXS)
++#define _KeGetCurrentThread() \
++    (*(PKTHREAD volatile *)((PUCHAR)KeGetPcr() + ARM64_KPCR_PRCB_CURRENT_THREAD))
++#define _KeGetPreviousMode() (_KeGetCurrentThread()->PreviousMode)
++#define _KeIsExecutingDpc() (KeGetPcr()->Prcb.DpcRoutineActive)
+ #else
+ #define _KeGetCurrentThread() \
+     __extension__ ({ \

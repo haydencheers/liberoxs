@@ -167,8 +167,6 @@ int pe_protect(pe_image *img)
 				if (s->flags & 0x80000000) prot |= PROT_WRITE;
 			}
 		}
-		if (pg == 0)
-			prot = PROT_READ;
 		if ((prot & PROT_WRITE) && (prot & PROT_EXEC))
 			prot &= ~PROT_WRITE;	/* W^X; a write to such a page is handled later */
 		if (mprotect(img->base + pg, 0x4000, prot))

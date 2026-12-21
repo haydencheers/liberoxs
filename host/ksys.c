@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "ksys.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ucontext.h>
+#include <unistd.h>
+
+struct ksys_stats ksys_stats;
+void (*ksys_on_bugcheck)(void *uc);
+int ksys_trace;
+static uint64_t regs[1 << 15];	/* the virtual system registers */
+static uint64_t daif = 0x3C0;	/* interrupts masked at reset */
+
+uint64_t *ksys_reg(uint32_t enc) { return &regs[enc & 0x7FFF]; }
+
+static void say(const char *s)
+{
+	write(2, s, strlen(s));
+}
+
+static void die(ucontext_t *uc, const char *why, uint32_t insn)
+{
+	char b[200];
+	snprintf(b, sizeof b, "ksys: %s: instruction 0x%08x at pc 0x%llx (lr 0x%llx)\n", why, insn,
+		 (unsigned long long)uc->uc_mcontext->__ss.__pc, (unsigned long long)uc->uc_mcontext->__ss.__lr);
+	say(b);
+	_exit(70);
+}
+
+static uint64_t *xreg(ucontext_t *uc, int r)
+{
+	static uint64_t zero;
+	if (r == 31) { zero = 0; return &zero; }	/* xzr */
+	if (r == 29) return (uint64_t *)&uc->uc_mcontext->__ss.__fp;
+	if (r == 30) return (uint64_t *)&uc->uc_mcontext->__ss.__lr;
+	return (uint64_t *)&uc->uc_mcontext->__ss.__x[r];
+}
+
+static void on_ill(int sig, siginfo_t *si, void *ctx)
+{
+	(void)sig; (void)si;
+	ucontext_t *uc = ctx;
+	uint64_t pc = uc->uc_mcontext->__ss.__pc;
+	uint32_t insn = *(uint32_t *)pc;
+	int rt = insn & 31;
+	uint32_t enc = (insn >> 5) & 0x7FFF;
+
+	if ((insn & 0xFFF00000) == 0xD5300000) {	/* MRS Xt, <sysreg> */
+		ksys_stats.mrs++;
+		uint64_t v = regs[enc];
+		if (enc == KSYS_ENC(3, 3, 4, 2, 1)) v = daif;	/* DAIF */
+		*xreg(uc, rt) = v;
+	} else if ((insn & 0xFFF00000) == 0xD5100000) {	/* MSR <sysreg>, Xt */
+		ksys_stats.msr++;
+		uint64_t v = *xreg(uc, rt);
+		if (enc == KSYS_ENC(3, 3, 4, 2, 1)) daif = v & 0x3C0;
+		else regs[enc] = v;
+	} else if ((insn & 0xFFF8F01F) == 0xD500401F) {	/* MSR <pstatefield>, #imm */
+		ksys_stats.msr_imm++;
+		uint32_t op1 = (insn >> 16) & 7, op2 = (insn >> 5) & 7, crm = (insn >> 8) & 15;
+		if (op1 == 3 && op2 == 6) daif |= crm << 6;	/* DAIFSet */
+		else if (op1 == 3 && op2 == 7) daif &= ~(crm << 6);	/* DAIFClr */
+		/* PAN, SPSel, UAO and the rest: nothing to do here */
+	} else if ((insn & 0xFFF80000) == 0xD5080000) {	/* SYS: TLBI, DC, IC, AT */
+		ksys_stats.sys++;
+		uint32_t op1 = (insn >> 16) & 7, crn = (insn >> 12) & 15;
+		if (crn == 7 && op1 == 0 && ((insn >> 8) & 15) == 8)	/* AT: say it failed */
+			regs[KSYS_ENC(3, 0, 7, 4, 0)] = 1;	/* PAR_EL1.F */
+	} else if (insn == 0xD503207F || insn == 0xD503205F) {	/* WFI, WFE */
+		ksys_stats.wfi++;
+		usleep(100);
+	} else {
+		die(uc, "unemulated privileged instruction", insn);
+	}
+	if (ksys_trace) {
+		char b[120];
+		snprintf(b, sizeof b, "ksys: 0x%08x at 0x%llx\n", insn, (unsigned long long)pc);
+		say(b);
+	}
+	uc->uc_mcontext->__ss.__pc = pc + 4;
+}
+
+static void on_trap(int sig, siginfo_t *si, void *ctx)
+{
+	(void)sig; (void)si;
+	ucontext_t *uc = ctx;
+	uint64_t pc = uc->uc_mcontext->__ss.__pc;
+	uint32_t insn = *(uint32_t *)pc;
+	if (insn == 0xD43E0040) {	/* brk #0xf002: NT debug service */
+		uint64_t service = uc->uc_mcontext->__ss.__x[0];
+		if (service == 1) {	/* BREAKPOINT_PRINT: x1 = text, x2 = length */
+			ksys_stats.brk_print++;
+			say("kd: ");
+			write(2, (const char *)uc->uc_mcontext->__ss.__x[1], uc->uc_mcontext->__ss.__x[2] & 0xFFFF);
+		} else {
+			ksys_stats.brk_other++;
+		}
+		uc->uc_mcontext->__ss.__x[0] = 0;
+		uc->uc_mcontext->__ss.__pc = pc + 4;
+		return;
+	}
+	if (insn == 0xD4224680 && ksys_on_bugcheck) {	/* brk #0x1234: KeBugCheckEx, placed by the host */
+		ksys_on_bugcheck(uc);
+		_exit(72);
+	}
+	die(uc, "breakpoint", insn);
+}
+
+void ksys_install(void)
+{
+	struct sigaction sa = { .sa_flags = SA_SIGINFO | SA_NODEFER };
+	sa.sa_sigaction = on_ill;
+	sigaction(SIGILL, &sa, NULL);
+	sa.sa_sigaction = on_trap;
+	sigaction(SIGTRAP, &sa, NULL);
+}

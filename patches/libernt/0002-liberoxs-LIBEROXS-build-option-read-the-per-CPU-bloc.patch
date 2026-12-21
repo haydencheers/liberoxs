@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 03:32:51 +1100
+Subject: [PATCH] liberoxs: LIBEROXS build option; read the per-CPU block from
+ a global, not x18
+
+macOS clears x18 whenever it handles a trap for a thread, including on the
+way out of a signal handler, so a kernel running in a macOS process cannot
+keep its KPCR there. liberoxs runs one virtual CPU, so the early-boot global
+KeArm64CurrentPcr is always the right block. configure.sh -DLIBEROXS=1 builds
+into output-*-liberoxs.
+---
+ CMakeLists.txt                   |  6 ++++++
+ configure.sh                     |  2 ++
+ ntos/include/internal/arm64/ke.h |  4 +++-
+ ntos/ke/arm64/irql.c             |  4 +++-
+ sdk/include/ndk/arm64/ketypes.h  | 11 +++++++++--
+ 5 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3f3568dd..dda47b6b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -16,6 +16,12 @@ endif()
+ 
+ project(REACTOS)
+ 
++# liberoxs: build the kernel to run inside a macOS process (arm64 only)
++option(LIBEROXS "Build LiberNT's kernel for liberoxs (a macOS process)" OFF)
++if(LIBEROXS)
++    add_compile_definitions(LIBEROXS=1)
++endif()
++
+ set(CMAKE_INCLUDE_CURRENT_DIR ON)
+ set(CMAKE_INCLUDE_DIRECTORIES_PROJECT_BEFORE ON)
+ set(CMAKE_SHARED_LIBRARY_PREFIX "")
+diff --git a/configure.sh b/configure.sh
+index 49e4e240..ed7e44f9 100755
+--- a/configure.sh
++++ b/configure.sh
+@@ -578,6 +578,8 @@ else
+ 	BUILD_ENVIRONMENT=GCC
+ fi
+ 
++# liberoxs: the macOS-process kernel variant builds into its own folder
++case " $ROS_CMAKEOPTS " in *" -DLIBEROXS=1 "*|*" -DLIBEROXS:BOOL=1 "*) ROSBE_OUTPUT_SUFFIX="$ROSBE_OUTPUT_SUFFIX-liberoxs" ;; esac
+ REACTOS_OUTPUT_PATH=output-$BUILD_ENVIRONMENT-$ARCH-$BUILD_TYPE_SUFFIX$ROSBE_OUTPUT_SUFFIX
+ EXPECTED_BUILD_DIR="$REACTOS_SOURCE_DIR/$REACTOS_OUTPUT_PATH"
+ 
+diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
+index 53dae785..e83ccf76 100644
+--- a/ntos/include/internal/arm64/ke.h
++++ b/ntos/include/internal/arm64/ke.h
+@@ -766,7 +766,9 @@ KiSetCurrentIrql(
+         return;
+     }
+ 
+-#if defined(_MSC_VER) && !defined(__clang__)
++#if defined(LIBEROXS)
++    *(volatile UCHAR *)((PUCHAR)KeGetPcr() + ARM64_KPCR_CURRENT_IRQL) = (UCHAR)Value;
++#elif defined(_MSC_VER) && !defined(__clang__)
+     _ReadWriteBarrier();
+     __writex18byte(ARM64_KPCR_CURRENT_IRQL, (UCHAR)Value);
+     _ReadWriteBarrier();
+diff --git a/ntos/ke/arm64/irql.c b/ntos/ke/arm64/irql.c
+index 3be1b282..f82544ba 100644
+--- a/ntos/ke/arm64/irql.c
++++ b/ntos/ke/arm64/irql.c
+@@ -77,7 +77,9 @@ KiQueryCurrentProcessorNumber(VOID)
+         return 0;
+     }
+ 
+-#if defined(_MSC_VER) && !defined(__clang__)
++#if defined(LIBEROXS)
++    Number = *(volatile ULONG *)((PUCHAR)KeGetPcr() + ARM64_KPCR_PRCB_NUMBER);
++#elif defined(_MSC_VER) && !defined(__clang__)
+     Number = __readx18dword(ARM64_KPCR_PRCB_NUMBER);
+ #else
+     __asm__ __volatile__("ldr %w0, [x18, #" ARM64_KPCR_STRINGIFY(ARM64_KPCR_PRCB_NUMBER) "]"
+diff --git a/sdk/include/ndk/arm64/ketypes.h b/sdk/include/ndk/arm64/ketypes.h
+index 158ababf..402bd7d9 100644
+--- a/sdk/include/ndk/arm64/ketypes.h
++++ b/sdk/include/ndk/arm64/ketypes.h
+@@ -1035,7 +1035,11 @@ extern NTKERNELAPI BOOLEAN KeArm64DpcRoutineActive;
+  * NULL. Kernel builds fall back to KeArm64CurrentPcr in that case.
+  * _NTOSKRNL_EARLY_INIT_ can still be used to force the fallback path.
+  */
+-#if defined(_M_ARM64) && !defined(_NTOSKRNL_EARLY_INIT_)
++/*
++ * liberoxs: the kernel runs in a macOS process, which clears x18 on every
++ * trap; it has one virtual CPU, so the early-boot global is always right.
++ */
++#if defined(_M_ARM64) && !defined(_NTOSKRNL_EARLY_INIT_) && !defined(LIBEROXS)
+ #if defined(_MSC_VER) && !defined(__clang__)
+ #define KeArm64PcrRegister ((PKIPCR)__getReg(18))
+ #else
+@@ -1069,7 +1073,10 @@ KeGetCurrentPrcb(VOID)
+ //
+ #ifdef _NTOSKRNL_
+ /* IRQL is per-CPU and x18 contains the current processor's KPCR. */
+-#if defined(_MSC_VER) && !defined(__clang__)
++#if defined(LIBEROXS)
++#define KeGetCurrentIrql() \
++    (*(volatile KIRQL *)((PUCHAR)KeGetPcr() + ARM64_KPCR_CURRENT_IRQL))
++#elif defined(_MSC_VER) && !defined(__clang__)
+ #define KeGetCurrentIrql() ((KIRQL)__readx18byte(ARM64_KPCR_CURRENT_IRQL))
+ #else
+ #define KeGetCurrentIrql() \
