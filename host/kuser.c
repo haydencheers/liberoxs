@@ -211,6 +211,7 @@ static __attribute__((noreturn)) void run(void)
 			ktrap_user_irq(&cur, cur_kernel_sp);
 		}
 		kuser_stats.entries++;
+again:
 		kuser_in_guest = 1;
 		hv_return_t r = hv_vcpu_run(vcpu);
 		kuser_in_guest = 0;
@@ -220,13 +221,17 @@ static __attribute__((noreturn)) void run(void)
 		HV(hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc));
 		if (vexit->reason == HV_EXIT_REASON_CANCELED) {
 			kuser_stats.kicks++;
+			/* The thread took an exception and the vector's HVC has not run yet:
+			 * let it. Its registers are only in the VM; starting again from cur
+			 * would do everything since the last entry a second time. */
+			if ((cpsr & 0xF) != 0 && pc - SHIM_VA < STUB_OFF) { kuser_stats.kicks_in_vector++; goto again; }
 			if ((cpsr & 0xF) == 0) get_regs(&cur, 0);	/* else still in the stub: run it again */
 			put_regs(&cur);
 			continue;
 		}
 		if (vexit->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
 			HV(hv_vcpu_set_vtimer_mask(vcpu, true));
-			continue;
+			goto again;	/* cur is not what the thread has now */
 		}
 		uint64_t syn = vexit->exception.syndrome;
 		if (vexit->reason != HV_EXIT_REASON_EXCEPTION || (syn >> 26) != 0x16) {

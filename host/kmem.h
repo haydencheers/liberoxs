@@ -90,6 +90,7 @@ extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips,
 extern int km_explain;
 extern int km_last_kind;
 extern volatile uint64_t *km_roots;
+extern volatile uint64_t *km_empty_root;	/* the kernel's KiArm64EmptyUserRootPhysical */
 extern uint32_t km_code_changed;
 #define KM_FILTER_BITS 20
 extern uint16_t km_filter[1 << KM_FILTER_BITS];	/* how many mirrors have this in bits 14-33 of the address, xor bits 34 and up */

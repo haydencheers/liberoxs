@@ -599,8 +599,8 @@ static void report(void)
 		kirq_stats.timer, kirq_stats.taken, kirq_stats.deferred, kirq_stats.slept_ns / 1e9,
 		ksys_stats.mrs, ksys_stats.msr, ksys_stats.msr_imm, ksys_stats.sys, ksys_stats.wfi, ksys_stats.eret, ksys_stats.brk_print);
 	fprintf(stderr, "user mode: %ld entries to the VM, %ld returns from the kernel; %ld system calls, %ld page faults, %ld other exceptions, "
-		"%ld interrupts (%ld stops of the VM)\n", kuser_stats.entries, ktrap_stats.to_user, kuser_stats.svc, kuser_stats.aborts,
-		kuser_stats.other, kuser_stats.irqs, kuser_stats.kicks);
+		"%ld interrupts (%ld stops of the VM) (%ld as an exception was on its way)\n", kuser_stats.entries, ktrap_stats.to_user, kuser_stats.svc, kuser_stats.aborts,
+		kuser_stats.other, kuser_stats.irqs, kuser_stats.kicks, kuser_stats.kicks_in_vector);
 	if (kuser_stats.host_calls) fprintf(stderr, "user mode: %ld calls to the host (console)\n", kuser_stats.host_calls);
 	kuser_report();
 }
@@ -836,6 +836,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "code: %ld privileged instructions need no trap\n", n);
 		}
 		km_roots = (volatile uint64_t *)sym("KiLiberoxsRoots");
+		km_empty_root = (volatile uint64_t *)sym("KiArm64EmptyUserRootPhysical");
 		for (int i = 1; i < kl_count; i++)
 			if (kload_protect(&kl_modules[i])) return 1;
 		for (int i = 1; i < kl_count && i - 1 < KL_MAX; i++) {

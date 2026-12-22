@@ -1,0 +1,344 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 08:17:58 +1100
+Subject: [PATCH] liberoxs: pause Intel threads where the emulator can stop
+
+A thread suspended inside the emulator could hold its locks, and the program hung. It is now asked to stop by its doorbell, and stops in NtContinue. x64 code NtContinue is given goes to the emulator, which replaces the same in ntdll for vectored handlers.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ dll/ntdll/chpe.c           |   8 ---
+ ntos/include/internal/ke.h |  12 ++++
+ ntos/include/internal/ps.h |   3 +
+ ntos/ke/exceptsvc.c        |  11 ++++
+ ntos/ke/thrdctrl.c         | 120 +++++++++++++++++++++++++++++++++++++
+ ntos/ps/arm64/psctx.c      |  19 +++++-
+ ntos/ps/psthreadctx.c      |  28 +++++++++
+ 7 files changed, 192 insertions(+), 9 deletions(-)
+
+diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
+index 9be0cf2f..4efd0b42 100644
+--- a/dll/ntdll/chpe.c
++++ b/dll/ntdll/chpe.c
+@@ -2207,14 +2207,6 @@ ChpepDispatchMixedException(PEXCEPTION_RECORD ExceptionRecord,
+     if (RtlCallVectoredExceptionHandlers(ExceptionRecord, Context))
+     {
+         RtlCallVectoredContinueHandlers(ExceptionRecord, Context);
+-#ifdef LIBEROXS
+-        /*
+-         * The handler resumes at x64 code: only the emulator can run it.
+-         * NtContinue would go to it as if it were ARM64 code.
+-         */
+-        if (!RtlIsEcCode((ULONG_PTR)((PARM64_NT_CONTEXT)Context)->Pc) && pChpeEmulationDispatch)
+-            pChpeEmulationDispatch(Context);
+-#endif
+         return TRUE;
+     }
+ 
+diff --git a/ntos/include/internal/ke.h b/ntos/include/internal/ke.h
+index 1ac7cb44..86453979 100644
+--- a/ntos/include/internal/ke.h
++++ b/ntos/include/internal/ke.h
+@@ -533,6 +533,18 @@ KiChpeSuspendCheckpoint(
+     IN PKTHREAD Thread
+ );
+ 
++#ifdef LIBEROXS
++/* KTHREAD.ChpeSuspendDeferred: a suspended thread that has yet to stop, and one that has */
++#define KI_CHPE_SUSPEND_DEFERRED 1
++#define KI_CHPE_SUSPEND_STOPPED  2
++
++BOOLEAN
++NTAPI
++KiChpeSuspendIsSettled(
++    IN PKTHREAD Thread
++);
++#endif
++
+ VOID
+ NTAPI
+ KiChpeContinueToEmulation(
+diff --git a/ntos/include/internal/ps.h b/ntos/include/internal/ps.h
+index f8dac962..f928196f 100644
+--- a/ntos/include/internal/ps.h
++++ b/ntos/include/internal/ps.h
+@@ -58,6 +58,9 @@ typedef struct _GET_SET_CTX_CONTEXT
+     KPROCESSOR_MODE Mode;
+     NTSTATUS Status;
+     PVOID XState;
++#ifdef LIBEROXS
++    BOOLEAN Anyway;
++#endif
+     CONTEXT Context;
+ } GET_SET_CTX_CONTEXT, *PGET_SET_CTX_CONTEXT;
+ 
+diff --git a/ntos/ke/exceptsvc.c b/ntos/ke/exceptsvc.c
+index 5acb65fb..a8b63a13 100644
+--- a/ntos/ke/exceptsvc.c
++++ b/ntos/ke/exceptsvc.c
+@@ -131,6 +131,17 @@ KiContinueService(
+     if (DeliverApc)
+         Thread->ApcState.UserApcPending = TRUE;
+ 
++#if defined(LIBEROXS) && defined(_M_ARM64)
++    if (PreviousMode != KernelMode)
++    {
++        /* a suspension the emulator put off takes effect here; then, x64 code is the emulator's to run */
++        KiChpeSuspendCheckpoint(Thread);
++        KeEnterCriticalRegion(); /* a stop halfway would show a state that is neither */
++        KiChpeContinueToEmulation(TrapFrame, ExceptionFrame);
++        KeLeaveCriticalRegion();
++    }
++#endif
++
+     KiLeaveServiceException(Thread, TrapFrame);
+     KiExceptionExit(TrapFrame, ExceptionFrame);
+ }
+diff --git a/ntos/ke/thrdctrl.c b/ntos/ke/thrdctrl.c
+index 743ffc30..88ee876c 100644
+--- a/ntos/ke/thrdctrl.c
++++ b/ntos/ke/thrdctrl.c
+@@ -562,6 +562,103 @@ KiSuspendRundown(
+     UNREFERENCED_PARAMETER(Apc);
+ }
+ 
++#if defined(LIBEROXS) && defined(_M_ARM64)
++#include <libernt/chpe.h>
++
++/*
++ * An x64 thread inside the emulator can hold the emulator's own locks, and its
++ * registers mean nothing to anyone else. Such a thread is not stopped where it
++ * is: its doorbell is rung, and the emulator comes to NtContinue with the x64
++ * state at the next point where it can (KiChpeSuspendCheckpoint).
++ */
++static
++PULONG
++KiChpeDoorbell(VOID)
++{
++    PTEB Teb = KeGetCurrentThread()->Teb;
++    PCHPE_V2_CPU_AREA_INFO Area;
++    PULONG Doorbell = NULL;
++
++    if (Teb == NULL || KeIsAttachedProcess()) return NULL;
++
++    _SEH2_TRY
++    {
++        Area = (PCHPE_V2_CPU_AREA_INFO)Teb->ChpeV2CpuAreaInfo;
++        if (Area != NULL && (ULONG_PTR)Area < (ULONG_PTR)MmUserProbeAddress &&
++            (Area->InSimulation || Area->InSyscallCallback))
++        {
++            Doorbell = Area->SuspendDoorbell;
++            if ((ULONG_PTR)Doorbell >= (ULONG_PTR)MmUserProbeAddress) Doorbell = NULL;
++        }
++    }
++    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
++    {
++        Doorbell = NULL;
++    }
++    _SEH2_END;
++
++    return Doorbell;
++}
++
++static
++VOID
++KiChpeStopHere(VOID)
++{
++    PKTHREAD Thread = KeGetCurrentThread();
++
++    Thread->ChpeSuspendDeferred = KI_CHPE_SUSPEND_STOPPED;
++    KeWaitForSingleObject(&Thread->SuspendEvent, Suspended, KernelMode, FALSE, NULL);
++    Thread->ChpeSuspendDeferred = 0;
++}
++
++/* In NtContinue, once the thread's new state is in its frames */
++VOID
++NTAPI
++KiChpeSuspendCheckpoint(
++    _In_ PKTHREAD Thread)
++{
++    ASSERT(Thread == KeGetCurrentThread());
++
++    if (Thread->ChpeSuspendDeferred != KI_CHPE_SUSPEND_DEFERRED || KiChpeDoorbell() != NULL) return;
++
++    Thread->ChpeSuspendDeferred = 0;
++    if (Thread->SuspendCount != 0 || Thread->FreezeCount != 0) KiChpeStopHere();
++}
++
++/*
++ * In a thread asked for its registers: is it where it will stay until it is
++ * resumed? A suspension still on its way is not. One that was put off, and
++ * whose thread has since left the emulator by itself, is asked for again.
++ */
++BOOLEAN
++NTAPI
++KiChpeSuspendIsSettled(
++    _In_ PKTHREAD Thread)
++{
++    PTEB Teb = Thread->Teb;
++    BOOLEAN Emulated = FALSE;
++
++    if (Thread->SuspendCount == 0 || Teb == NULL || Thread->ChpeSuspendDeferred == KI_CHPE_SUSPEND_STOPPED) return TRUE;
++
++    _SEH2_TRY
++    {
++        Emulated = (Teb->ChpeV2CpuAreaInfo != NULL);
++    }
++    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
++    {
++        Emulated = FALSE;
++    }
++    _SEH2_END;
++
++    if (!Emulated) return TRUE;
++
++    if (Thread->ChpeSuspendDeferred == KI_CHPE_SUSPEND_DEFERRED && KiChpeDoorbell() == NULL)
++        KeInsertQueueApc(&Thread->SchedulerApc, NULL, NULL, KI_RESUME_BOOST);
++
++    return FALSE;
++}
++#endif
++
+ /*
+  * Where a suspended thread actually stops. The APC runs in the thread itself
+  * and blocks it on its own event, which is why a suspension can only take
+@@ -578,11 +675,34 @@ KiSuspendThread(
+     UNREFERENCED_PARAMETER(SystemArgument1);
+     UNREFERENCED_PARAMETER(SystemArgument2);
+ 
++#if defined(LIBEROXS) && defined(_M_ARM64)
++    {
++        PULONG Doorbell = KiChpeDoorbell();
++
++        if (Doorbell != NULL)
++        {
++            _SEH2_TRY
++            {
++                KeGetCurrentThread()->ChpeSuspendDeferred = KI_CHPE_SUSPEND_DEFERRED;
++                *(volatile ULONG *)Doorbell = 1;
++                _SEH2_YIELD(return);
++            }
++            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
++            {
++                NOTHING;
++            }
++            _SEH2_END;
++        }
++
++        KiChpeStopHere();
++    }
++#else
+     KeWaitForSingleObject(&KeGetCurrentThread()->SuspendEvent,
+                           Suspended,
+                           KernelMode,
+                           FALSE,
+                           NULL);
++#endif
+ }
+ 
+ /*
+diff --git a/ntos/ps/arm64/psctx.c b/ntos/ps/arm64/psctx.c
+index 34392570..92193d7c 100644
+--- a/ntos/ps/arm64/psctx.c
++++ b/ntos/ps/arm64/psctx.c
+@@ -10,6 +10,13 @@
+ #define NDEBUG
+ #include <debug.h>
+ 
++/* on one processor the asker, too, goes ahead of threads that only compute */
++#ifdef LIBEROXS
++#define PSP_CONTEXT_INCREMENT EVENT_INCREMENT
++#else
++#define PSP_CONTEXT_INCREMENT IO_NO_INCREMENT
++#endif
++
+ /* FUNCTIONS ******************************************************************/
+ 
+ /**
+@@ -117,6 +124,16 @@ PspGetOrSetContextKernelRoutine(
+     /* Verify we are running on the target thread */
+     NT_ASSERT(KeGetCurrentThread() == Thread);
+ 
++#ifdef LIBEROXS
++    /* a suspended x64 thread has no x64 registers to show until it has stopped */
++    if (!GetSetContext->Anyway && !KiChpeSuspendIsSettled(Thread))
++    {
++        GetSetContext->Status = STATUS_RETRY;
++        KeSetEvent(&GetSetContext->Event, PSP_CONTEXT_INCREMENT, FALSE);
++        return;
++    }
++#endif
++
+     /*
+      * Prefer an active user frame regardless of the requestor's mode.  An
+      * ARM64 context APC can run from a system call or from the synthesized
+@@ -190,7 +207,7 @@ PspGetOrSetContextKernelRoutine(
+     }
+ 
+     /* Signal the waiting thread that we are done */
+-    KeSetEvent(&GetSetContext->Event, IO_NO_INCREMENT, FALSE);
++    KeSetEvent(&GetSetContext->Event, PSP_CONTEXT_INCREMENT, FALSE);
+ }
+ 
+ C_ASSERT(FIELD_OFFSET(CONTEXT, ContextFlags) == FIELD_OFFSET(WOW64_CONTEXT, ContextFlags));
+diff --git a/ntos/ps/psthreadctx.c b/ntos/ps/psthreadctx.c
+index 7d339e36..92435a78 100644
+--- a/ntos/ps/psthreadctx.c
++++ b/ntos/ps/psthreadctx.c
+@@ -34,14 +34,24 @@ PspAskThreadForContext(
+     PVOID Argument2;
+     GET_SET_CTX_CONTEXT Request;
+     NTSTATUS Status;
++#ifdef LIBEROXS
++    ULONG Tries = 0;
++#endif
+ 
+     PAGED_CODE();
+ 
++#ifdef LIBEROXS
++Again:
++#endif
++
+     RtlZeroMemory(&Request, FIELD_OFFSET(GET_SET_CTX_CONTEXT, Context));
+     Request.Context = *Context;
+     Request.Mode = Mode;
+     Request.Status = STATUS_SUCCESS;
+     Request.XState = XState;
++#ifdef LIBEROXS
++    Request.Anyway = (Tries > 150);
++#endif
+ 
+     KeInitializeEvent(&Request.Event, NotificationEvent, FALSE);
+ 
+@@ -92,6 +102,11 @@ PspAskThreadForContext(
+         return STATUS_THREAD_IS_TERMINATING;
+     }
+ 
++#ifdef LIBEROXS
++    /* one processor: ahead of the threads that only compute, or each answer waits for all their turns */
++    KeBoostPriorityThread(&Thread->Tcb, 1);
++#endif
++
+     /*
+      * The wait is not alertable and has no timeout: the request lives on this
+      * stack, so leaving before the thread is done with it would hand the
+@@ -104,6 +119,19 @@ PspAskThreadForContext(
+                                    NULL);
+     if (!NT_SUCCESS(Status)) return Status;
+ 
++#ifdef LIBEROXS
++    if (Request.Status == STATUS_RETRY)
++    {
++        /* the thread is on its way to where it stops: give it the processor, about two seconds at most (clock ticks of 15.6 ms) */
++        LARGE_INTEGER Delay;
++
++        Delay.QuadPart = (Tries < 20) ? 0 : -10000LL;
++        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
++        Tries++;
++        goto Again;
++    }
++#endif
++
+     if (!NT_SUCCESS(Request.Status)) return Request.Status;
+ 
+     if (!SetContext) *Context = Request.Context;

@@ -51,9 +51,9 @@ system drive](docs/first-desktop.png)
 
 ## What doesn't (yet)
 
-- Intel (x64 and x86) Windows programs, beyond a first trial: our own test
-  programs run, windows included, but no real Intel software has been tried.
-  They compute at close to full speed and are slow to start.
+- Intel (x64 and x86) Windows programs, beyond a few: Python 3.15 (with a
+  window), Java 21 and the Go compiler run (x64). They compute at close to full
+  speed and are slow to start. No real x86 (32-bit) software has been tried.
 - A user in the terminal: programs run there, and with `--window`, as SYSTEM.
   Only `--desktop` logs a user on.
 - Each Windows program's windows as Mac windows of their own: the desktop is

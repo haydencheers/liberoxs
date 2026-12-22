@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 08:17:58 +1100
+Subject: [PATCH] liberoxs: a program can exit while a thread is in the
+ emulator
+
+The exiting thread ended one that held the emulator lock, then waited for that lock. It now takes the lock first.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ dll/ntdll/chpe.c     | 28 +++++++++++++++++++++++-----
+ dll/ntdll/rtl/exit.c |  6 ++++++
+ 2 files changed, 29 insertions(+), 5 deletions(-)
+
+diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
+index 4efd0b42..c5124ee4 100644
+--- a/dll/ntdll/chpe.c
++++ b/dll/ntdll/chpe.c
+@@ -155,6 +155,9 @@ static PCHPE_FLUSH_ICACHE_HEAVY        pChpeFlushInstructionCacheHeavy;
+ static PCHPE_FLUSH_ICACHE              pChpeFlushInstructionCache;
+ static PCHPE_NOTIFY_MEMORY_DIRTY       pChpeNotifyMemoryDirty;
+ static PCHPE_NOTIFY_READ_FILE          pChpeNotifyReadFile;
++
++/* The process is exiting and only this thread is left (ChpeNotifyProcessTermination) */
++static BOOLEAN ChpeThreadsEnded;
+ static PCHPE_IS_PROCESSOR_FEATURE_PRESENT pChpeIsProcessorFeaturePresent;
+ static PCHPE_UPDATE_PROCESSOR_INFO     pChpeUpdateProcessorInfo;
+ typedef NTSTATUS (NTAPI *PCHPE_DISPATCH_EXCEPTION_NATIVE)(PEXCEPTION_RECORD ExceptionRecord, PARM64_NT_CONTEXT NativeContext);
+@@ -1872,6 +1875,21 @@ VOID
+ NTAPI
+ ChpeNotifyProcessTermination(HANDLE ProcessHandle, BOOLEAN After, NTSTATUS Status)
+ {
++    /*
++     * Ending the other threads must not end one that holds the emulator's lock:
++     * this thread would wait for it at the first view a DLL unmaps on its way
++     * out. The emulator keeps that lock between the two halves of an allocation
++     * notification, and does nothing else for one that failed. A lock for its
++     * compiled code can still be left behind, so from here on the emulator is
++     * not told of memory that goes away; no other thread can run code there.
++     */
++    if (!ProcessHandle && ChpeIsEmulatorReady() && pChpeNotifyMemoryAlloc)
++    {
++        pChpeNotifyMemoryAlloc(NULL, 0, 0, 0, After, STATUS_UNSUCCESSFUL);
++        if (After)
++            ChpeThreadsEnded = TRUE;
++    }
++
+     if (ChpeIsEmulatorReady() && pChpeProcessTerm)
+         pChpeProcessTerm(ProcessHandle, After, Status);
+ }
+@@ -2704,7 +2722,7 @@ ChpeNotifyMemoryAlloc(PVOID Address, SIZE_T Size, ULONG Type,
+         }
+     }
+ 
+-    if (!ChpeProcessInitialized || !pChpeNotifyMemoryAlloc)
++    if (!ChpeProcessInitialized || !pChpeNotifyMemoryAlloc || ChpeThreadsEnded)
+         return;
+ 
+     pChpeNotifyMemoryAlloc(Address, Size, Type, Prot, After, Status);
+@@ -2718,7 +2736,7 @@ NTAPI
+ ChpeNotifyMemoryFree(PVOID Address, SIZE_T Size, ULONG FreeType,
+                      BOOLEAN After, NTSTATUS Status)
+ {
+-    if (!ChpeProcessInitialized || !pChpeNotifyMemoryFree)
++    if (!ChpeProcessInitialized || !pChpeNotifyMemoryFree || ChpeThreadsEnded)
+         return;
+ 
+     pChpeNotifyMemoryFree(Address, Size, FreeType, After, Status);
+@@ -2736,7 +2754,7 @@ ChpeNotifyMemoryProtect(PVOID Address, SIZE_T Size, ULONG NewProt,
+         ChpepIsExecutableProtection(NewProt))
+         ChpepCommitEcCodeBitmapRange((ULONG_PTR)Address, Size);
+ 
+-    if (!ChpeProcessInitialized || !pChpeNotifyMemoryProtect)
++    if (!ChpeProcessInitialized || !pChpeNotifyMemoryProtect || ChpeThreadsEnded)
+         return;
+ 
+     pChpeNotifyMemoryProtect(Address, Size, NewProt, After, Status);
+@@ -2795,7 +2813,7 @@ ChpeNotifyUnmapViewOfSection(PVOID Address, BOOLEAN After, NTSTATUS Status)
+     else if (After && !NT_SUCCESS(Status) && Address && ChpeEcCodeBitmap)
+         ChpeRegisterImageCodeRanges(Address);
+ 
+-    if (!ChpeProcessInitialized || !pChpeNotifyUnmapViewOfSection)
++    if (!ChpeProcessInitialized || !pChpeNotifyUnmapViewOfSection || ChpeThreadsEnded)
+         return;
+ 
+     pChpeNotifyUnmapViewOfSection(Address, After, Status);
+@@ -2808,7 +2826,7 @@ VOID
+ NTAPI
+ ChpeFlushInstructionCache(const void *Address, SIZE_T Size)
+ {
+-    if (!ChpeProcessInitialized || !pChpeFlushInstructionCache)
++    if (!ChpeProcessInitialized || !pChpeFlushInstructionCache || ChpeThreadsEnded)
+         return;
+ 
+     pChpeFlushInstructionCache(Address, Size);
+diff --git a/dll/ntdll/rtl/exit.c b/dll/ntdll/rtl/exit.c
+index a18952e6..c38efdeb 100644
+--- a/dll/ntdll/rtl/exit.c
++++ b/dll/ntdll/rtl/exit.c
+@@ -43,8 +43,14 @@ RtlExitUserProcess(NTSTATUS Status)
+ {
+     RtlEnterCriticalSection(&LdrpLoaderLock);
+     RtlAcquirePebLock();
++#if defined(_M_ARM64) && !defined(_M_ARM64EC)
++    ChpeNotifyProcessTermination(NULL, FALSE, 0);
++#endif
+     NtTerminateProcess(NULL, Status);
+     RtlpWaitForOtherThreads();
++#if defined(_M_ARM64) && !defined(_M_ARM64EC)
++    ChpeNotifyProcessTermination(NULL, TRUE, 0);
++#endif
+ 
+     /* Call the Loader to send DLL_PROCESS_DETACH notifications */
+     LdrShutdownProcess();

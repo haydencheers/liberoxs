@@ -438,7 +438,37 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
     processor so far, so the check cannot fail).
   - kernel32 tests: 308 of 330 pass (`EmulatedProcess` now does). Open: in that
     run a child of `ConsoleServerProtocol` ended once with an access violation
-    (line 1565); not seen in earlier runs nor in some 40 repeats. Cause unknown.
+    (line 1565); not seen in earlier runs nor in some 40 repeats. Probably one of the
+    two host bugs below; not seen since they were fixed.
+
+- **Real Intel software [V] (23 Dec 2026).** x64 builds of Python 3.15.3
+  (scripts, `pip list`, a tkinter window), Java 21 (`-version`, `keytool`) and Go
+  (`go build` from nothing, about 7 minutes with five at once, then the
+  program it built).
+  - **Our bug: work done twice.** When the timer stopped the VM just after a
+    thread had made a system call or faulted, and before the vector's HVC had
+    run, the host started the thread again from its registers at the last
+    entry (`host/kuser.c`). Everything since then ran a second time. It hit
+    about one stop in several hundred, any program, and showed as a lock
+    released twice in FEX and probably as rare heap damage elsewhere. Found
+    by Go: 4 of 5 full builds crashed; after the fix 5 of 5 finished, with 1
+    to 3 such stops in each (the report counts them).
+  - **Our bug, from the speed work:** mirrors of the process before were kept
+    when the next had no memory there yet, so the kernel clearing a new
+    process's PEB cleared another's (`switch_root` in `host/kmem.c`). Hidden
+    until timing changed. 32 of 32 cold starts since, several times.
+  - **Our bug, from the speed work:** a stack guard smaller than 16 KiB broke
+    stack growth, and with it the tkinter window (patch 0033).
+  - Two LiberNT bugs, pausing and ending Intel programs (patches 0034, 0035;
+    `upstream-bugs.md`).
+  - After all of it: 1,152 starts of `go` with no crash or hang; kernel32 tests
+    308 of 330, and no program ended by a fault during them.
+    `ThreadKernelStack` failed once in the batch and passes 6 of 6 alone;
+    `ProcessAddressSpaceIsolation` fails 4 checks (2 before), not looked into.
+  - `LIBEROXS_CHECK=1` now leaves out mirrors kept on purpose, so what it prints
+    about programs' memory is worth reading.
+  - Not looked into: Python prints "Failed to find real location", Java warns
+    about process group affinity.
 
 **Next session starts here.**
 
@@ -567,7 +597,7 @@ runs through FEX in the VM.
 |---|---|---|---|---|
 | 5.1 | FEX and ARM64EC as LiberNT builds them, inside the VM | Claude | R4 | done [V] 23 Dec 2026: x64 and x86, console and windows |
 | 5.2 | x64 programs with a fixed address inside macOS's ranges | Claude | 5.1 | done [V] for the usual one: the host keeps 0x140000000-0x150000000 for programs |
-| 5.3 | A set of x64 console programs as tests | Claude, owner picks | 5.1 | own checks done (`tools/test-intel.sh`); real programs to do |
+| 5.3 | A set of x64 console programs as tests | Claude, owner picks | 5.1 | done [V] 23 Dec 2026: Python 3.15, Java 21 and the Go compiler run; own checks in `tools/test-intel.sh` |
 | 5.4 | Faster start of Intel programs (0.4 s) and threads (3 ms) | Claude | 5.1 | to do |
 
 ## R7: the rest of the desktop

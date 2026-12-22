@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 08:17:58 +1100
+Subject: [PATCH] liberoxs: a stack guard of any size
+
+Stacks grow in groups of four pages, but a guard can be smaller: ARM64EC libraries use three pages. The rest of the group had no memory yet, and changing its protection failed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ntos/mm/nt/ntfault.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/ntos/mm/nt/ntfault.c b/ntos/mm/nt/ntfault.c
+index 42893dfe..73a7f507 100644
+--- a/ntos/mm/nt/ntfault.c
++++ b/ntos/mm/nt/ntfault.c
+@@ -158,6 +158,12 @@ MiCheckForUserStackOverflow(
+ #endif
+                 ULONG Old;
+ 
++#ifdef MM_USER_STACK_ROUND
++                /* the guard may have been smaller than a group: one the program
++                 * made, or the ARM64EC libraries, which use three pages */
++                if (!NT_SUCCESS(MiAllocateVirtualMemory(Space, &CommitBase, &CommitSize, MI_MEM_COMMIT, MI_PROT_READWRITE)))
++                    _SEH2_YIELD(return STATUS_STACK_OVERFLOW);
++#endif
+                 if (!NT_SUCCESS(MiProtectVirtualMemory(Space, &CommitBase, &CommitSize, MI_PROT_READWRITE, &Old)))
+                     _SEH2_YIELD(return STATUS_STACK_OVERFLOW);
+             }

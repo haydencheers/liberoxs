@@ -311,16 +311,20 @@ uint64_t km_at(uint32_t insn, uint64_t va)
 
 uint64_t km_entry(uint64_t va);
 
-/* for finding bugs: is every mirror still what the kernel's tables say? */
+/* for finding bugs: is every mirror still what the kernel's tables say? (Not asked
+ * where switch_root leaves them on purpose: in the empty root, and the kernel's half in System.) */
 int km_check(const char **what, uint64_t *where)
 {
-	for (int t = 0; t < 512; t++)
+	int empty = km_empty_root && ttbr_root(0) == (*km_empty_root & KM_FRAME_MASK) >> 12, system = ttbr_root(KM_KSEG0_BASE) == root;
+	for (int t = empty ? KTOP : 0; t < 512; t++)
 		for (int32_t m = heads[t]; m; m = ms[m].next) {
 			if (ms[m].base == COPY) continue;	/* (a copy of code has no one place) */
 			for (int i = 0; i < 4; i++) {
 				uint64_t pa, *e = walk(ms[m].g + i * 4096ULL, &pa);
+				if (!e && system && !(*top_entry(ms[m].g) & 1)) break;
 				if (!e) { *what = "a mirrored page is no longer present"; *where = ms[m].g + i * 4096ULL; return 0; }
 				if (pa != ms[m].frames[i]) { *what = "a mirrored page now has another frame"; *where = ms[m].g + i * 4096ULL; return 0; }
+				if (ms[m].writable && (*e & KM_READONLY) && !(ms[m].g >= KM_KSEG0_BASE && is_constant(*e))) { *what = "a page mirrored writable is read-only"; *where = ms[m].g + i * 4096ULL; return 0; }
 			}
 		}
 	return 1;
@@ -598,19 +602,26 @@ static void unmirror_all(void) { for (int t = 0; t < 512; t++) drop_list(t); }
 
 /*
  * A new root. Where its top-level entry is the one our mirrors were made from,
- * they are right as they are. Where it has none (the empty root KiSwapProcess
- * passes through; the System process, without programs or session space), they
- * stay too: nothing may use those addresses now, and the next process is often
- * the one before. If the kernel fills in such an entry of a table in use, it
- * flushes (MiArchPteWrite), and km_flush looks at every mirror.
+ * they are right as they are. In the empty root the kernel passes through on
+ * its way to the next process (KiArm64EmptyUserRootPhysical) they stay too:
+ * nothing uses those addresses there, and the next process is often the one
+ * before. In any other root without the entry they go. The kernel's first
+ * access to a new process's memory must fault, to be given a page; through a
+ * mirror left from the process before, it reaches that process's memory (the
+ * kernel, clearing a child's PEB, cleared the parent's, at the same address).
+ * One exception: the System process (the first root) has no session space and
+ * never makes one, so the kernel's half stays as it is through it.
  */
+volatile uint64_t *km_empty_root;
 static void switch_root(int upper, uint64_t value)
 {
 	uint64_t rn = (value & KM_FRAME_MASK) >> 12;
+	if (!upper && km_empty_root && *km_empty_root && rn == (*km_empty_root & KM_FRAME_MASK) >> 12) return;
+	int system = upper && rn == root;
 	for (int t = upper ? KTOP : 0; t < (upper ? 512 : KTOP); t++) {
 		if (!heads[t]) continue;
 		uint64_t e = is_ram(rn) ? table(rn)[t] : 0;
-		if ((e & 1) && e != held[t]) drop_list(t);
+		if ((e & 1) ? e != held[t] : !system) drop_list(t);
 	}
 }
 

@@ -94,7 +94,52 @@ program's next instruction as if it were Arm code. It is Intel code, which only
 the translator (FEX) can run. The kernel has a function meant to catch this
 (`KiChpeContinueToEmulation`), but nothing calls it.
 
-**What we do.** ntdll hands such a resume to the translator itself. A program
-that resumes in other ways, such as from another thread, may still meet the bug.
+**What we do.** The kernel now calls that function on every resume (patch 0034).
+Our first fix, in ntdll, covered one way of resuming and is gone.
 
 **How to see it.** `tests/intel/checks.cpp`, check 5.
+
+---
+
+## LiberNT: pausing a thread of an Intel program can hang the program
+
+**Project:** LiberNT (`ntos/ke/thrdctrl.c`, `ntos/ps/psthreadctx.c`). **Found:**
+23 Dec 2026, with the Go compiler. **Confirmed upstream:** yes, a small test
+program that pauses threads hangs the same way on unchanged LiberNT in QEMU.
+
+**What goes wrong.** An Intel program that pauses one of its own threads can
+stop for ever.
+
+**Why it matters.** Programs written in Go pause their threads many times a
+second as part of normal work. About one in five starts of the Go tools hung.
+
+**The cause.** Intel code runs inside the translator (FEX), which has locks of
+its own. The kernel stopped a thread wherever it was, also while it held one.
+The next thread to need that lock then waited for the paused one, for ever. The
+translator has a "doorbell" the kernel can ring to ask a thread to stop at a
+safe place, but the kernel did not use it for this.
+
+**What we do.** Patch 0034 rings the doorbell, and the thread stops when it next
+comes out of the translator. Reading or changing its registers waits for that,
+about two seconds at most.
+
+**How to see it.** Run Go for Windows (x64): `go version`, some tens of times.
+
+---
+
+## LiberNT: an Intel program can hang as it ends
+
+**Project:** LiberNT (`dll/ntdll/rtl/exit.c`). **Found:** 23 Dec 2026, with the
+Go tools. **Confirmed upstream:** not tried on LiberNT in QEMU. The code
+involved is LiberNT's own.
+
+**What goes wrong.** Now and then an Intel program does its work and never ends.
+
+**The cause.** A program that ends first stops its other threads. If one of them
+held the translator's lock, the lock stays taken, and the last thread waits for
+it while it unloads the program's libraries.
+
+**What we do.** The last thread takes the lock before it stops the others, and
+no longer tells the translator about memory after that (patch 0035).
+
+**How to see it.** Rare: a few in several hundred runs of `go version`.
