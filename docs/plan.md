@@ -230,9 +230,33 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   callers three frames up (resolve with `llvm-symbolizer --pdb`, from the
   DLL's base: its addresses are 64 KiB aligned).
 
+- **A Mac folder as a drive (4.4) [V].** `tools/liberoxs --share DIR ...`
+  (or `LIBEROXS_SHARE=DIR`; `LIBEROXS_SHARE_DRIVE` picks the letter, default
+  `M`). A small file system in the kernel, liberoxs's own
+  (`overlay/libernt/ntos/io/liberoxs/lxshare.c`, started by patch 0017),
+  passes each request to the host (`brk #0x5ec9`), which does it with Mac
+  file calls (`host/kshare.c`). No copy and no cache: the Mac sees writes at
+  once. Paths with `..`, `:` or symbolic links are refused, so programs stay
+  inside the folder. Tried: `dir`, `type`, `copy` both ways, `mkdir`, `ren`,
+  `del`, `rmdir` (and "not empty"), and programs run from the folder
+  (`find.exe` copied in, then run from `M:`). kernel32 file tests with their
+  temp folder on `M:`, against the same on `X:`: 10 of 21 pass on both;
+  `FindFiles` does better (40 failures vs 46); the rest fail on what the
+  first version leaves out: byte-range locks and sharing modes (each open
+  has its own record, so neither is kept), alternate data streams, extended
+  attributes, hard links, sparse and compressed files, per-folder case
+  sensitivity, and renaming onto a read-only file.
+- Seen: file times in `dir` are the Mac's in UTC, 11 hours behind the Mac's
+  clock: Windows here has no time zone, and takes the clock the host gives
+  (the Mac's local time) as its local time. Wants the Mac's time zone in the
+  registry.
+
 **Next session starts here.**
 
-1. More start-up time: with the system calls gone, the remaining costs are
+1. The Mac-folder drive, second version: one record per file shared by its
+   opens, so sharing modes (`IoCheckShareAccess`) and byte-range locks
+   (`FsRtl` file locks) work; then the Windows time zone from the Mac's.
+2. More start-up time: with the system calls gone, the remaining costs are
    the one-by-one memory accesses and the traps (see above).
 2. Compare the failing tests with LiberNT in QEMU to split ours from
    upstream's; `ProcessAddressSpaceIsolation`'s error code.
@@ -316,7 +340,7 @@ LiberNT's own console tests pass.
 | 4.1 | `smss`, `csrss`, `services`, `lsass` starting; fix what breaks | Claude | R3 | they start and run to idle [V] |
 | 4.2 | Console: the Windows console connected to the macOS terminal (keys in, text out, window size) | Claude | 4.1 | done: keys, text, size at start [V]; resizing later not followed |
 | 4.3 | A command `liberoxs run <program>` that starts one program and returns its exit code | Claude | 4.2 | done as `tools/liberoxs <command line>` [V] |
-| 4.4 | Sharing a Mac folder as a drive | Claude | 4.1 | to do |
+| 4.4 | Sharing a Mac folder as a drive | Claude | 4.1 | done, first version [V]: `tools/liberoxs --share DIR` shows DIR as `M:`; programs run from it; locks, sharing modes and NTFS extras to do |
 | 4.6 | Named environments: each a named APFS clone of the base disk image (for example `~/.liberoxs/envs/<name>/disk.img`), with an optional setup folder or script run on first boot and a small config (start command, shared Mac folder, memory); commands like `liberoxs env new/reset/rm` and `liberoxs run --env <name>`. No layers: a rebuilt base image does not reach existing environments (a disk layered on a read-only base would, later, if needed) | Claude | 4.3, 4.4 | to do |
 | 4.7 | Layered environments (later, if needed): like a container image, an environment is a stack of layers (files plus registry changes) over a read-only LiberNT base, so a rebuilt base reaches every environment and layers (a tool set, a configuration) can be shared between environments. Our own layers only: Windows container images are Microsoft's files, licensed for Windows hosts, and against LiberNT's clean-room practice | Claude | 4.6 | idea |
 | 4.8 | Environment variables and the current folder from the Mac: `tools/liberoxs <command>` in a Mac folder runs in that folder (as a drive from 4.4) with the Mac's variables passed in | Claude | 4.4 | to do |

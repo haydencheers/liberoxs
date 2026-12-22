@@ -6,6 +6,7 @@
 #include "kmem.h"
 #include "kemul.h"
 #include "kcon.h"
+#include "kshare.h"
 #include <sys/time.h>
 #include <time.h>
 #include "ktrap.h"
@@ -511,6 +512,7 @@ int main(int argc, char **argv)
 	/* the terminal's standard output is the Windows console's alone (kcon.c);
 	 * the host's own messages go to standard error */
 	if (kcon_wanted()) kcon_init();
+	if (kshare_init() < 0) return 1;	/* LIBEROXS_SHARE: a Mac folder as a drive */
 	/* program addresses above the host's own memory: kept free of it (km_fault) */
 	km_reserve_programs(0x0000008000000000ULL, 0x0000400000000000ULL);
 	ksys_install();

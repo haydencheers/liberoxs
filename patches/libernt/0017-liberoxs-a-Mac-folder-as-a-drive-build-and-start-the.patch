@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 16:48:16 +1100
+Subject: [PATCH] liberoxs: a Mac folder as a drive: build and start the share
+ driver
+
+The driver itself is liberoxs's own file (ntos/io/liberoxs/lxshare.c, from
+the overlay); this adds it to the LIBEROXS kernel and starts it once the
+I/O system is up.
+---
+ ntos/io/iomgr/ioinit.c | 8 ++++++++
+ ntos/ntos.cmake        | 1 +
+ 2 files changed, 9 insertions(+)
+
+diff --git a/ntos/io/iomgr/ioinit.c b/ntos/io/iomgr/ioinit.c
+index b0ad45d2..3e1052ac 100644
+--- a/ntos/io/iomgr/ioinit.c
++++ b/ntos/io/iomgr/ioinit.c
+@@ -1066,6 +1066,14 @@ IoInitSystem(
+ 
+     IopInitializeSystemDrivers();
+ 
++#ifdef LIBEROXS
++    {
++        /* a Mac folder as a drive, when the host shares one (ntos/io/liberoxs/lxshare.c) */
++        extern VOID NTAPI LiberoxsShareInit(VOID);
++        LiberoxsShareInit();
++    }
++#endif
++
+     /* TODO: drivers that load after this save, and PnP device driver loads, are not written to the boot log */
+     IopSaveBootLogToFile();
+ 
+diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
+index 7ee04b5e..2f817241 100644
+--- a/ntos/ntos.cmake
++++ b/ntos/ntos.cmake
+@@ -562,6 +562,7 @@ elseif(ARCH STREQUAL "arm64")
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/kiinit.c
+         $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/ke/arm64/liberoxs.c>
+         $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/mm/arch/um/umframes.c>
++        $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/io/liberoxs/lxshare.c>
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/rtlshim.c
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/smpdbg.c
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/spinlock.c

@@ -5,6 +5,8 @@
 #   tools/liberoxs ver.exe          any command line, run by Windows
 #   tools/liberoxs cmd /c dir X:\\  ... exits with the program's exit code
 #   tools/liberoxs --fresh [...]    start again from the built disk image
+#   tools/liberoxs --share DIR [...]  the Mac folder DIR as drive M: (read and
+#                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
 # Windows's disk (X:) keeps its changes in build/disk.img, a copy of the built
 # image made the first time. Keys typed while Windows starts are kept. Ctrl+]
 # stops liberoxs at any time (changes not yet written may then be lost).
@@ -12,7 +14,14 @@
 here=$(cd "$(dirname "$0")/.." && pwd)
 image=$here/libernt/output-Clang-arm64-debug-liberoxs/LiberNT.img
 disk=$here/build/disk.img
-if [ "$1" = --fresh ]; then shift; rm -f "$disk"; fi
+while :; do
+	case $1 in
+	--fresh) shift; rm -f "$disk" ;;
+	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }
+		LIBEROXS_SHARE=$2; export LIBEROXS_SHARE; shift 2 ;;
+	*) break ;;
+	esac
+done
 if [ ! -f "$disk" ]; then
 	cp -c "$image" "$disk" 2>/dev/null || cp "$image" "$disk" || exit 1	# -c: an APFS clone, instant
 	echo "liberoxs: a new disk, build/disk.img, from the built image" >&2

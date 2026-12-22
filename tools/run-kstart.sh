@@ -6,7 +6,7 @@ set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=$here/libernt/output-Clang-arm64-debug-liberoxs
 cd "$here"
-cc -O2 -Wall -Wl,-export_dynamic -o build/kstart host/pe.c host/ksys.c host/kmem.c host/kemul.c host/ktrap.c host/ktrap_asm.S host/kirq.c host/kload.c host/kuser.c host/kcon.c host/kstart.c -framework Hypervisor
+cc -O2 -Wall -Wl,-export_dynamic -o build/kstart host/pe.c host/ksys.c host/kmem.c host/kemul.c host/ktrap.c host/ktrap_asm.S host/kirq.c host/kload.c host/kuser.c host/kcon.c host/kshare.c host/kstart.c -framework Hypervisor
 # user mode runs in a Hypervisor.framework VM, which needs this entitlement (an ad-hoc signature is enough)
 codesign --sign - --force --entitlements tools/hypervisor.entitlements build/kstart 2>/dev/null || codesign --sign - --force --entitlements tools/hypervisor.entitlements build/kstart
 "$HOME/.local/opt/rosbe/llvm/bin/llvm-nm" -n "$out/symbols/ntoskrnl.exe" | awk '$2 ~ /^[tTdDbBrR]$/' > build/ntoskrnl-liberoxs.syms
