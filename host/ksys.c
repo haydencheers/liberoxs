@@ -24,10 +24,13 @@ uint64_t ksys_counter(void)
 }
 int ksys_trace;
 static uint64_t regs[1 << 15];	/* the virtual system registers */
-static uint64_t daif = 0x3C0;	/* interrupts masked at reset */
+static uint64_t daif_reset = 0x3C0;	/* interrupts masked at reset */
+static uint64_t *daifp = &daif_reset;	/* the kernel's KiLiberoxsDaif, once it is loaded */
+#define daif (*daifp)
 
 uint64_t *ksys_reg(uint32_t enc) { return &regs[enc & 0x7FFF]; }
-uint64_t *ksys_daif(void) { return &daif; }
+uint64_t *ksys_daif(void) { return daifp; }
+void ksys_use_daif(uint64_t *where) { *where = *daifp; daifp = where; }
 
 static void say(const char *s)
 {
@@ -52,6 +55,31 @@ static uint64_t *xreg(ucontext_t *uc, int r)
 	return (uint64_t *)&uc->uc_mcontext->__ss.__x[r];
 }
 
+/* for finding what traps most: instruction and place, every 64th */
+static struct { uint32_t insn; uint64_t pc; long n; } ih[1024];
+static long ih_count;
+void ksys_report_insns(void (*show)(uint32_t insn, uint64_t pc, long n))
+{
+	for (int t = 0; t < 16; t++) {
+		int b = -1;
+		for (int i = 0; i < 1024; i++) if (ih[i].n > 0 && (b < 0 || ih[i].n > ih[b].n)) b = i;
+		if (b < 0) return;
+		show(ih[b].insn, ih[b].pc, ih[b].n * 64);
+		ih[b].n = -ih[b].n;
+	}
+}
+static void note_insn(uint32_t insn, uint64_t pc)
+{
+	if (ih_count++ & 63) return;
+	uint64_t h = ((pc >> 2) ^ insn) & 1023;
+	for (int i = 0; i < 1024; i++) {
+		uint64_t j = (h + i) & 1023;
+		if (ih[j].n && (ih[j].pc != pc || ih[j].insn != insn)) continue;
+		ih[j].pc = pc; ih[j].insn = insn; ih[j].n++;
+		return;
+	}
+}
+
 static void on_ill(int sig, siginfo_t *si, void *ctx)
 {
 	(void)sig; (void)si;
@@ -61,6 +89,7 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 	uint32_t insn = *(uint32_t *)pc;
 	int rt = insn & 31;
 	uint32_t enc = (insn >> 5) & 0x7FFF;
+	note_insn(insn, pc);
 
 	if ((insn & 0xFFF00000) == 0xD5300000) {	/* MRS Xt, <sysreg> */
 		ksys_stats.mrs++;

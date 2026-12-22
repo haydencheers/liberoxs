@@ -10,6 +10,10 @@
 #define NDEBUG
 #include <debug.h>
 
+/* The interrupt mask and whether an interrupt waits for it (see lxdaif.h): the host's too */
+volatile ULONG64 KiLiberoxsDaif = 0x3C0;
+volatile LONG KiLiberoxsIrqWaiting;
+
 /* What the host tells the kernel. Version 5. Keep in step with host/kstart.c and host/kmem.h. */
 #define LIBEROXS_MAX_MODULES 16
 #define LIBEROXS_NAME_CHARS 160

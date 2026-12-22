@@ -228,8 +228,101 @@ static void on_bugcheck(void *ctx)
 
 /* where the accesses the host does one by one come from: 16 KiB group, a pc, a count */
 static struct { uint64_t g, pc, lr, lr2; long n; } slow[64];
+/* samples of who does the one-by-one accesses, per 1 GiB: every 8192nd access */
+static struct { uint64_t r; long n; uint64_t pc[6], lr[6], lr2[6], va[6]; } rs[512];
+static long slow_cm, slow_failed;	/* one-by-one: cache maintenance skipped; accesses the kernel then took */
+/* every 1024th one-by-one access: which function did it */
+static struct { uint64_t pc; long n; int kind; } fs[4096];
+static long fs_total;
+static void sample_fn(uint64_t pc)
+{
+	static long count;
+	if (count++ & 1023) return;
+	fs_total++;
+	uint64_t h = (pc >> 2) & 4095;
+	for (int i = 0; i < 4096; i++) {
+		uint64_t j = (h + i) & 4095;
+		if (fs[j].n && (fs[j].pc != pc || fs[j].kind != km_last_kind)) continue;
+		fs[j].pc = pc; fs[j].kind = km_last_kind; fs[j].n++;
+		return;
+	}
+}
+static void show_insn(uint32_t insn, uint64_t pc, long n)
+{
+	uint64_t o, mo; const char *f = sym_at(pc, &o), *m = module_at(pc, &mo);
+	if (strcmp(m, "?") && strcmp(m, "ntoskrnl.exe")) fprintf(stderr, "  trapped: ~%ld x 0x%08x at %s+0x%llx\n", n, insn, m, (unsigned long long)mo);
+	else fprintf(stderr, "  trapped: ~%ld x 0x%08x at %s+0x%llx\n", n, insn, f, (unsigned long long)o);
+}
+
+static void report_fns(void)
+{
+	ksys_report_insns(show_insn);
+	/* by function: names, summed */
+	static struct { const char *name; long n; } by[512];
+	int nb = 0;
+	for (int i = 0; i < 4096; i++) {
+		if (!fs[i].n) continue;
+		uint64_t o, mo; const char *f = sym_at(fs[i].pc, &o), *m = module_at(fs[i].pc, &mo);
+		char key[160];
+		const char *kind = fs[i].kind == 1 ? "scattered" : fs[i].kind == 3 ? "cache op" : "missing";
+		if (strcmp(m, "?") && strcmp(m, "ntoskrnl.exe")) snprintf(key, sizeof key, "%s(%s)", m, kind); else snprintf(key, sizeof key, "%s(%s)", f, kind);
+		int k;
+		for (k = 0; k < nb && strcmp(by[k].name, key); k++) ;
+		if (k == nb) { if (nb == 512) continue; by[nb].name = strdup(key); by[nb].n = 0; nb++; }
+		by[k].n += fs[i].n;
+	}
+	fprintf(stderr, "one by one: %ld cache maintenance, %ld that the kernel then took\n", slow_cm, slow_failed);
+	fprintf(stderr, "one by one, by function (of %ld samples):", fs_total);
+	for (int t = 0; t < 14; t++) {
+		int b = -1;
+		for (int k = 0; k < nb; k++) if (by[k].n > 0 && (b < 0 || by[k].n > by[b].n)) b = k;
+		if (b < 0) break;
+		fprintf(stderr, " %s %ld%%", by[b].name, by[b].n * 100 / (fs_total ? fs_total : 1));
+		by[b].n = -by[b].n;
+	}
+	fprintf(stderr, "\n");
+}
+
+static void sample_slow(uint64_t va, uint64_t pc, uint64_t lr, uint64_t fp)
+{
+	sample_fn(pc);
+	if (km_last_kind != 2) return;	/* the examples: missing pages */
+	uint64_t r = va >> 30;
+	for (int i = 0; i < 512; i++) {
+		if (rs[i].n && rs[i].r != r) continue;
+		rs[i].r = r;
+		if ((rs[i].n++ & 8191) == 0) {
+			int k = (int)((rs[i].n >> 13) % 6);
+			rs[i].pc[k] = pc; rs[i].lr[k] = lr; rs[i].va[k] = va; rs[i].lr2[k] = fp ? ((uint64_t *)fp)[1] : 0;
+		}
+		return;
+	}
+}
+static void report_samples(void)
+{
+	for (int t = 0; t < 10; t++) {
+		int b = -1;
+		for (int i = 0; i < 512; i++) if (rs[i].n > 0 && (b < 0 || rs[i].n > rs[b].n)) b = i;
+		if (b < 0) return;
+		fprintf(stderr, "  one by one: %ld in the GiB at 0x%llx, for example:\n", rs[b].n, (unsigned long long)(rs[b].r << 30));
+		for (int k = 0; k < 6; k++) {
+			if (!rs[b].pc[k]) continue;
+			char n[3][160];
+			uint64_t v[3] = { rs[b].pc[k], rs[b].lr[k], rs[b].lr2[k] };
+			for (int j = 0; j < 3; j++) {
+				uint64_t o, mo; const char *f = sym_at(v[j], &o), *m = module_at(v[j], &mo);
+				if (strcmp(m, "?") && strcmp(m, "ntoskrnl.exe")) snprintf(n[j], sizeof n[j], "%s+0x%llx", m, (unsigned long long)mo);
+				else snprintf(n[j], sizeof n[j], "%s+0x%llx", f, (unsigned long long)o);
+			}
+			fprintf(stderr, "    at 0x%llx: %s < %s < %s\n", (unsigned long long)rs[b].va[k], n[0], n[1], n[2]);
+		}
+		rs[b].n = -rs[b].n;
+	}
+}
+
 static void note_slow(uint64_t va, uint64_t pc, uint64_t lr, uint64_t fp)
 {
+	sample_slow(va, pc, lr, fp);
 	uint64_t g = va & ~0x3FFFULL;
 	int i;
 	for (i = 0; i < 64 && slow[i].n && slow[i].g != g; i++) ;
@@ -252,9 +345,10 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	if ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)
 		switch (km_fault((uint64_t)si->si_addr, (ec & ~1u) == 0x24 && (esr & (1u << 6)) && !cm, (ec & ~1u) == 0x20)) {
 		case 1: return;
-		case 2: if (cm) { uc->uc_mcontext->__ss.__pc = pc + 4; return; }
+		case 2: if (cm) { slow_cm++; km_last_kind = 3; sample_fn(pc); uc->uc_mcontext->__ss.__pc = pc + 4; return; }
 			kemul_fault_va = 0;
 			if ((ec & ~1u) == 0x24 && kemul_access(uc, km_xlate)) { note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
+			slow_failed++;
 			/* an access that runs into a page that is not there: the kernel's to fix, at that page */
 			if (kemul_fault_va) fault_va = kemul_fault_va;
 			else fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", *(uint32_t *)pc);
@@ -314,8 +408,7 @@ static int on_brk(void *ctx, uint32_t imm)
 {
 	ucontext_t *uc = ctx;
 	uint64_t pc = uc->uc_mcontext->__ss.__pc, off;
-	const char *fn = sym_at(pc, &off);
-	if (imm == 0xf000 && !strcmp(fn, "KiThreadStartup")) {
+	if (imm == 0xf000 && !strcmp(sym_at(pc, &off), "KiThreadStartup")) {	/* the name only for this one */
 		/* a thread's system routine returned: it is a user thread, about to
 		 * leave for user mode (KiThreadStartup reads x18 there, which macOS
 		 * has cleared). The host takes it to the VM. */
@@ -383,6 +476,16 @@ static void report(void)
 	}
 	for (int i = 0; i < 64; i++) if (slow[i].n < 0) slow[i].n = -slow[i].n;
 	fprintf(stderr, "memory: %ld groups done access by access where the host's own memory is\n", km_stats.taken);
+	fprintf(stderr, "memory: accesses one by one: %ld in all, %ld where a group's pages are scattered, %ld where some are missing\n",
+		km_stats.split, km_stats.split_scattered, km_stats.split_missing);
+	km_region_report();
+	report_samples();
+	report_fns();
+	{
+		uint64_t h = sym("MiUmGroupHits"), m = sym("MiUmGroupMisses");
+		if (h && m) fprintf(stderr, "memory: the kernel's frame choice: %lld pages next to their group, %lld not\n",
+				    (long long)*(int64_t *)h, (long long)*(int64_t *)m);
+	}
 	fprintf(stderr, "memory: %ld mirrored (%ld write/execute flips, %ld copies of code), %ld removed (%ld address-space switches), %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
 		km_stats.mirrored, km_stats.flips, km_stats.copies, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
 		ktrap_stats.delivered, ktrap_stats.resumed);
@@ -590,7 +693,9 @@ int main(int argc, char **argv)
 		.enabled = (volatile uint32_t *)sym("LiberoxsEnabled"),
 		.vector = sym("KiArm64PermVectorIrqSpx_Handler"),
 		.code_lo = KM_KSEG0_BASE + (RAM_FIRST_PAGE << 12), .code_hi = KM_KSEG0_BASE + (RAM_FIRST_PAGE << 12) + RAM_BYTES,
+		.waiting = (volatile int32_t *)sym("KiLiberoxsIrqWaiting"),
 	});
+	ksys_use_daif((uint64_t *)sym("KiLiberoxsDaif"));	/* the kernel reads and writes it directly (lxdaif.h) */
 	kx_targets.handler = sym("KiArm64HandleSynchronousException");
 	kx_targets.restore_irql = sym("KiRestoreTrapFrameIrql");
 	kx_targets.pcr_ptr = sym("KeArm64CurrentPcr");
@@ -599,6 +704,7 @@ int main(int argc, char **argv)
 	kx_targets.irq_save_debug = sym("KiArm64SaveIrqUserDebugState");
 	kx_targets.irq_load_debug = sym("KiArm64LoadIrqUserDebugState");
 	kuser_verbose = getenv("LIBEROXS_VERBOSE") != NULL;
+	km_explain = ktrap_verbose;
 	if (strcmp(getenv("LIBEROXS_VM") ? getenv("LIBEROXS_VM") : "", "none"))
 		kuser_init(ram, RAM_FIRST_PAGE << 12, RAM_BYTES);
 	void (*start)(liberoxs_boot *) = (void *)sym("LiberoxsStartKernel");

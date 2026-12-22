@@ -32,34 +32,20 @@ MiUmFrameFree(PMI_PFN_DATABASE Db, ULONG Frame)
 }
 
 ULONG
-MiUmAllocatePageForVa(PMI_PFN_DATABASE Db, ULONG Flags, PMI_ADDRESS_SPACE Space, ULONG64 VirtualAddress)
+MiUmAllocateInGroup(PMI_PFN_DATABASE Db, ULONG Flags, ULONG Index, const ULONG64 *Neighbor)
 {
-    ULONG Index = (ULONG)(VirtualAddress >> PAGE_SHIFT) & (UM_GROUP - 1);
-    PMI_PTE First;
     ULONG Preferred = MI_FRAME_INVALID, Frame, Other, Scanned, Limit;
-
-    /* machines with memory outside the direct map (liberoxs maps all guest RAM directly, so never), as usual */
-    if ((Flags & MI_ALLOCATE_HIGH) && MI_PEEK(Db->Window.SlotCount) != 0)
-        return MiPfnAllocatePage(Db, Flags);
-
-    /* a group never crosses a table page; no table yet means no page of the group yet */
-    First = MiPtLookup(Space, VirtualAddress & ~((ULONG64)UM_GROUP * PAGE_SIZE - 1), NULL);
 
     for (Other = 0; Other < UM_GROUP; Other++)
     {
-        MI_PTE Pte;
+        ULONG64 Base;
 
-        if (Other == Index || First == NULL)
+        if (Other == Index || Neighbor[Other] == MI_UM_NO_FRAME)
             continue;
-        Pte = MiArchPteRead(&First[Other]);
-        if (MiArchPteIsValid(Pte) && !MiArchPteIsBlock(Pte, 0))
-        {
-            ULONG64 Base = MiArchPteFrame(Pte) - Other;
-
-            if ((Base & (UM_GROUP - 1)) == 0)
-                Preferred = (ULONG)Base + Index;
-            break;
-        }
+        Base = Neighbor[Other] - Other;
+        if ((Base & (UM_GROUP - 1)) == 0)
+            Preferred = (ULONG)Base + Index;
+        break;
     }
 
     if (Preferred == MI_FRAME_INVALID)
@@ -89,6 +75,39 @@ MiUmAllocatePageForVa(PMI_PFN_DATABASE Db, ULONG Flags, PMI_ADDRESS_SPACE Space,
     else
         MI_ATOMIC_ADD64(&MiUmGroupMisses, 1);
     return Frame;
+}
+
+ULONG
+MiUmAllocatePageForVa(PMI_PFN_DATABASE Db, ULONG Flags, PMI_ADDRESS_SPACE Space, ULONG64 VirtualAddress)
+{
+    ULONG Index = (ULONG)(VirtualAddress >> PAGE_SHIFT) & (UM_GROUP - 1);
+    ULONG64 Neighbor[UM_GROUP];
+    PMI_PTE First;
+    ULONG Other;
+
+    /* machines with memory outside the direct map (liberoxs maps all guest RAM directly, so never), as usual */
+    if ((Flags & MI_ALLOCATE_HIGH) && MI_PEEK(Db->Window.SlotCount) != 0)
+        return MiPfnAllocatePage(Db, Flags);
+
+    /* a group never crosses a table page; no table yet means no page of the group yet */
+    First = MiPtLookup(Space, VirtualAddress & ~((ULONG64)UM_GROUP * PAGE_SIZE - 1), NULL);
+
+    for (Other = 0; Other < UM_GROUP; Other++)
+    {
+        MI_PTE Pte;
+
+        Neighbor[Other] = MI_UM_NO_FRAME;
+        if (Other == Index || First == NULL)
+            continue;
+        Pte = MiArchPteRead(&First[Other]);
+        if (MiArchPteIsValid(Pte) && !MiArchPteIsBlock(Pte, 0))
+        {
+            /* the first page found decides, as it always has */
+            Neighbor[Other] = MiArchPteFrame(Pte);
+            break;
+        }
+    }
+    return MiUmAllocateInGroup(Db, Flags, Index, Neighbor);
 }
 
 ULONG

@@ -104,6 +104,7 @@ int ktrap_deliver(void *ctx, uint32_t esr, uint64_t far)
 	static uint64_t last_far, last_pc;
 	static long same;
 	if (far == last_far && ss->__pc == last_pc) {
+		if (same == 998) km_explain = 1;	/* so that the 1000th says why */
 		if (++same == 1000) {	/* the kernel says it fixed this, and it faults again */
 			fprintf(stderr, "ktrap: the same exception 1000 times: ESR 0x%08x at pc 0x%llx (lr 0x%llx), address 0x%llx; TTBR0 0x%llx\n",
 				esr, (unsigned long long)ss->__pc, (unsigned long long)ss->__lr, (unsigned long long)far,

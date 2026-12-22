@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 13:45:54 +1100
+Subject: [PATCH] liberoxs: keep the interrupt mask in memory where IRQL
+ changes
+
+Under LIBEROXS every DAIF access traps to the host. HalSetGicPriorityMask,
+KiShouldDeliverApcOnLower and the HAL's interrupt-state lock use the host's
+copy in kernel memory instead (libernt/arm64/lxdaif.h). The I-cache loop
+after a program's instruction fault is skipped: programs run in a VM whose
+every entry invalidates the whole I-cache.
+---
+ ntos/hal/armcommon/halarm64.c | 15 ++++++++-------
+ ntos/ke/arm64/irql.c          |  3 ++-
+ ntos/ke/arm64/trapc.c         |  6 ++++++
+ 3 files changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/ntos/hal/armcommon/halarm64.c b/ntos/hal/armcommon/halarm64.c
+index 6f7f9569..a05944e4 100644
+--- a/ntos/hal/armcommon/halarm64.c
++++ b/ntos/hal/armcommon/halarm64.c
+@@ -24,6 +24,7 @@
+ #include <halacpi_arm64.h>
+ #include <bugcodes.h>
+ #include "halext.h"
++#include <libernt/arm64/lxdaif.h>
+ #include "devtree.h"
+ #include "pciroutecache.h"
+ 
+@@ -2421,8 +2422,8 @@ HalpArm64LockInterruptState(VOID)
+     ULONG64 Daif;
+ 
+     /* IRQL lowering also takes this lock; mask IRQs without changing IRQL. */
+-    Daif = ARM64_READ_SYSREG(DAIF);
+-    ARM64_DAIFSET(3);
++    Daif = LxReadDaif();
++    LxDaifSet(3);
+     while (InterlockedCompareExchange(&HalpArm64InterruptStateLock, 1, 0) != 0)
+         YieldProcessor();
+     return Daif;
+@@ -2433,7 +2434,7 @@ VOID
+ HalpArm64UnlockInterruptState(_In_ ULONG64 Daif)
+ {
+     InterlockedExchange(&HalpArm64InterruptStateLock, 0);
+-    ARM64_WRITE_SYSREG(DAIF, Daif);
++    LxWriteDaif(Daif);
+ }
+ 
+ static
+@@ -6252,8 +6253,8 @@ HalSetGicPriorityMask(
+     ULONG Cpu;
+     ULONG64 Daif;
+ 
+-    Daif = ARM64_READ_SYSREG(DAIF);
+-    ARM64_DAIFSET(3);
++    Daif = LxReadDaif();
++    LxDaifSet(3);
+     Cpu = KeGetCurrentProcessorNumber();
+ 
+     if (Irql > HIGH_LEVEL)
+@@ -6278,13 +6279,13 @@ HalSetGicPriorityMask(
+         Shadow = HalpArm64PmrShadow[Cpu];
+         if ((Shadow != 0) && (Shadow <= (UCHAR)(Irql + 1)))
+         {
+-            ARM64_WRITE_SYSREG(DAIF, Daif);
++            LxWriteDaif(Daif);
+             return;
+         }
+     }
+ 
+     HalpArm64SetPmrExact(Irql);
+-    ARM64_WRITE_SYSREG(DAIF, Daif);
++    LxWriteDaif(Daif);
+ }
+ 
+ /*
+diff --git a/ntos/ke/arm64/irql.c b/ntos/ke/arm64/irql.c
+index f82544ba..2c06b87c 100644
+--- a/ntos/ke/arm64/irql.c
++++ b/ntos/ke/arm64/irql.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <ntoskrnl.h>
++#include <libernt/arm64/lxdaif.h>
+ #define NDEBUG
+ #include <debug.h>
+ 
+@@ -144,7 +145,7 @@ KiShouldDeliverApcOnLower(
+         return FALSE;
+     }
+ 
+-    Daif = ARM64_READ_SYSREG(DAIF);
++    Daif = LxReadDaif();
+     if (Daif & ARM64_PSTATE_IRQ_MASK)
+     {
+         return FALSE;
+diff --git a/ntos/ke/arm64/trapc.c b/ntos/ke/arm64/trapc.c
+index b633b4a6..90eb87d3 100644
+--- a/ntos/ke/arm64/trapc.c
++++ b/ntos/ke/arm64/trapc.c
+@@ -2279,6 +2279,12 @@ KiArm64HandleSynchronousException(
+                     }
+ 
+                     /* I-cache invalidation is always required for instruction fetches. */
++#if defined(LIBEROXS)
++                    /* liberoxs: programs run in a VM whose every entry invalidates
++                     * the whole I-cache, and their pages are not mapped where this
++                     * runs, so each line here would only trap to the host */
++                    if (Va >= (ULONG_PTR)MmSystemRangeStart)
++#endif
+                     for (ULONG_PTR offset = 0; offset < PAGE_SIZE; offset += IcacheLineSize)
+                     {
+                         ARM64_IC(IVAU, Va + offset);

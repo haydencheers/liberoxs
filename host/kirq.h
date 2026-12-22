@@ -9,6 +9,7 @@ typedef struct {
 	volatile uint32_t *enabled;	/* LiberoxsEnabled */
 	uint64_t vector;		/* KiArm64PermVectorIrqSpx_Handler */
 	uint64_t code_lo, code_hi;	/* where the kernel's code is: an IRQ goes in only there */
+	volatile int32_t *waiting;	/* KiLiberoxsIrqWaiting: an IRQ waits for the kernel to unmask */
 } kirq_targets;
 struct kirq_stats { long timer, taken, deferred; };
 extern struct kirq_stats kirq_stats;

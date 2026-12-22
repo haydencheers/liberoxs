@@ -8,7 +8,8 @@
 // the interrupt goes in when the kernel's code runs with IRQs unmasked, the way
 // the CPU takes it: ELR/SPSR saved, DAIF masked, the kernel's own IRQ vector.
 // Where the signal finds the host's code instead (an emulated instruction, a
-// trampoline), the interrupt waits for the next emulated instruction.
+// trampoline), the interrupt waits for the next emulated instruction. While one
+// waits, KiLiberoxsIrqWaiting makes the kernel's next unmask trap.
 #include "kirq.h"
 #include "ksys.h"
 #include "kuser.h"
@@ -48,8 +49,11 @@ static void take(ucontext_t *uc)
 	__typeof__(uc->uc_mcontext->__ss) *ss = &uc->uc_mcontext->__ss;
 	uint64_t *daif = ksys_daif();
 	latch_timer();
-	if ((*daif & 0x80) || !pending()) return;
-	if (ss->__pc < t.code_lo || ss->__pc >= t.code_hi) { kirq_stats.deferred++; return; }
+	if (!pending()) { if (t.waiting) *t.waiting = 0; return; }
+	/* masked, or in the host's code: the kernel's next unmask traps (lxdaif.h) */
+	if (*daif & 0x80) { if (t.waiting) *t.waiting = 1; return; }
+	if (ss->__pc < t.code_lo || ss->__pc >= t.code_hi) { if (t.waiting) *t.waiting = 1; kirq_stats.deferred++; return; }
+	if (t.waiting) *t.waiting = 0;
 	*ksys_reg(ELR_EL1) = ss->__pc;
 	*ksys_reg(SPSR_EL1) = (ss->__cpsr & 0xF0000000u) | *daif | 5;	/* EL1h */
 	*daif = 0x3C0;
@@ -85,7 +89,9 @@ static void *timer_thread(void *arg)
 	(void)arg;
 	for (;;) {
 		usleep(500);
-		if (timer_asserted() && !(t.pending[0] & (1u << TIMER_PPI))) {
+		/* a new timer interrupt, or one still waiting: the kernel may have
+		 * unmasked without a trap (lxdaif.h) */
+		if ((timer_asserted() && !(t.pending[0] & (1u << TIMER_PPI))) || (t.waiting && *t.waiting && pending())) {
 			if (kuser_in_guest) kuser_kick();	/* a signal cannot stop the VM */
 			else pthread_kill(kernel_thread, SIGUSR2);
 		}

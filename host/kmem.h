@@ -79,4 +79,7 @@ void km_tlbi(uint32_t insn, uint64_t xt);
 uint64_t km_at(uint32_t insn, uint64_t va);
 /* why km_fault said no, for the report */
 extern char km_why[200];
-extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches, copies, taken; } km_stats;
+extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches, copies, taken, split_scattered, split_missing; } km_stats;
+extern int km_explain;
+extern int km_last_kind;
+void km_region_report(void);

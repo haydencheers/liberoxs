@@ -11,6 +11,8 @@
 #define G16 0x4000ULL	/* the macOS page */
 
 char km_why[200];
+int km_explain;
+int km_last_kind;	/* why the last access went one by one: 1 scattered, 2 missing */	/* 1: km_fault says why in km_why (costly: it is formatted every time) */
 struct km_stats km_stats;
 
 static uint64_t ram_first, ram_pages, next_free;	/* physical pages */
@@ -141,7 +143,29 @@ static void set_add(uint64_t a, uint64_t base)
 	if (set[h] != a) { set[h] = a; nset++; }
 	sbase[h] = base;
 }
+#define WHY(...) do { if (km_explain) snprintf(km_why, sizeof km_why, __VA_ARGS__); else strcpy(km_why, "-"); } while (0)
 static int in_reserve(uint64_t g);
+/* where scattered groups are: accesses per 1 GiB of address space (km_region_report) */
+static struct { uint64_t r; long n; } regions[256];
+static void km_note_region(uint64_t va)
+{
+	uint64_t r = va >> 30;
+	for (int i = 0; i < 256; i++) {
+		if (regions[i].n && regions[i].r != r) continue;
+		regions[i].r = r; regions[i].n++;
+		return;
+	}
+}
+void km_region_report(void)
+{
+	for (int k = 0; k < 8; k++) {
+		int best = -1;
+		for (int i = 0; i < 256; i++) if (regions[i].n > 0 && (best < 0 || regions[i].n > regions[best].n)) best = i;
+		if (best < 0) break;
+		fprintf(stderr, "  scattered: %ld accesses in the GiB at 0x%llx\n", regions[best].n, (unsigned long long)(regions[best].r << 30));
+		regions[best].n = -regions[best].n;
+	}
+}
 static int set_has(uint64_t a)
 {
 	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
@@ -284,7 +308,7 @@ int km_fault(uint64_t va, int write, int exec)
 	int copied;
 	int valid = 0, prot = VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE;
 	km_why[0] = 0;
-	if (in_fixed(va)) { snprintf(km_why, sizeof km_why, "an access the protections forbid"); return 0; }
+	if (in_fixed(va)) { WHY( "an access the protections forbid"); return 0; }
 	for (int i = 0; i < 4; i++) {
 		uint64_t pa;
 		e[i] = walk(g + i * 4096ULL, &pa);
@@ -295,15 +319,18 @@ int km_fault(uint64_t va, int write, int exec)
 		if (pa != want || pa - i * 4096ULL != base || !is_ram(pa >> 12)) {
 			if (exec && (copied = copy_code(g, e, frames, i)) >= 0) return copied;
 			/* not four neighbours: this group's accesses are done one by one */
-			snprintf(km_why, sizeof km_why, "16 KiB at 0x%llx: page %d is at physical 0x%llx (entry 0x%llx), not next to the others",
+			WHY( "16 KiB at 0x%llx: page %d is at physical 0x%llx (entry 0x%llx), not next to the others",
 				 (unsigned long long)g, i, (unsigned long long)pa, (unsigned long long)*e[i]);
-			km_stats.split++;
+			km_stats.split++; km_stats.split_scattered++; km_note_region(va); km_last_kind = 1;
+			if ((km_stats.split_scattered & 0x3FFFF) == 1 && getenv("LIBEROXS_SHOWMISSING"))
+				fprintf(stderr, "kmem: scattered 0x%llx: page %d at 0x%llx, base 0x%llx, ram %d\n", (unsigned long long)g, i,
+					(unsigned long long)pa, (unsigned long long)base, is_ram(pa >> 12));
 			return km_xlate(va, write) ? 2 : 0;
 		}
 		valid++;
 	}
 	uint64_t *mine = e[(va - g) >> 12];
-	if (!mine) { snprintf(km_why, sizeof km_why, "no valid entry for 0x%llx in the kernel's tables", (unsigned long long)va); return 0; }
+	if (!mine) { WHY( "no valid entry for 0x%llx in the kernel's tables", (unsigned long long)va); return 0; }
 	static int nomirror = -1;
 	static uint64_t mlo, mhi = ~0ULL;
 	if (nomirror < 0) {	/* for finding bugs: LIBEROXS_NOMIRROR, LIBEROXS_MIRROR=lo-hi (hex) */
@@ -315,12 +342,28 @@ int km_fault(uint64_t va, int write, int exec)
 		 * fault from an empty slot (a page made on first touch, or found from
 		 * the region's description when the entry is 0), which a 16 KiB mirror
 		 * would hide; and a slot filled later needs no TLBI */
-		snprintf(km_why, sizeof km_why, "16 KiB at 0x%llx: only %d of its pages are present", (unsigned long long)g, valid);
-		km_stats.split++;
+		WHY( "16 KiB at 0x%llx: only %d of its pages are present", (unsigned long long)g, valid);
+		km_stats.split++; km_stats.split_missing++; km_last_kind = 2;
+		if ((km_stats.split_missing & 0x3FFFF) == 1 && getenv("LIBEROXS_SHOWMISSING")) {
+			/* for finding the cause: the raw last-level entries of the group */
+			fprintf(stderr, "kmem: group 0x%llx (access 0x%llx):", (unsigned long long)g, (unsigned long long)va);
+			for (int i = 0; i < 4; i++) {
+				uint64_t t = ttbr_root(g), raw = 0; int ok = 1;
+				for (int l = 3; l >= 1 && ok; l--) {
+					if (!is_ram(t)) { ok = 0; break; }
+					uint64_t x = table(t)[((g + i * 4096ULL) >> (12 + 9 * l)) & 511];
+					if ((x & 3) != 3) { ok = 0; break; }
+					t = (x & KM_FRAME_MASK) >> 12;
+				}
+				if (ok && is_ram(t)) raw = table(t)[((g + i * 4096ULL) >> 12) & 511];
+				fprintf(stderr, " %s%016llx", ok ? "" : "notable:", (unsigned long long)raw);
+			}
+			fprintf(stderr, "\n");
+		}
 		return km_xlate(va, write) ? 2 : 0;
 	}
 	if (write && (*mine & KM_READONLY)) {
-		if (!(*mine & KM_SW_WRITE)) { snprintf(km_why, sizeof km_why, "a write to read-only 0x%llx", (unsigned long long)va); return 0; }
+		if (!(*mine & KM_SW_WRITE)) { WHY( "a write to read-only 0x%llx", (unsigned long long)va); return 0; }
 		/* hardware dirty tracking, as DBM would do it: the whole group, since macOS maps it as one */
 		for (int i = 0; i < 4; i++)
 			if (e[i] && (*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { *e[i] &= ~KM_READONLY; km_stats.dirtied++; }
@@ -335,7 +378,7 @@ int km_fault(uint64_t va, int write, int exec)
 		if ((*e[i] & KM_PXN) && !exec) prot &= ~VM_PROT_EXECUTE;
 	}
 	if (exec && (*mine & KM_PXN)) {
-		snprintf(km_why, sizeof km_why, "running code at 0x%llx, which is not executable", (unsigned long long)va);
+		WHY( "running code at 0x%llx, which is not executable", (unsigned long long)va);
 		return 0;
 	}
 	if (write && !(prot & VM_PROT_WRITE)) {
@@ -358,11 +401,11 @@ int km_fault(uint64_t va, int write, int exec)
 					 (mach_vm_address_t)km_va(base >> 12), FALSE, &cur, &max, VM_INHERIT_NONE);
 	if (kr == KERN_SUCCESS) kr = mach_vm_protect(mach_task_self(), g, G16, FALSE, prot);
 	if (kr != KERN_SUCCESS && !ours) {	/* the host's memory is there: this access by hand */
-		snprintf(km_why, sizeof km_why, "mirroring 0x%llx: %s (the host's memory is there)", (unsigned long long)g, mach_error_string(kr));
+		WHY( "mirroring 0x%llx: %s (the host's memory is there)", (unsigned long long)g, mach_error_string(kr));
 		km_stats.taken++;
 		return km_xlate(va, write) ? 2 : 0;
 	}
-	if (kr != KERN_SUCCESS) { snprintf(km_why, sizeof km_why, "mirroring 0x%llx: %s", (unsigned long long)g, mach_error_string(kr)); return 0; }
+	if (kr != KERN_SUCCESS) { WHY( "mirroring 0x%llx: %s", (unsigned long long)g, mach_error_string(kr)); return 0; }
 	set_add(g, base);
 	km_stats.mirrored++;
 	return 1;

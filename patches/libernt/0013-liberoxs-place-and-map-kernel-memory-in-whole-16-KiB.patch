@@ -1,0 +1,644 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 13:45:54 +1100
+Subject: [PATCH] liberoxs: place and map kernel memory in whole 16 KiB groups
+
+The host maps the kernel's memory 16 KiB (four pages) at a time, and only
+a group whose four pages are all mapped, in four contiguous, aligned frames;
+it does every other access one by one, through a signal. Under LIBEROXS:
+section pages go next to their group's other pages and a group's zero pages
+are made and mapped together; I/O, MDL and contiguous mappings start at the
+same place in a group as their first frame; large system PTE ranges start on
+a group; pool page runs and kernel heap commits cover whole groups.
+---
+ ntos/mm/pool/heap/heapseg.c |  31 +++++++--
+ ntos/mm/section/section.c   | 125 ++++++++++++++++++++++++++++++++++--
+ ntos/mm/sys/iospace.c       | 100 ++++++++++++++++++++++++++---
+ ntos/mm/sys/mdl.c           |  32 +++++++--
+ ntos/mm/sys/syspte.c        |  11 +++-
+ sdk/lib/rtl/heap.c          |  23 +++++++
+ 6 files changed, 296 insertions(+), 26 deletions(-)
+
+diff --git a/ntos/mm/pool/heap/heapseg.c b/ntos/mm/pool/heap/heapseg.c
+index d85e6066..33030f57 100644
+--- a/ntos/mm/pool/heap/heapseg.c
++++ b/ntos/mm/pool/heap/heapseg.c
+@@ -19,6 +19,19 @@ PoolSegTest(PULONG64 Map, ULONG Bit)
+     return (BOOLEAN)((Map[Bit >> 6] >> (Bit & 63)) & 1);
+ }
+ 
++/*
++ * liberoxs: the host maps 16 KiB at a time, and only a group of four pages
++ * all mapped, so there a run takes whole groups: it starts on a group and its
++ * pages are rounded up to whole groups, while the size it records (and the
++ * pool reports) stays the one asked for. Elsewhere a group is one page.
++ */
++#if defined(LIBEROXS)
++#define POOL_SEG_GROUP 4u
++#else
++#define POOL_SEG_GROUP 1u
++#endif
++#define POOL_SEG_RUN_PAGES(Pages) (((Pages) + POOL_SEG_GROUP - 1) & ~(POOL_SEG_GROUP - 1))
++
+ static
+ ULONG
+ PoolSegFindRun(
+@@ -51,6 +64,12 @@ PoolSegFindRun(
+             continue;
+         }
+ 
++        if (Run == 0 && (Bit & (POOL_SEG_GROUP - 1)) != 0)
++        {
++            Bit++;
++            continue;
++        }
++
+         if (PoolSegTest(Segment->BusyMap, Bit))
+         {
+             Run = 0;
+@@ -229,7 +248,7 @@ PoolSegCreate(
+     ULONG RegionIndex;
+     ULONG i;
+ 
+-    HeaderPages = (ULONG)((sizeof(POOL_SEGMENT) + PAGE_SIZE - 1) >> PAGE_SHIFT);
++    HeaderPages = POOL_SEG_RUN_PAGES((ULONG)((sizeof(POOL_SEGMENT) + PAGE_SIZE - 1) >> PAGE_SHIFT));
+ 
+     for (RegionIndex = 0; RegionIndex < RegionCount; RegionIndex++)
+     {
+@@ -367,8 +386,8 @@ PoolSegAssertShard(
+                 First = &Segment->Range[Range->First];
+                 POOL_ASSERT(First->First == Range->First && First->State == Range->State &&
+                             First->Owner == Range->Owner);
+-                POOL_ASSERT(First->Pages != 0 && First->Pages <= POOL_SEGMENT_PAGES - Range->First &&
+-                            i - Range->First < First->Pages);
++                POOL_ASSERT(First->Pages != 0 && POOL_SEG_RUN_PAGES(First->Pages) <= POOL_SEGMENT_PAGES - Range->First &&
++                            i - Range->First < POOL_SEG_RUN_PAGES(First->Pages));
+                 POOL_ASSERT(i == Range->First || Range->Pages == 0);
+             }
+         }
+@@ -422,10 +441,12 @@ PoolSegAllocatePages(
+     ULONG Probes = 0;
+     BOOLEAN Created = FALSE;
+     KIRQL OldIrql;
++    ULONG Requested = PageCount;
+     ULONG i;
+ 
+     if (PageCount == 0 || PageCount > POOL_SEGMENT_PAGES / 2)
+         return NULL;
++    PageCount = POOL_SEG_RUN_PAGES(PageCount);
+ 
+     POOL_LOCK_ACQUIRE(&Shard->Lock, &OldIrql);
+ 
+@@ -449,6 +470,7 @@ PoolSegAllocatePages(
+     if (Segment != NULL)
+     {
+         AlreadyCommitted = PoolSegClaim(Segment, First, PageCount, State, Owner, Tag, NeedCommit);
++        Segment->Range[First].Pages = (USHORT)Requested;
+         POOL_ASSERT(Shard->FreeCommittedPages >= AlreadyCommitted);
+         Shard->FreeCommittedPages -= AlreadyCommitted;
+ 
+@@ -476,6 +498,7 @@ PoolSegAllocatePages(
+         Created = TRUE;
+         First = Segment->HeaderPages;
+         PoolSegClaim(Segment, First, PageCount, State, Owner, Tag, NeedCommit);
++        Segment->Range[First].Pages = (USHORT)Requested;
+     }
+ 
+     if (!NT_SUCCESS(PoolSegCommitRuns(Heap, Segment, NeedCommit)))
+@@ -528,7 +551,7 @@ PoolSegFreePages(
+     POOL_ASSERT(Segment->Range[First].Pages != 0);
+ 
+     Shard = &Heap->Shard[Segment->Shard];
+-    PageCount = Segment->Range[First].Pages;
++    PageCount = POOL_SEG_RUN_PAGES(Segment->Range[First].Pages);
+ 
+     POOL_LOCK_ACQUIRE(&Shard->Lock, &OldIrql);
+     Shard->RangeFrees++;
+diff --git a/ntos/mm/section/section.c b/ntos/mm/section/section.c
+index 9712847a..b7fca8dd 100644
+--- a/ntos/mm/section/section.c
++++ b/ntos/mm/section/section.c
+@@ -141,6 +141,78 @@ MiSegmentProtoPresent(
+     return (Chunk != NULL) ? &Chunk[Page - MiSegmentChunkFirstPage(Number)] : NULL;
+ }
+ 
++#if defined(LIBEROXS)
++/*
++ * liberoxs: views map a section at 64 KiB-aligned addresses and offsets, so
++ * the four pages of an aligned 16 KiB group of a section's pages are one
++ * group in every view; in four contiguous frames, the host mirrors them
++ * whole. A page goes next to its group's other resident pages: those already
++ * recorded, and those taken in the same batch (Batch[0..BatchCount) for the
++ * pages from BatchFirst), not yet recorded.
++ */
++static
++ULONG
++MiSegmentAllocatePage(
++    _Inout_ PMI_PFN_DATABASE Db,
++    _In_ ULONG Flags,
++    _In_ PMI_SEGMENT Segment,
++    _In_ ULONG64 Page,
++    _In_ ULONG64 BatchFirst,
++    _In_opt_ const ULONG *Batch,
++    _In_ ULONG BatchCount);
++#define MI_ALLOCATE_SEGMENT_PAGE(Db, Flags, Segment, Page) MiSegmentAllocatePage((Db), (Flags), (Segment), (Page), 0, NULL, 0)
++#else
++#define MI_ALLOCATE_SEGMENT_PAGE(Db, Flags, Segment, Page) MiPfnAllocatePage((Db), (Flags))
++#endif
++
++#if defined(LIBEROXS)
++static
++ULONG
++MiSegmentAllocatePage(
++    _Inout_ PMI_PFN_DATABASE Db,
++    _In_ ULONG Flags,
++    _In_ PMI_SEGMENT Segment,
++    _In_ ULONG64 Page,
++    _In_ ULONG64 BatchFirst,
++    _In_opt_ const ULONG *Batch,
++    _In_ ULONG BatchCount)
++{
++    ULONG64 Neighbor[4];
++    ULONG64 First = Page & ~3ULL;
++    ULONG64 Pages = MiSegmentPages(Segment);
++    ULONG Other;
++
++    for (Other = 0; Other < 4; Other++)
++    {
++        ULONG64 P = First + Other;
++        PMI_PTE Proto;
++        MI_PTE Pte;
++        MI_SOFT_KIND Kind;
++
++        Neighbor[Other] = MI_UM_NO_FRAME;
++        if (P == Page || P >= Pages)
++            continue;
++        if (Batch != NULL && P >= BatchFirst && P < BatchFirst + BatchCount)
++        {
++            Neighbor[Other] = Batch[P - BatchFirst];
++            continue;
++        }
++        if (MiSegmentChunkNumber(P) >= Segment->ChunkCount)
++            continue;
++        Proto = MiSegmentProtoPresent(Segment, P);
++        if (Proto == NULL)
++            continue;
++        Pte = MiArchPteRead(Proto);
++        if (Pte == 0 || MiArchPteIsValid(Pte))
++            continue;
++        Kind = MiSoftKind(Pte);
++        if (Kind == MiSoftResident || Kind == MiSoftTransition)
++            Neighbor[Other] = MiSoftValue(Pte);
++    }
++    return MiUmAllocateInGroup(Db, Flags, (ULONG)(Page & 3), Neighbor);
++}
++#endif
++
+ static
+ MI_PTE
+ MiSegmentProtoRead(
+@@ -1544,7 +1616,7 @@ MiSegmentMaterialize(
+ 
+     Zero = (BOOLEAN)(Kind == MiSoftDemandZero ||
+                      (Kind == MiSoftSubsection && (MiSoftValue(Pte) << MI_SECTOR_SHIFT) >= ZeroFrom));
+-    Frame = MiPfnAllocatePage(&System->Pfn, Zero ? MI_ALLOCATE_ZEROED : 0);
++    Frame = MI_ALLOCATE_SEGMENT_PAGE(&System->Pfn, Zero ? MI_ALLOCATE_ZEROED : 0, Segment, Page);
+     if (Frame == MI_FRAME_INVALID)
+         return STATUS_NO_MEMORY;
+ 
+@@ -2442,11 +2514,12 @@ MiPrototypeFaultAround(
+     _In_ PMI_VAD Vad,
+     _In_ ULONG64 VirtualAddress,
+     _Inout_ PMI_PTE Slot,
+-    _In_ ULONG TableFrame)
++    _In_ ULONG TableFrame,
++    _In_ ULONG64 AroundPages)
+ {
+     PMI_SEGMENT Segment = Vad->Segment;
+-    ULONG64 Start = VirtualAddress & ~(((ULONG64)MI_FAULT_AROUND_PAGES << PAGE_SHIFT) - 1);
+-    ULONG64 End = Start + ((ULONG64)MI_FAULT_AROUND_PAGES << PAGE_SHIFT);
++    ULONG64 Start = VirtualAddress & ~((AroundPages << PAGE_SHIFT) - 1);
++    ULONG64 End = Start + (AroundPages << PAGE_SHIFT);
+     ULONG64 TableStart = MiPtNextTableBoundary(Space, VirtualAddress) - (1ULL << Space->System->Arch->Level[1].Shift);
+     ULONG64 Va;
+ 
+@@ -2487,6 +2560,12 @@ MiPrototypeFaultAround(
+         if (MiSoftKind(ProtoPte) != MiSoftResident ||
+             !MiPfnShareIncrementIfMapped(&Space->System->Pfn, Frame, Proto, ProtoPte))
+         {
++#if defined(LIBEROXS)
++            /* liberoxs: a group's page made with the faulting one waits in transition */
++            if (!(AroundPages == 4 && MiSoftKind(ProtoPte) == MiSoftTransition &&
++                  MiPfnReactivateEx(&Space->System->Pfn, Frame, (ULONG64)(ULONG_PTR)Proto, Proto, ProtoPte,
++                                    MiSoftMake(MiSoftResident, MiSoftProtection(ProtoPte), Frame))))
++#endif
+             continue;
+         }
+ 
+@@ -2564,7 +2643,14 @@ MiResolvePrototypeFault(
+                              (BOOLEAN)(Access == MiFaultWrite && MI_PROT_IS_WRITABLE(Protection)));
+     MI_ATOMIC_ADD64(&Space->PrototypeFaults, 1);
+     if (NT_SUCCESS(Status) && (Access != MiFaultWrite) && !Space->IsSystem)
+-        MiPrototypeFaultAround(Space, Vad, VirtualAddress, Slot, TableFrame);
++        MiPrototypeFaultAround(Space, Vad, VirtualAddress, Slot, TableFrame, MI_FAULT_AROUND_PAGES);
++#if defined(LIBEROXS)
++    /* liberoxs: the host maps a group of four pages only when all four are
++     * mapped here (it accesses the others one by one, slowly), so the group's
++     * resident pages go in now, as they would on a read of each */
++    else if (NT_SUCCESS(Status))
++        MiPrototypeFaultAround(Space, Vad, VirtualAddress, Slot, TableFrame, 4);
++#endif
+     return Status;
+ }
+ 
+@@ -4247,7 +4333,7 @@ MiSegmentPrefetch(
+             MI_MUTEX_RELEASE(&Segment->Lock);
+             return STATUS_INSUFFICIENT_RESOURCES;
+         }
+-        Read->Frame = MiPfnAllocatePage(&Segment->System->Pfn, 0);
++        Read->Frame = MI_ALLOCATE_SEGMENT_PAGE(&Segment->System->Pfn, 0, Segment, Page);
+         if (Read->Frame == MI_FRAME_INVALID)
+         {
+             MI_FREE(Read);
+@@ -4335,7 +4421,11 @@ MiSegmentReadClusterEx(
+             MiSegmentIsCached(Segment, FileOffset, PAGE_SIZE))
+             break;
+ 
++#if defined(LIBEROXS)
++        Frame = MiSegmentAllocatePage(&Segment->System->Pfn, 0, Segment, Page + Count, Page, Frames, Count);
++#else
+         Frame = MiPfnAllocatePage(&Segment->System->Pfn, 0);
++#endif
+         if (Frame == MI_FRAME_INVALID)
+             break;
+         Frames[Count] = Frame;
+@@ -4447,6 +4537,29 @@ MiSegmentFaultInEx(
+                     Read = (BOOLEAN)(Kind == MiSoftSubsection || Kind == MiSoftPageFile);
+                     MiSegmentReleasePage(Segment, Proto, Frame);
+                 }
++#if defined(LIBEROXS)
++                /* liberoxs: the host maps a group of four pages only when all
++                 * four are mapped, so the group's other committed zero pages
++                 * are made now too (the fault maps them with this one) */
++                if (NT_SUCCESS(Status) && Kind == MiSoftDemandZero)
++                {
++                    ULONG64 Other;
++
++                    for (Other = Page & ~3ULL; Other < (Page & ~3ULL) + 4 && Other < MiSegmentPages(Segment); Other++)
++                    {
++                        PMI_PTE OtherProto;
++                        ULONG OtherFrame;
++
++                        if (Other == Page || MiSegmentProtoEnsure(Segment, Other) == NULL)
++                            continue;
++                        OtherProto = MiSegmentProto(Segment, Other);
++                        if (MiSoftKind(MiArchPteRead(OtherProto)) != MiSoftDemandZero)
++                            continue;
++                        if (NT_SUCCESS(MiSegmentMaterialize(Segment, Other, OtherProto, ~0ULL, &OtherFrame)))
++                            MiSegmentReleasePage(Segment, OtherProto, OtherFrame);
++                    }
++                }
++#endif
+             }
+             if (Trace && NT_SUCCESS(Status))
+             {
+diff --git a/ntos/mm/sys/iospace.c b/ntos/mm/sys/iospace.c
+index 85384046..cfdce2cc 100644
+--- a/ntos/mm/sys/iospace.c
++++ b/ntos/mm/sys/iospace.c
+@@ -23,6 +23,31 @@ MiCacheTypeLeafFlags(
+     return 0;
+ }
+ 
++/*
++ * liberoxs: the host maps 16 KiB at a time, and only an aligned group of four
++ * pages in four contiguous, aligned frames, so a mapping of contiguous frames
++ * starts at the same place in a 16 KiB group as its first frame: three more
++ * pages are reserved for that. A reservation of up to MI_SYSPTE_CLASS_MAX_PAGES
++ * pages is a power of two aligned to its size, and a larger one starts on a
++ * group (syspte.c), so its start is found again by rounding down. A mapping of RAM also
++ * maps the rest of its first and last groups (the host mirrors only whole
++ * groups); unmapping takes the whole reservation, whose empty slots it skips.
++ */
++#if defined(LIBEROXS)
++#define MI_IO_GROUP_PAGES 4ULL
++#define MiIoAligned(Pages) ((Pages) <= 0xFFFFFFF0ULL)
++#define MiIoReservation(Pages) \
++    (MiIoAligned(Pages) ? ((Pages) + 2 * (MI_IO_GROUP_PAGES - 1)) & ~(MI_IO_GROUP_PAGES - 1) : (Pages))
++#define MiIoStart(Base, Pages, Physical) \
++    (MiIoAligned(Pages) ? (Base) + (((Physical) >> PAGE_SHIFT) & (MI_IO_GROUP_PAGES - 1)) * PAGE_SIZE : (Base))
++#define MiIoBase(Start, Pages) \
++    (MiIoAligned(Pages) ? (Start) & ~(MI_IO_GROUP_PAGES * PAGE_SIZE - 1) : (Start))
++#else
++#define MiIoReservation(Pages) (Pages)
++#define MiIoStart(Base, Pages, Physical) (Base)
++#define MiIoBase(Start, Pages) (Start)
++#endif
++
+ NTSTATUS
+ MiMapIoSpace(
+     _Inout_ PMI_SYSTEM System,
+@@ -45,12 +70,42 @@ MiMapIoSpace(
+         (PhysicalAddress + Bytes < PhysicalAddress && PhysicalAddress + Bytes != 0))
+         return STATUS_INVALID_PARAMETER;
+ 
+-    ReserveStatus = MiReserveSystemPtesEx(System, (ULONG)Pages, &Base);
++    ReserveStatus = MiReserveSystemPtesEx(System, (ULONG)MiIoReservation(Pages), &Base);
+     if (!NT_SUCCESS(ReserveStatus))
+         return ReserveStatus;
+ 
+     MI_ASSERT(Base != 0);
+     MI_ASSERT((Base & (PAGE_SIZE - 1)) == 0);
++    MI_ASSERT(MiIoBase(Base, Pages) == Base);
++    Base = MiIoStart(Base, Pages, PhysicalAddress);
++
++#if defined(LIBEROXS)
++    {
++        /* RAM: whole groups, from the first frame of the first group to the end of the last */
++        ULONG64 FirstFrame = (PhysicalAddress >> PAGE_SHIFT) & ~(MI_IO_GROUP_PAGES - 1);
++        ULONG64 EndFrame = ((PhysicalAddress >> PAGE_SHIFT) + Pages + MI_IO_GROUP_PAGES - 1) & ~(MI_IO_GROUP_PAGES - 1);
++
++        if (MiIoAligned(Pages) && FirstFrame >= System->Pfn.FirstFrame && EndFrame <= System->Pfn.DirectFrames)
++        {
++            ULONG64 GroupBase = MiIoBase(Base, Pages);
++
++            for (i = 0; i < EndFrame - FirstFrame; i++)
++            {
++                MI_FRAME_NUMBER Frame = (MI_FRAME_NUMBER)(FirstFrame + i);
++                NTSTATUS Status = MiSystemMapFrames(System, GroupBase + i * PAGE_SIZE, &Frame, 1, Protection, Flags, FALSE);
++
++                if (!NT_SUCCESS(Status))
++                {
++                    MiSystemUnmap(System, GroupBase, (ULONG)i, FALSE);
++                    MiReleaseSystemPtes(System, GroupBase, (ULONG)MiIoReservation(Pages));
++                    return Status;
++                }
++            }
++            *VirtualAddress = Base + Offset;
++            return STATUS_SUCCESS;
++        }
++    }
++#endif
+ 
+     for (i = 0; i < Pages; i++)
+     {
+@@ -60,7 +115,7 @@ MiMapIoSpace(
+         if (!NT_SUCCESS(Status))
+         {
+             MiSystemUnmap(System, Base, (ULONG)i, FALSE);
+-            MiReleaseSystemPtes(System, Base, (ULONG)Pages);
++            MiReleaseSystemPtes(System, MiIoBase(Base, Pages), (ULONG)MiIoReservation(Pages));
+             return Status;
+         }
+     }
+@@ -79,10 +134,35 @@ MiUnmapIoSpace(
+     ULONG64 Pages = (Offset + Bytes + PAGE_SIZE - 1) >> PAGE_SHIFT;
+     ULONG64 Base = VirtualAddress - Offset;
+ 
++#if defined(LIBEROXS)
++    if (MiIoAligned(Pages))
++    {
++        /* the whole reservation: a mapping of RAM covered whole groups */
++        MiSystemUnmap(System, MiIoBase(Base, Pages), (ULONG)MiIoReservation(Pages), FALSE);
++        MiReleaseSystemPtes(System, MiIoBase(Base, Pages), (ULONG)MiIoReservation(Pages));
++        return;
++    }
++#endif
+     MiSystemUnmap(System, Base, (ULONG)Pages, FALSE);
+-    MiReleaseSystemPtes(System, Base, (ULONG)Pages);
++    MiReleaseSystemPtes(System, MiIoBase(Base, Pages), (ULONG)MiIoReservation(Pages));
+ }
+ 
++/*
++ * An allocation's header is the page before its data. liberoxs: the data
++ * starts at the same place in a 16 KiB group as its first frame (non-cached
++ * memory, whose frames are chosen to fit, on a group), so three more pages
++ * are reserved, and the header is in the reservation's first group.
++ */
++#if defined(LIBEROXS)
++#define MI_IO_HEADER_EXTRA 3u
++#define MI_IO_DATA_PAGE(FirstFrame) (1 + (((ULONG64)(FirstFrame) - 1) & 3))
++#define MI_IO_HEADER_BASE(HeaderVa) ((HeaderVa) & ~(4ULL * PAGE_SIZE - 1))
++#else
++#define MI_IO_HEADER_EXTRA 0u
++#define MI_IO_DATA_PAGE(FirstFrame) 1
++#define MI_IO_HEADER_BASE(HeaderVa) (HeaderVa)
++#endif
++
+ static
+ VOID
+ MiIoSetAllocationHeader(
+@@ -135,9 +215,10 @@ MiAllocateContiguousMemory(
+         return STATUS_INSUFFICIENT_RESOURCES;
+     }
+ 
+-    Status = MiReserveSystemPtesEx(System, (ULONG)Pages + 1, &Base);
++    Status = MiReserveSystemPtesEx(System, (ULONG)Pages + 1 + MI_IO_HEADER_EXTRA, &Base);
+     if (NT_SUCCESS(Status))
+     {
++        Base += (MI_IO_DATA_PAGE(First) - 1) * PAGE_SIZE;
+         MiIoSetAllocationHeader(Space, Base, Pages);
+         Base += PAGE_SIZE;
+     }
+@@ -151,7 +232,7 @@ MiAllocateContiguousMemory(
+         {
+             MiSystemUnmap(System, Base, (ULONG)i, FALSE);
+             MiArchPteWrite(MiPtLookup(Space, Base - PAGE_SIZE, NULL), 0);
+-            MiReleaseSystemPtes(System, Base - PAGE_SIZE, (ULONG)Pages + 1);
++            MiReleaseSystemPtes(System, MI_IO_HEADER_BASE(Base - PAGE_SIZE), (ULONG)Pages + 1 + MI_IO_HEADER_EXTRA);
+             Base = 0;
+         }
+     }
+@@ -190,19 +271,20 @@ MiAllocateNonCachedMemory(
+     if (!MiChargeCommit(Space, (LONG64)Pages))
+         return STATUS_COMMITMENT_LIMIT;
+ 
+-    Status = MiReserveSystemPtesEx(System, (ULONG)Pages + 1, &Base);
++    Status = MiReserveSystemPtesEx(System, (ULONG)Pages + 1 + MI_IO_HEADER_EXTRA, &Base);
+     if (!NT_SUCCESS(Status))
+     {
+         MiReturnCommit(Space, (LONG64)Pages);
+         return Status;
+     }
+ 
++    Base += (MI_IO_DATA_PAGE(0) - 1) * PAGE_SIZE;
+     MiIoSetAllocationHeader(Space, Base, Pages);
+     Base += PAGE_SIZE;
+ 
+     for (i = 0; i < Pages; i++)
+     {
+-        MI_FRAME_NUMBER Frame = MiPfnAllocatePage(&System->Pfn, MI_ALLOCATE_ZEROED);
++        MI_FRAME_NUMBER Frame = MI_ALLOCATE_PAGE_FOR_VA(&System->Pfn, MI_ALLOCATE_ZEROED, Space, Base + i * PAGE_SIZE);
+ 
+         if (Frame == MI_FRAME_INVALID)
+         {
+@@ -222,7 +304,7 @@ MiAllocateNonCachedMemory(
+     {
+         MiSystemUnmap(System, Base, (ULONG)i, TRUE);
+         MiArchPteWrite(MiPtLookup(Space, Base - PAGE_SIZE, NULL), 0);
+-        MiReleaseSystemPtes(System, Base - PAGE_SIZE, (ULONG)Pages + 1);
++        MiReleaseSystemPtes(System, MI_IO_HEADER_BASE(Base - PAGE_SIZE), (ULONG)Pages + 1 + MI_IO_HEADER_EXTRA);
+         MiReturnCommit(Space, (LONG64)Pages);
+         return Status;
+     }
+@@ -250,6 +332,6 @@ MiFreeContiguousMemory(
+ 
+     MiSystemUnmap(System, VirtualAddress, (ULONG)Pages, TRUE);
+     MiArchPteWrite(Header, 0);
+-    MiReleaseSystemPtes(System, VirtualAddress - PAGE_SIZE, (ULONG)Pages + 1);
++    MiReleaseSystemPtes(System, MI_IO_HEADER_BASE(VirtualAddress - PAGE_SIZE), (ULONG)Pages + 1 + MI_IO_HEADER_EXTRA);
+     MiReturnCommit(&System->SystemSpace, (LONG64)Pages);
+ }
+diff --git a/ntos/mm/sys/mdl.c b/ntos/mm/sys/mdl.c
+index 8e4cea32..a57f2f19 100644
+--- a/ntos/mm/sys/mdl.c
++++ b/ntos/mm/sys/mdl.c
+@@ -9,6 +9,24 @@
+ 
+ #include <mm/include/misys.h>
+ 
++/*
++ * liberoxs: the host maps 16 KiB at a time, and only an aligned group of four
++ * pages in four contiguous, aligned frames, so a mapping starts at the same
++ * place in a 16 KiB group as its first frame; three more pages are reserved
++ * for that. A reservation of up to MI_SYSPTE_CLASS_MAX_PAGES pages is a power
++ * of two aligned to its size, and a larger one starts on a group (syspte.c),
++ * so its start is found again by rounding down.
++ */
++#if defined(LIBEROXS)
++#define MI_MDL_EXTRA(Pages) (((ULONG64)(Pages) <= 0xFFFFFFF0ULL) ? 3u : 0u)
++#else
++#define MI_MDL_EXTRA(Pages) 0u
++#endif
++#define MI_MDL_START(Base, Pages, Frame) \
++    ((Base) + (MI_MDL_EXTRA(Pages) ? ((ULONG64)(Frame) & 3) * PAGE_SIZE : 0))
++#define MI_MDL_BASE(Start, Pages) \
++    (MI_MDL_EXTRA(Pages) ? (Start) & ~(4ULL * PAGE_SIZE - 1) : (Start))
++
+ #define MI_MDL_LOCK_ATTEMPTS 64
+ 
+ static
+@@ -247,14 +265,15 @@ MiMapFrames(
+                                              : ((CacheType == MiCacheWriteCombined) ? MI_LEAF_WRITECOMBINE : 0);
+     NTSTATUS Status;
+ 
+-    Status = MiReserveSystemPtesEx(System, PageCount, Base);
++    Status = MiReserveSystemPtesEx(System, PageCount + MI_MDL_EXTRA(PageCount), Base);
+     if (!NT_SUCCESS(Status))
+         return Status;
++    *Base = MI_MDL_START(*Base, PageCount, Frames[0]);
+ 
+     Status = MiSystemMapFrames(System, *Base, Frames, PageCount, Protection, Flags | MI_LEAF_PFN_CACHE, FALSE);
+     if (!NT_SUCCESS(Status))
+     {
+-        MiReleaseSystemPtes(System, *Base, PageCount);
++        MiReleaseSystemPtes(System, MI_MDL_BASE(*Base, PageCount), PageCount + MI_MDL_EXTRA(PageCount));
+         *Base = 0;
+     }
+ 
+@@ -268,7 +287,7 @@ MiUnmapFrames(
+     _In_ ULONG PageCount)
+ {
+     MiSystemUnmapLocal(System, Base, PageCount);
+-    MiRetireSystemPtes(System, Base, PageCount);
++    MiRetireSystemPtes(System, MI_MDL_BASE(Base, PageCount), PageCount + MI_MDL_EXTRA(PageCount));
+ }
+ 
+ NTSTATUS
+@@ -339,7 +358,9 @@ MiMapPagesForCopy(
+     if (NT_SUCCESS(Status))
+     {
+         Mdl->Locked = TRUE;
+-        Mdl->MappedSystemVa = MiReserveSystemPtes(System, Mdl->PageCount);
++        Mdl->MappedSystemVa = MiReserveSystemPtes(System, Mdl->PageCount + MI_MDL_EXTRA(Mdl->PageCount));
++        if (Mdl->MappedSystemVa != 0)
++            Mdl->MappedSystemVa = MI_MDL_START(Mdl->MappedSystemVa, Mdl->PageCount, Mdl->Frames[0]);
+         if (Mdl->MappedSystemVa == 0)
+         {
+             Status = STATUS_INSUFFICIENT_RESOURCES;
+@@ -450,6 +471,7 @@ MiUnmapLockedPagesLocal(
+         return;
+ 
+     MiSystemUnmapLocal(Mdl->Space->System, Mdl->MappedSystemVa, Mdl->PageCount);
+-    MiReleaseSystemPtes(Mdl->Space->System, Mdl->MappedSystemVa, Mdl->PageCount);
++    MiReleaseSystemPtes(Mdl->Space->System, MI_MDL_BASE(Mdl->MappedSystemVa, Mdl->PageCount),
++                        Mdl->PageCount + MI_MDL_EXTRA(Mdl->PageCount));
+     Mdl->MappedSystemVa = 0;
+ }
+diff --git a/ntos/mm/sys/syspte.c b/ntos/mm/sys/syspte.c
+index c5e018b6..884d8998 100644
+--- a/ntos/mm/sys/syspte.c
++++ b/ntos/mm/sys/syspte.c
+@@ -396,6 +396,13 @@ MiSysPteDrainRetired(
+     return Drained;
+ }
+ 
++/* liberoxs: a large reservation starts on a 16 KiB group too (the host maps 16 KiB at a time) */
++#if defined(LIBEROXS)
++#define MI_SYSPTE_LARGE_ALIGNMENT 4
++#else
++#define MI_SYSPTE_LARGE_ALIGNMENT 1
++#endif
++
+ NTSTATUS
+ MiReserveSystemPtesEx(
+     _Inout_ PMI_SYSTEM System,
+@@ -441,8 +448,8 @@ MiReserveSystemPtesEx(
+ 
+     for (;;)
+     {
+-        Va = MiSysPteRangeReserve(Ptes, Pages, (Pages <= MI_SYSPTE_CLASS_MAX_PAGES) ? Pages : 1, &SeenChunks,
+-                                  &FailureStatus);
++        Va = MiSysPteRangeReserve(Ptes, Pages, (Pages <= MI_SYSPTE_CLASS_MAX_PAGES) ? Pages : MI_SYSPTE_LARGE_ALIGNMENT,
++                                  &SeenChunks, &FailureStatus);
+         if (Va != 0)
+             break;
+         if (FailureStatus != STATUS_INSUFFICIENT_RESOURCES)
+diff --git a/sdk/lib/rtl/heap.c b/sdk/lib/rtl/heap.c
+index e67a9f34..585dc84e 100644
+--- a/sdk/lib/rtl/heap.c
++++ b/sdk/lib/rtl/heap.c
+@@ -691,6 +691,9 @@ RtlpFindAndCommitPages(PHEAP Heap,
+         PHEAP_UCR_DESCRIPTOR UcrDescriptor = CONTAINING_RECORD(Current, HEAP_UCR_DESCRIPTOR, SegmentEntry);
+         PHEAP_ENTRY UcrGuard = RtlpUcrTailEntry(UcrDescriptor);
+         SIZE_T CommitSize = *Size;
++#if defined(LIBEROXS)
++        SIZE_T JoinedSize = 0;
++#endif
+ 
+         if (!AddressRequested)
+         {
+@@ -700,6 +703,9 @@ RtlpFindAndCommitPages(PHEAP Heap,
+             {
+                 SIZE_T BeforeSize = (SIZE_T)BeforeEntry->Size << HEAP_ENTRY_SHIFT;
+ 
++#if defined(LIBEROXS)
++                JoinedSize = BeforeSize;
++#endif
+                 if (BeforeSize < *Size)
+                 {
+                     SIZE_T Reduced = ROUND_UP(*Size - BeforeSize, PAGE_SIZE);
+@@ -710,6 +716,23 @@ RtlpFindAndCommitPages(PHEAP Heap,
+             }
+         }
+ 
++#if defined(LIBEROXS)
++        /* liberoxs: the kernel's memory is mapped on the host 16 KiB at a time,
++         * and only where all four pages of a group are there, so a kernel heap's
++         * commit ends on a group when the uncommitted range has room for it */
++        if (RtlpGetMode() == KernelMode)
++        {
++            ULONG_PTR Start = (ULONG_PTR)UcrDescriptor->Address;
++            SIZE_T Grouped = ROUND_UP(Start + CommitSize, 4 * PAGE_SIZE) - Start;
++
++            if (Grouped <= UcrDescriptor->Size &&
++                ((JoinedSize + Grouped) >> HEAP_ENTRY_SHIFT) + UcrGuard->Size <= HEAP_MAX_BLOCK_SIZE)
++            {
++                CommitSize = Grouped;
++            }
++        }
++#endif
++
+         /* Check if we can use that one right away */
+         if (UcrDescriptor->Size >= CommitSize &&
+             (UcrDescriptor->Address == AddressRequested || !AddressRequested))
