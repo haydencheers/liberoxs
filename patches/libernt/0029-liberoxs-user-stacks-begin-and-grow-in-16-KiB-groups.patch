@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 06:09:29 +1100
+Subject: [PATCH] liberoxs: user stacks begin and grow in 16 KiB groups
+
+Nearly every system call has something on the stack, and the group at its end was never whole.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ dll/win32/kernel32/client/utils.c |  3 +++
+ ntos/mm/nt/ntfault.c              | 23 +++++++++++++++++++++++
+ ntos/ps/psprocess.c               |  5 +++++
+ sdk/include/ndk/mmtypes.h         |  6 +++++-
+ sdk/lib/rtl/thread.c              |  3 +++
+ 5 files changed, 39 insertions(+), 1 deletion(-)
+
+diff --git a/dll/win32/kernel32/client/utils.c b/dll/win32/kernel32/client/utils.c
+index a9976405..887d6d8e 100644
+--- a/dll/win32/kernel32/client/utils.c
++++ b/dll/win32/kernel32/client/utils.c
+@@ -641,6 +641,9 @@ BaseCreateStack(
+ 
+     /* Align everything to Page Size */
+     StackCommit = ROUND_UP(StackCommit, PageSize);
++#ifdef MM_USER_STACK_ROUND
++    StackCommit = MM_USER_STACK_ROUND(StackCommit);
++#endif
+     StackReserve = ROUND_UP(StackReserve, AllocationGranularity);
+ 
+     MinimumStackCommit = NtCurrentPeb()->MinimumStackCommit;
+diff --git a/ntos/mm/nt/ntfault.c b/ntos/mm/nt/ntfault.c
+index fc4230ca..42893dfe 100644
+--- a/ntos/mm/nt/ntfault.c
++++ b/ntos/mm/nt/ntfault.c
+@@ -101,6 +101,21 @@ MiCheckForUserStackOverflow(
+             Guaranteed = PAGE_SIZE;
+         }
+ 
++#ifdef MM_USER_STACK_ROUND
++        /*
++         * The whole group becomes stack, and the one below it the guard. Not
++         * near the end of the stack, nor with a guarantee: the sizes there are
++         * the program's to see, and as they are elsewhere.
++         */
++        if (GuardSize == MM_USER_STACK_GUARD_PAGES * PAGE_SIZE && Teb->GuaranteedStackBytes == 0)
++        {
++            if ((Page & ~(ULONG64)0x3FFF) >= DeallocationStack + 2 * GuardSize)
++                Page &= ~(ULONG64)0x3FFF;
++            else
++                GuardSize = OverflowReserve = 3 * PAGE_SIZE;
++        }
++#endif
++
+         if (Page - DeallocationStack <= OverflowReserve)
+         {
+             Next = (DeallocationStack & ~((ULONG64)PAGE_SIZE - 1)) + PAGE_SIZE;
+@@ -128,11 +143,19 @@ MiCheckForUserStackOverflow(
+ 
+         if (NT_SUCCESS(Status))
+         {
++#ifdef MM_USER_STACK_ROUND
++            ULONG64 CommitBase = Page;
++#else
+             ULONG64 CommitBase = Page + PAGE_SIZE;
++#endif
+ 
+             if (GuardSize > PAGE_SIZE && CommitBase < StackLimit)
+             {
++#ifdef MM_USER_STACK_ROUND
++                ULONG64 CommitSize = min(StackLimit - CommitBase, max(GuardSize, MM_USER_STACK_GUARD_PAGES * PAGE_SIZE));
++#else
+                 ULONG64 CommitSize = min(StackLimit - CommitBase, GuardSize - PAGE_SIZE);
++#endif
+                 ULONG Old;
+ 
+                 if (!NT_SUCCESS(MiProtectVirtualMemory(Space, &CommitBase, &CommitSize, MI_PROT_READWRITE, &Old)))
+diff --git a/ntos/ps/psprocess.c b/ntos/ps/psprocess.c
+index 218826eb..d5912bcd 100644
+--- a/ntos/ps/psprocess.c
++++ b/ntos/ps/psprocess.c
+@@ -680,6 +680,11 @@ PspAllocateUserStack(
+ 
+     if (Reserve == 0) return STATUS_INVALID_PARAMETER;
+     if (Commit == 0) Commit = PAGE_SIZE;
++#ifdef MM_USER_STACK_ROUND
++    Guard = MM_USER_STACK_ROUND(Guard);
++    Reserve = MM_USER_STACK_ROUND(Reserve);
++    Commit = MM_USER_STACK_ROUND(Commit);
++#endif
+     if (Commit + Guard > Reserve) Reserve = ROUND_TO_PAGES(Commit + Guard);
+ 
+     Status = ZwAllocateVirtualMemory(ProcessHandle,
+diff --git a/sdk/include/ndk/mmtypes.h b/sdk/include/ndk/mmtypes.h
+index f4c44a26..b69ecfe7 100644
+--- a/sdk/include/ndk/mmtypes.h
++++ b/sdk/include/ndk/mmtypes.h
+@@ -46,7 +46,11 @@ extern "C" {
+     & ~(MM_ALLOCATION_GRANULARITY - 1))
+ 
+ /* Native 64-bit stacks must tolerate probes more than one page apart. */
+-#ifdef _WIN64
++#if defined(LIBEROXS)
++/* liberoxs: stacks begin and grow in the host's 16 KiB groups, which it maps only whole */
++#define MM_USER_STACK_GUARD_PAGES 4
++#define MM_USER_STACK_ROUND(Size) (((ULONG_PTR)(Size) + 0x3FFF) & ~(ULONG_PTR)0x3FFF)
++#elif defined(_WIN64)
+ #define MM_USER_STACK_GUARD_PAGES 3
+ #else
+ #define MM_USER_STACK_GUARD_PAGES 1
+diff --git a/sdk/lib/rtl/thread.c b/sdk/lib/rtl/thread.c
+index 90809443..ff85303f 100644
+--- a/sdk/lib/rtl/thread.c
++++ b/sdk/lib/rtl/thread.c
+@@ -93,6 +93,9 @@ RtlpCreateUserStack(IN HANDLE ProcessHandle,
+ 
+     /* Align everything to Page Size */
+     StackCommit = ROUND_UP(StackCommit, SystemBasicInfo.PageSize);
++#ifdef MM_USER_STACK_ROUND
++    StackCommit = MM_USER_STACK_ROUND(StackCommit);
++#endif
+     StackReserve = ROUND_UP(StackReserve, SystemBasicInfo.AllocationGranularity);
+ 
+     /* Reserve memory for the stack */

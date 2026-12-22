@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 06:09:29 +1100
+Subject: [PATCH] liberoxs: buffer checks and cache sweeps by the page tables
+
+Touching an address the host has no mirror of costs it a signal: a write probe looks the page up first, and a sweep goes by way of the map of all RAM.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ntos/ex/exintrinsics.c           | 11 ++++++++---
+ ntos/include/internal/arm64/ke.h | 10 ++++++++++
+ ntos/include/internal/arm64/mm.h | 19 +++++++++++++++++++
+ 3 files changed, 37 insertions(+), 3 deletions(-)
+
+diff --git a/ntos/ex/exintrinsics.c b/ntos/ex/exintrinsics.c
+index 7ba80f41..06cb50d3 100644
+--- a/ntos/ex/exintrinsics.c
++++ b/ntos/ex/exintrinsics.c
+@@ -130,15 +130,20 @@ ProbeForWrite(
+     Page = (ULONG_PTR)Address;
+     Last = Page + Length - 1;
+ 
+-    *(volatile CHAR *)Page = *(volatile CHAR *)Page;
++#if defined(LIBEROXS)
++#define PROBE_TOUCH(Va) do { if (!MiLiberoxsUserWritable(Va)) *(volatile CHAR *)(Va) = *(volatile CHAR *)(Va); } while (0)
++#else
++#define PROBE_TOUCH(Va) (*(volatile CHAR *)(Va) = *(volatile CHAR *)(Va))
++#endif
++    PROBE_TOUCH(Page);
+     Page = (Page + PAGE_SIZE) & ~(ULONG_PTR)(PAGE_SIZE - 1);
+     while (Page <= Last)
+     {
+-        *(volatile CHAR *)Page = *(volatile CHAR *)Page;
++        PROBE_TOUCH(Page);
+         Page += PAGE_SIZE;
+     }
+ 
+-    *(volatile CHAR *)Last = *(volatile CHAR *)Last;
++    PROBE_TOUCH(Last);
+ }
+ 
+ /* EOF */
+diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
+index ae999a4e..9143fd1a 100644
+--- a/ntos/include/internal/arm64/ke.h
++++ b/ntos/include/internal/arm64/ke.h
+@@ -1095,6 +1095,11 @@ KiArm64GetCacheLineSizes(
+     *IcacheLineSize = 4u << (Ctr & 0xF);
+ }
+ 
++#if defined(LIBEROXS)
++/* liberoxs: by way of the map of all RAM, which never faults in the host */
++VOID KiLiberoxsSweep(_In_ ULONG_PTR Address, _In_ SIZE_T Length);
++#endif
++
+ FORCEINLINE
+ VOID
+ KeSweepICache(
+@@ -1113,6 +1118,11 @@ KeSweepICache(
+         return;
+     }
+ 
++#if defined(LIBEROXS)
++    KiLiberoxsSweep((ULONG_PTR)BaseAddress, FlushSize);
++    return;
++#endif
++
+     KiArm64GetCacheLineSizes(&DLine, &ILine);
+ 
+     /* Clean D-cache to PoU for the modified range before invalidating I-cache. */
+diff --git a/ntos/include/internal/arm64/mm.h b/ntos/include/internal/arm64/mm.h
+index a106d8a8..613a051f 100644
+--- a/ntos/include/internal/arm64/mm.h
++++ b/ntos/include/internal/arm64/mm.h
+@@ -1047,6 +1047,19 @@ MiArm64UserPteKseg0(_In_ PVOID Address)
+     return MiArm64UserPteKseg0ForPfn(Address, &Unused);
+ }
+ 
++#if defined(LIBEROXS)
++/* liberoxs: may this be written without a fault, by the tables? A touch costs the host far more */
++FORCEINLINE
++BOOLEAN
++MiLiberoxsUserWritable(_In_ ULONG_PTR Address)
++{
++    PMMPTE Pte = MiArm64UserPteKseg0((PVOID)Address);
++
++    /* valid, for user mode, accessed, and not read-only (clean or copy-on-write) */
++    return Pte != NULL && (Pte->u.Long & 0x4C1ULL) == 0x441ULL;
++}
++#endif
++
+ /*
+  * Typed probes normally cover one small object. Touch each covered page and
+  * let the caller's native SEH scope handle an access violation. The ARM64
+@@ -1072,6 +1085,12 @@ MiArm64ProbeForWriteSmall(
+         ExRaiseAccessViolation();
+     }
+ 
++#if defined(LIBEROXS)
++    if (MiLiberoxsUserWritable(Current) &&
++        (PAGE_ROUND_DOWN(Current) == PAGE_ROUND_DOWN(Last) || MiLiberoxsUserWritable(Last)))
++        return;
++#endif
++
+     Value = *(volatile UCHAR *)Current;
+     *(volatile UCHAR *)Current = Value;
+ 

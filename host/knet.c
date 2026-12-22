@@ -42,6 +42,18 @@ static int64_t now_ns(void)
 	return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
+/* LIBEROXS_NETTRACE=n: after n frames, the next 600 events with their times (us) */
+static void trace(char what, uint32_t len)
+{
+	static long skip = -2, n;
+	static int64_t last;
+	if (skip == -2) { const char *e = getenv("LIBEROXS_NETTRACE"); skip = e ? atol(e) : -1; }
+	if (skip < 0 || knet_stats.received < (unsigned long)skip || n >= 600) return;
+	int64_t t = now_ns();
+	fprintf(stderr, "net %6lld %c %u (%u waiting)\n", last ? (long long)(t - last) / 1000 : 0, what, len, rx_count);
+	last = t; n++;
+}
+
 /* libslirp's callbacks, all called with the lock held */
 static slirp_ssize_t send_packet(const void *buf, size_t len, void *opaque)
 {
@@ -52,6 +64,7 @@ static slirp_ssize_t send_packet(const void *buf, size_t len, void *opaque)
 	rx[i].len = (uint16_t)len;
 	memcpy(rx[i].data, buf, len);
 	__atomic_store_n(&rx_count, rx_count + 1, __ATOMIC_RELEASE);
+	trace('+', (uint32_t)len);
 	/* the first frame waiting: Windows looks at once, not at its next poll.
 	 * While frames keep coming it polls often anyway (basicnet.c), and only
 	 * goes quiet once a run of polls has found nothing, so a frame can wait
@@ -215,6 +228,7 @@ int64_t knet_call(uint64_t op, uint64_t va, uint64_t size)
 	case 2:	/* a frame from Windows */
 		if (size > sizeof buf || !km_rw(va, buf, size, 0)) return -1;
 		pthread_mutex_lock(&lock);
+		trace('>', (uint32_t)size);
 		slirp_input(slirp, buf, (int)size);
 		pthread_mutex_unlock(&lock);
 		knet_stats.sent++;
@@ -229,6 +243,7 @@ int64_t knet_call(uint64_t op, uint64_t va, uint64_t size)
 			if (got >= 0) { rx_head = (rx_head + 1) % FRAMES; rx_count--; knet_stats.received++; }
 		}
 		pthread_mutex_unlock(&lock);
+		trace(got ? '-' : '0', (uint32_t)got);
 		if (!got) knet_stats.empty++;
 		return got < 0 ? 0 : got;
 	}

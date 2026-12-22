@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 06:09:29 +1100
+Subject: [PATCH] liberoxs: round win32k's bitmaps in user memory, not every
+ reservation
+
+Programs could see the 16 KiB sizes (ntdll_apitest NtAllocateVirtualMemory, NtFreeVirtualMemory).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ntos/mm/vm/vmops.c                  | 18 ------------------
+ subsystems/win/win32k/gdi/eng/mem.c |  7 +++++++
+ 2 files changed, 7 insertions(+), 18 deletions(-)
+
+diff --git a/ntos/mm/vm/vmops.c b/ntos/mm/vm/vmops.c
+index cfa2e022..a4e14127 100644
+--- a/ntos/mm/vm/vmops.c
++++ b/ntos/mm/vm/vmops.c
+@@ -1107,24 +1107,6 @@ MiAllocateVirtualMemoryBounded(
+ 
+     if (AllocationType & MI_MEM_RESERVE)
+     {
+-#ifdef LIBEROXS
+-        /*
+-         * A new user reservation ends on a 16 KiB boundary: the liberoxs host
+-         * can map memory into the kernel's view only in whole 16 KiB groups,
+-         * and does every kernel access to a partly filled group one at a time
+-         * (win32k's bitmaps in user memory, a page each, cost tens of thousands
+-         * per key typed). A reservation starts on a 64 KiB boundary, so the
+-         * pages added are ones no other reservation can have.
+-         */
+-        if (!Space->IsSystem && !(AllocationType & (MI_MEM_PHYSICAL | MI_MEM_ROTATE | MI_MEM_RESERVE_PLACEHOLDER)) &&
+-            Alignment == 0 && Space->Granularity >= 4 * PAGE_SIZE && *RegionSize <= ~0ULL / 2 &&
+-            *BaseAddress <= ~0ULL / 2)
+-        {
+-            ULONG64 Group = 4 * PAGE_SIZE;
+-
+-            *RegionSize = ((*BaseAddress + *RegionSize + Group - 1) & ~(Group - 1)) - *BaseAddress;
+-        }
+-#endif
+         Status = MiReserveVirtualMemory(Space, BaseAddress, RegionSize, AllocationType, Protection, LowestAddress,
+                                         HighestAddress, Alignment, TargetsInvalid);
+         return Status;
+diff --git a/subsystems/win/win32k/gdi/eng/mem.c b/subsystems/win/win32k/gdi/eng/mem.c
+index 5511f806..e273d305 100644
+--- a/subsystems/win/win32k/gdi/eng/mem.c
++++ b/subsystems/win/win32k/gdi/eng/mem.c
+@@ -73,6 +73,13 @@ EngAllocUserMem(
+     PVOID pvBaseAddress = NULL;
+     NTSTATUS Status;
+ 
++#ifdef LIBEROXS
++    /* whole 16 KiB groups: the liberoxs host can map a group into the kernel's
++     * view only when all four of its pages are there */
++    if (cjMemSize <= MAXULONG)
++        cjMemSize = (cjMemSize + 4 * PAGE_SIZE - 1) & ~((SIZE_T)4 * PAGE_SIZE - 1);
++#endif
++
+     Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                      &pvBaseAddress,
+                                      0,

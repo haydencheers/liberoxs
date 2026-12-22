@@ -14,34 +14,35 @@ in microseconds, one run each; an earlier pair of runs gave about the same.
 
 | Task | liberoxs | QEMU | ratio |
 |---|---|---|---|
-| Computing (1M steps) | 1,575 | 1,494 | 1.1 |
-| Copying 16 MB of memory | 642 | 614 | 1.0 |
-| Drawing a line of text | 51 | 48 | 1.1 |
-| Filling 800 × 600 pixels | 1,055 | 1,033 | 1.0 |
-| Copying 800 × 600 pixels to the screen | 68 | 64 | 1.1 |
-| Listing System32 | 669 | 680 | 1.0 |
-| Starting and ending a program | 15,187 | 10,334 | 1.5 |
-| Creating, writing and deleting a small file | 166 | 95 | 1.7 |
-| Reading a registry value | 17 | 6 | 2.9 |
-| Writing 16 MB to disk | 27,353 | 9,564 | 2.9 |
-| First touch of a page | 3.2 | 1.1 | 3.0 |
-| Creating and closing a window | 4,032 | 1,153 | 3.5 |
+| Computing (1M steps) | 1,519 | 1,494 | 1.0 |
+| Copying 16 MB of memory | 623 | 614 | 1.0 |
+| Drawing a line of text | 48 | 48 | 1.0 |
+| Filling 800 × 600 pixels | 930 | 1,033 | 0.9 |
+| Copying 800 × 600 pixels to the screen | 67 | 64 | 1.0 |
+| Listing System32 | 690 | 680 | 1.0 |
+| Starting and ending a program | 13,961 | 10,334 | 1.4 |
+| Creating, writing and deleting a small file | 157 | 95 | 1.7 |
+| Reading a registry value | 17 | 6 | 2.8 |
+| Writing 16 MB to disk | 27,630 | 9,564 | 2.9 |
+| First touch of a page | 2.0 | 1.1 | 1.8 |
+| Creating and closing a window | 4,325 | 1,153 | 3.8 |
 | Allocating and freeing 64 KB | 16 | 3.3 | 4.8 |
-| A message to another process and back | 43 | 6.1 | 7.1 |
-| A message to another thread and back | 14 | 1.3 | 11 |
-| Starting and ending a thread | 728 | 38 | 19 |
-| A system call | 3.2 | 0.15 | 22 |
-| Reading 16 MB from the file cache | 18,176 | 688 | 26 |
+| A message to another process and back | 42 | 6.1 | 7.0 |
+| A message to another thread and back | 14 | 1.3 | 10 |
+| Starting and ending a thread | 256 | 38 | 6.7 |
+| A system call | 3.1 | 0.15 | 21 |
+| Reading 16 MB from the file cache | 836 | 688 | 1.2 |
 
 What a program does by itself runs at full speed. The permanent cost is the
 crossing between a program and the kernel: macOS takes about 1.6 µs to enter
 and leave the VM, where a normal kernel needs a small fraction of that. So
-tasks made of many small calls are slower. File reads are not at their floor:
-18 ms for 16 MB is work still to do.
+tasks made of many small calls are slower.
 
 Before this work, on the same benchmark: a line of text took 537 µs, a window
 414,142 µs (the first one), a small file 2,684 µs, a thread 2,233 µs, and
-reading 16 MB 2.2 s.
+reading 16 MB 2.2 s. The last step (buffer checks by the page tables, and stacks
+in 16 KiB groups) took the read from 18,176 to 836 µs and a thread from 728 to
+256.
 
 ## Start-up
 
@@ -54,10 +55,11 @@ starting the process to `cmd` exiting:
 | Memory in whole 16 KiB groups | 9.2 |
 | The interrupt mask in memory | 8.1 |
 | Keys by interrupt, network | 8.0 |
-| Copies, drawing and system registers without faults (now) | 3.2 |
+| Copies, drawing and system registers without faults | 3.2 |
+| Buffer checks and stacks without faults (now) | 2.6–2.8 |
 
 PowerShell 7 (`tools/liberoxs --pwsh -Command ...`, already on the disk):
-about 8 s in all (one run), 26 s before. The desktop (`--desktop`, first
+4.1–4.5 s in all (two runs), 26 s at first. The desktop (`--desktop`, first
 start of a new disk) is on screen between 6 and 9 s after the start.
 
 ## Typing
@@ -76,7 +78,7 @@ types 43 keys into Notepad, 30 ms apart, and compares the screen after each:
 | Memory in whole 16 KiB groups | 19 / 32 ms | 30 / 55–78 ms |
 | The interrupt mask in memory | 15 / 22 ms | 26 / 51 ms |
 | Idle sleep, and keys by interrupt | 8 / 41–46 ms | 17–23 / 82–87 ms |
-| Drawing without faults (now, one run) | 7 / 16 ms | 16 / 35 ms |
+| Drawing without faults (now, two runs) | 7–8 / 14–17 ms | 16 / 46–47 ms |
 
 ## An idle desktop
 
@@ -103,9 +105,10 @@ A PowerShell loop of `[Threading.Thread]::Sleep(10)`: each takes about 19 ms
 A 64 MB file from a web server on the Mac's own network address, read by
 PowerShell's `HttpClient` and thrown away (`CopyTo([IO.Stream]::Null)`): 2.2–2.9
 MB/s over six runs. Saved to `X:` with `Invoke-WebRequest -OutFile`: 1.2 MB/s.
-After the speed work (23 Dec, three
-downloads from the Mac itself, in memory): 3.9–4.2 MB/s. Windows is busy the
-whole time. Ping to the router: under 1–2 ms; to example.com:
+After the speed work (23 Dec, the
+same file from the same place, in memory, bytes counted): 52–59 MB/s, the first
+of a run 26–37. (An earlier version of this page said 3.9–4.2 MB/s: that was a
+failed test, timed as if it had been a download.) Ping to the router: under 1–2 ms; to example.com:
 10–12 ms. A second HTTPS fetch of example.com: about 0.25 s.
 
 Idle (`cmd /c "ping -n 31 127.0.0.1 > nul"`, about 40 s in all): with the

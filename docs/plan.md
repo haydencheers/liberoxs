@@ -406,14 +406,29 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
     and now fails (which pages go first when memory is short; timing on one
     processor is the likely reason, not proven). `ProgramFilesShortName` fails
     only on a disk Windows has not set up yet.
-  - Seen, to do next: the instruction-cache loop (`KeSweepICache`) faults on
-    memory without a mirror, about 2 million times in a PowerShell run.
+- **Files, threads and downloads [V] (23 Dec 2026).** Most of what was left was
+  the kernel touching programs' memory to check it, at a signal a touch.
+  - A write probe (`ProbeForWrite`) looks the page up in the page tables, and
+    `KeSweepICache` goes by way of the map of all RAM (patch 0028).
+  - User stacks begin and grow in 16 KiB groups, as nearly every system call
+    has something on the stack (patch 0029). Near the end of a stack, and with
+    a stack guarantee, sizes are as elsewhere.
+  - The rounding of every reservation to 16 KiB (part of patch 0019) is undone:
+    programs could see it. win32k rounds its own (patch 0030).
+  - Reading 16 MB: 18.2 → 0.8 ms; a thread: 728 → 256 µs; PowerShell: 8 → 4 s;
+    downloads: 2.2–2.9 → 52–59 MB/s.
+  - kernel32 tests: 307 of 330 pass; `ThreadKernelStack` failed once in the
+    batch and passes 12 of 12 alone. ntdll's `StackOverflow`,
+    `NtAllocateVirtualMemory` and `NtFreeVirtualMemory` pass fully;
+    `NtAllocateVirtualMemoryReset` fails 8 checks, not looked into (ours or
+    LiberNT's).
 
 **Next session starts here.**
 
-0. Speed: `KeSweepICache`; cached file reads (26 times QEMU); starting a thread
-   (19 times); downloads (4 MB/s).
-   Then the screen size following the window; sound; the clipboard.
+0. The screen size following the window; sound; the clipboard. Speed still to
+   gain: windows (3.8 times QEMU), writing to disk (2.9 times), and TLB
+   invalidations and address-space switches (about 1.2 and 0.7 million traps in
+   20 s of thread starts).
    Test driver: `LIBEROXS_SCRIPT="wait 35; dclick X Y; type text; drag X Y X2 Y2;
    shot name"` (pixels; `shot` saves build/NAME.bmp).
 

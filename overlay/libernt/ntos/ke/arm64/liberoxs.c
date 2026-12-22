@@ -487,3 +487,40 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
     DbgPrint("liberoxs: loader block ready, entering KiInitializeSystem\n");
     KiArm64SwitchToBootStack(ALIGN_DOWN_BY(Lpb->KernelStack - PAGE_SIZE, 16), Lpb);
 }
+
+/*
+ * Make code just written visible to instruction fetches. The host does each
+ * access to memory it has no mirror of by itself, a cache line at a time here;
+ * the map of all RAM is always there, and names the same lines. Programs' own
+ * instruction cache is emptied at each entry to the VM. A page not present has
+ * nothing to clean.
+ */
+VOID
+KiLiberoxsSweep(
+    _In_ ULONG_PTR Address,
+    _In_ SIZE_T Length)
+{
+    ULONG_PTR End = Address + Length;
+    BOOLEAN Kernel = Address >= (ULONG_PTR)MmSystemRangeStart;
+
+    while (Address < End)
+    {
+        ULONG_PTR Next = min((Address & ~(ULONG_PTR)(PAGE_SIZE - 1)) + PAGE_SIZE, End);
+        PMMPTE Pte = Kernel ? MiArm64KernelPteKseg0((PVOID)Address) : MiArm64UserPteKseg0((PVOID)Address);
+
+        if (Pte != NULL && (Pte->u.Long & 1))
+        {
+            ULONG_PTR Alias = MI_ARM64_PHYS_TO_VA((Pte->u.Long & ARM64_PTE_ADDR_MASK) | (Address & (PAGE_SIZE - 1)));
+            ULONG_PTR Last = Alias + (Next - Address);
+
+            for (Alias &= ~(ULONG_PTR)63; Alias < Last; Alias += 64)
+                __asm__ __volatile__("dc cvau, %0" :: "r"(Alias) : "memory");
+        }
+        Address = Next;
+    }
+
+    __asm__ __volatile__("dsb ish" ::: "memory");
+    if (Kernel)
+        __asm__ __volatile__("ic ialluis\n\tdsb ish" ::: "memory");
+    __asm__ __volatile__("isb" ::: "memory");
+}
