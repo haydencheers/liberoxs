@@ -712,7 +712,8 @@ int main(int argc, char **argv)
 	ksys_use_daif((uint64_t *)sym("KiLiberoxsDaif"));
 	if (sym("KiLiberoxsTpidr")) kuser_use_tpidr((volatile uint64_t *)sym("KiLiberoxsTpidr"));
 	else { fprintf(stderr, "kstart: the kernel has no KiLiberoxsTpidr\n"); return 1; }	/* the kernel reads and writes it directly (lxdaif.h) */
-	kx_targets.handler = sym("KiArm64HandleSynchronousException");
+	kx_targets.handler = sym("KiLiberoxsSyncEntry");	/* into KiArm64HandleSynchronousException, unwindably */
+	if (!kx_targets.handler) { fprintf(stderr, "kstart: the kernel has no KiLiberoxsSyncEntry\n"); return 1; }
 	kx_targets.restore_irql = sym("KiRestoreTrapFrameIrql");
 	kx_targets.pcr_ptr = sym("KeArm64CurrentPcr");
 	kx_targets.thread_startup_exit = sym("KiArm64ThreadStartupExit");

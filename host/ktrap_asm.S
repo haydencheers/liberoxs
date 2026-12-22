@@ -9,11 +9,14 @@
 	.p2align 2
 	.globl _kx_sync_trampoline
 _kx_sync_trampoline:
-	mov	x19, x0
+	ldr	x16, [x0, #0x120]		// the interrupted SP and PC, as a machine frame
+	ldr	x17, [x0, #0x128]		// for the kernel's unwinder (KiLiberoxsSyncEntry)
+	stp	x16, x17, [sp, #-16]!
 	adrp	x16, _kx_targets@PAGE
 	add	x16, x16, _kx_targets@PAGEOFF
-	ldr	x16, [x16]			// KiArm64HandleSynchronousException
+	ldr	x16, [x16]			// KiLiberoxsSyncEntry
 	blr	x16
+	add	sp, sp, #16
 	mov	x19, sp				// the context, where it is now: a first win32k call moves the stack
 	cbz	x0, 2f
 	ldr	x20, [x19, #0x138]		// TrapFramePointer

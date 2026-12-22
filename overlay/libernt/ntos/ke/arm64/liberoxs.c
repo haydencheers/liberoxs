@@ -71,6 +71,48 @@ typedef struct _LIBEROXS_BOOT
 enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS, LIBEROXS_RAM_REGISTRY,
        LIBEROXS_RAM_HAL, LIBEROXS_RAM_DRIVER, LIBEROXS_RAM_DISK };
 
+/*
+ * The way into KiArm64HandleSynchronousException for an exception the host
+ * delivers. The host's trampoline calls this with x0 = the exception context
+ * and, at [sp], the interrupted SP and PC: a machine frame, as the CPU's own
+ * vector (trapvec.S) describes with .seh_pushframe. So the kernel's unwinder
+ * can walk from a handler back into the code that faulted, which a
+ * try/except around a probe of a caller's buffer needs (RtlUnwindEx); the
+ * host's code has no unwind data. x19 to x30 are the interrupted ones on
+ * the way in, so the frames above hold their true values.
+ * Offsets: x0 at 0x28 in the context, SP at 0x120 (host/ktrap.c, C_X, C_SP).
+ */
+__asm__(
+    "    .text\n"
+    "    .p2align 2\n"
+    "    .globl KiLiberoxsSyncEntry\n"
+    "    .seh_proc KiLiberoxsSyncEntry\n"
+    "KiLiberoxsSyncEntry:\n"
+    "    .seh_pushframe\n"
+    "    str x30, [sp, #-16]!\n"            /* the host's return address */
+    "    .seh_stackalloc 16\n"
+    "    ldp x19, x20, [x0, #0xc0]\n"
+    "    .seh_nop\n"
+    "    ldp x21, x22, [x0, #0xd0]\n"
+    "    .seh_nop\n"
+    "    ldp x23, x24, [x0, #0xe0]\n"
+    "    .seh_nop\n"
+    "    ldp x25, x26, [x0, #0xf0]\n"
+    "    .seh_nop\n"
+    "    ldp x27, x28, [x0, #0x100]\n"
+    "    .seh_nop\n"
+    "    ldp x29, x30, [x0, #0x110]\n"
+    "    .seh_nop\n"
+    "    stp x29, x30, [sp, #-16]!\n"
+    "    .seh_save_fplr_x 16\n"
+    "    .seh_endprologue\n"
+    "    bl KiArm64HandleSynchronousException\n"
+    "    add sp, sp, #16\n"
+    "    ldr x30, [sp], #16\n"
+    "    ret\n"
+    "    .seh_endproc\n"
+);
+
 /* the host finds the entry in the export table; this also keeps the linker
  * from dropping it, since nothing in the kernel calls it */
 #pragma comment(linker, "/export:LiberoxsStartKernel")

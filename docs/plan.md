@@ -171,8 +171,8 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   `KiLiberoxsTpidr`, and `host/kuser.c` gives that to the VM on entry and
   takes it back on every exit. 44 of 44 pass.
 - **The rest of `kernel32_apitest` (4.5), about 301 tests beyond the console
-  ones [V]:** 269 clean (with `Arm64ThreadIdRegister` fixed); 29 with some
-  failures; 6 hang (`JobObjectUI`, `ProcessMitigationPolicy`,
+  ones [V]:** 269 clean (with `Arm64ThreadIdRegister` fixed), 275 with the
+  six below; 29 with some failures; 6 hung, now fixed (below) (`JobObjectUI`, `ProcessMitigationPolicy`,
   `ThreadPowerThrottling`, `ReadFile`, `RemoteThreadInit`,
   `WriteFileBadBuffer`). Sorted so far:
   - Our setup, not bugs: `GetVolumeInformation`, `GetCurrentDirectory`,
@@ -194,9 +194,33 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
     `CreateSymbolicLinkDevMode`, `WorkingSetPressure`, the three `Wer*`
     tests.
 
+- **The 6 hangs: one cause, ours, fixed [V].** A system call given a bad
+  pointer (`ReadFile` into a `NULL` buffer) faults in `ProbeForWrite`, inside
+  `NtReadFile`'s `try`/`except`. The kernel's unwinder (`RtlUnwindEx`) walks
+  from the handler back to `NtReadFile` through the code that took the
+  exception; on real hardware that is the CPU's vector, whose unwind data
+  says where the interrupted SP and PC are (`.seh_pushframe`), but here it
+  was the host's trampoline, which has none. So the unwind gave up, the
+  dispatcher resumed at the faulting instruction, and it faulted again,
+  millions of times. Now the host calls the kernel's handler through
+  `KiLiberoxsSyncEntry` (overlay `liberoxs.c`), which has that unwind data
+  and takes x19 to x30 from the interrupted context. All six pass:
+  `ReadFile` 80, `WriteFileBadBuffer` 62, `RemoteThreadInit` 30,
+  `ProcessMitigationPolicy` 18, `ThreadPowerThrottling` 19, `JobObjectUI`
+  113 checks, no failures. One thing for LiberNT, documented and not
+  reported: when `RtlUnwindEx` does return, `__C_specific_handler`
+  (`ntos/rtl/arm64/ehandler.c`) sets the target in the unwind copy of the
+  context, not the one the dispatcher resumes from, so a failed unwind
+  becomes an endless retry rather than a stop.
+- Seen on the way: every run makes about 213,000 `NtQuerySystemInformation`
+  calls, even a test that finishes at once; likely a poller at start-up,
+  and perhaps seconds of start-up time. `LIBEROXS_SYSCALLS=1` lists the
+  busiest system calls at the end of a run (numbers; names from `ntdll`'s
+  stubs).
+
 **Next session starts here.**
 
-1. Why the 6 kernel32 tests hang.
+1. The 213,000 `NtQuerySystemInformation` calls: who, and can they go.
 2. Compare the failing tests with LiberNT in QEMU to split ours from
    upstream's; `ProcessAddressSpaceIsolation`'s error code.
 3. `ConsoleVirtualTerminal`'s paste: compare with LiberNT in QEMU.
@@ -283,7 +307,7 @@ LiberNT's own console tests pass.
 | 4.6 | Named environments: each a named APFS clone of the base disk image (for example `~/.liberoxs/envs/<name>/disk.img`), with an optional setup folder or script run on first boot and a small config (start command, shared Mac folder, memory); commands like `liberoxs env new/reset/rm` and `liberoxs run --env <name>`. No layers: a rebuilt base image does not reach existing environments (a disk layered on a read-only base would, later, if needed) | Claude | 4.3, 4.4 | to do |
 | 4.7 | Layered environments (later, if needed): like a container image, an environment is a stack of layers (files plus registry changes) over a read-only LiberNT base, so a rebuilt base reaches every environment and layers (a tool set, a configuration) can be shared between environments. Our own layers only: Windows container images are Microsoft's files, licensed for Windows hosts, and against LiberNT's clean-room practice | Claude | 4.6 | idea |
 | 4.8 | Environment variables and the current folder from the Mac: `tools/liberoxs <command>` in a Mac folder runs in that folder (as a drive from 4.4) with the Mac's variables passed in | Claude | 4.4 | to do |
-| 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | doing: console 31/32; kernel32 269 of ~301 clean, 6 hang |
+| 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | doing: console 31/32; kernel32 275 of ~301 clean, none hang |
 
 ## R5: x64 programs
 
