@@ -1,11 +1,51 @@
 # How fast liberoxs is
 
 All figures were measured on 22 and 23 Dec 2026 on an Apple M4 Pro with 24 GB and
-macOS 26.7.3, with the debug build of LiberNT that liberoxs uses. They are
+macOS 26.7.3, with debug builds of LiberNT. Up to the morning of 23 Dec that was
+LiberNT's default, compiled without optimisation (`-O0`, kernel UBSan on);
+liberoxs now uses an optimised one ([below](#the-optimised-build)). They are
 single machines and small samples (two to four runs each), so read them as
 rough. How each was measured is given with it.
 
+## The optimised build
+
+The same benchmark on liberoxs with LiberNT built both ways, one run each, one
+after the other, 23 Dec 2026 (`bench/bench.c` as a console program). Both are debug
+builds with their assertions; the new one is `-O2` with kernel UBSan off.
+Microseconds.
+
+| Task | `-O0` | `-O2` (now) |
+|---|---|---|
+| Drawing a line of text | 50 | 11 |
+| Filling 800 × 600 pixels | 1,109 | 61 |
+| Copying 800 × 600 pixels to the screen | 108 | 69 |
+| Listing System32 | 697 | 256 |
+| Creating, writing and deleting a small file | 146 | 69 |
+| Reading a registry value | 12.9 | 7.5 |
+| Starting and ending a program | 14,331 | 8,712 |
+| Starting and ending a thread | 370 | 289 |
+| Allocating and freeing 64 KB | 14.5 | 10.6 |
+| First touch of a page | 2.4 | 1.5 |
+| Writing 16 MB to disk | 29,407 | 25,787 |
+| A message to another process and back | 41 | 38 |
+| A message to another thread and back | 9.1 | 8.2 |
+| A system call | 2.1 | 1.9 |
+| Creating and closing a window | 4,029 | 4,265 |
+| Computing (1M steps) | 1,548 | 1,615 |
+
+What is left in the calls and messages is mostly the crossing into and out of the VM.
+
+**Firefox** 162 for Arm, first start on a new disk, from starting liberoxs to
+the finished welcome screen (a screenshot about every 0.4 s, builds in turn, four runs each):
+10.4–11.1 s with `-O0`, 7.9–8.3 s with `-O2` (one of the four 4.9 s by this
+measure, probably the logo screen taken for the finished one). Its
+window appears at 6.2–6.5 s and 4.0–4.1 s. A page that draws on a canvas ran at
+about 43 frames a second with either.
+
 ## Everyday tasks, against LiberNT in QEMU
+
+Both sides here are the `-O0` build; the comparison has not been repeated with
+optimised ones.
 
 `tools/bench.sh qemu`, then `tools/bench.sh liberoxs` (`bench/bench.c`), one
 after the other on an idle Mac, 23 Dec 2026. Both run debug builds of the same
@@ -92,7 +132,11 @@ starting the process to `cmd` exiting:
 | The interrupt mask in memory | 8.1 |
 | Keys by interrupt, network | 8.0 |
 | Copies, drawing and system registers without faults | 3.2 |
-| Buffer checks and stacks without faults (now) | 2.6–2.8 |
+| Buffer checks and stacks without faults | 2.6–2.8 |
+| Optimised build, and the host compiled only when it changed (now) | 1.2 |
+
+The last row is `tools/run-kstart.sh` on a disk that had started before. Of the
+gain, 1.1 s is the start script no longer compiling the host each time.
 
 PowerShell 7 (`tools/liberoxs --pwsh -Command ...`, already on the disk):
 4.1–4.5 s in all (two runs), 26 s at first. The desktop (`--desktop`, first
@@ -114,7 +158,8 @@ types 43 keys into Notepad, 30 ms apart, and compares the screen after each:
 | Memory in whole 16 KiB groups | 19 / 32 ms | 30 / 55–78 ms |
 | The interrupt mask in memory | 15 / 22 ms | 26 / 51 ms |
 | Idle sleep, and keys by interrupt | 8 / 41–46 ms | 17–23 / 82–87 ms |
-| Drawing without faults (now, two runs) | 7–8 / 14–17 ms | 16 / 46–47 ms |
+| Drawing without faults (two runs) | 7–8 / 14–17 ms | 16 / 46–47 ms |
+| Optimised build (now, three runs) | 2–3 / 4–5 ms | 9 / 25–26 ms |
 
 ## An idle desktop
 
@@ -174,6 +219,7 @@ What costs most now is described under
 | `LIBEROXS_WFI_SPIN=1` | The old idle loop: wait 100 µs and return |
 | `LIBEROXS_WFI_NOSPIN=1` | Sleep at once in `wfi`, without the first 2 ms of waiting |
 | `LIBEROXS_NOPATCH=1` | Leave the kernel's privileged instructions as they are, so each one traps |
+| `LIBEROXS_FLUSH_ALWAYS=1` | Empty the VM's TLB and instruction cache at every entry, as before 23 Dec; now only when something changed |
 | `LIBEROXS_RAM=N` | Windows' memory in MiB (2048 unless set) |
 | `LIBEROXS_DROP_ALL=1` | Drop every mirror on an address-space switch, as before |
 | `LIBEROXS_KEYTIMES=1` | With `LIBEROXS_TYPE`: each key's times |

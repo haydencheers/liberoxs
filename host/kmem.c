@@ -493,7 +493,7 @@ int km_fault(uint64_t va, int write, int exec)
 		/* hardware dirty tracking, as DBM would do it: the whole group, since macOS maps it
 		 * as one (also when this page was dirty and a neighbour is still clean) */
 		for (int i = 0; i < 4; i++)
-			if ((*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { *e[i] &= ~KM_READONLY; km_stats.dirtied++; }
+			if ((*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { *e[i] &= ~KM_READONLY; km_stats.dirtied++; km_changed.vm_tlb = 1; }
 	}
 	/* macOS gives the 16 KiB one protection: writable only if all four pages are. The
 	 * kernel's own constants do not count when the page beside them is written (an
@@ -645,7 +645,7 @@ static uint64_t *leaves(uint64_t g)
 }
 
 /* set by the kernel's IC IALLU (kpatch.c): some code changed since the last flush */
-uint32_t km_code_changed = 1;
+struct km_changed km_changed = { 1, 1, 1 };
 
 /* is this mirror still what the kernel's tables say? */
 static int still_right(mirror *m, int code_changed)
@@ -671,8 +671,8 @@ static void km_flush(void)
 	last_pc = ksys_pc; last_traps = traps;
 	if (again) return;
 	km_stats.flushes++;
-	int changed = km_code_changed != 0;
-	km_code_changed = 0;
+	int changed = km_changed.code != 0;
+	km_changed.code = 0;
 	leaves(1);
 	for (int t = 0; t < 512; t++)
 		for (int32_t i = heads[t], n; i; i = n) {
@@ -703,6 +703,7 @@ void km_tlbi(uint32_t insn, uint64_t xt)
 {
 	uint32_t crm = (insn >> 8) & 15, op2 = (insn >> 5) & 7;
 	km_stats.tlbi++;
+	km_changed.vm_tlb = 1;
 	if ((crm & 1) && (op2 & 1)) {	/* by address: VAE1, VAAE1, VALE1, VAALE1 and their IS/OS forms */
 		uint64_t va = (xt & 0xFFFFFFFFFFFULL) << 12;
 		if (!in_fixed(va)) unmirror(va & ~(G16 - 1));

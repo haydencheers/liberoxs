@@ -601,6 +601,7 @@ static void report(void)
 	fprintf(stderr, "user mode: %ld entries to the VM, %ld returns from the kernel; %ld system calls, %ld page faults, %ld other exceptions, "
 		"%ld interrupts (%ld stops of the VM) (%ld as an exception was on its way)\n", kuser_stats.entries, ktrap_stats.to_user, kuser_stats.svc, kuser_stats.aborts,
 		kuser_stats.other, kuser_stats.irqs, kuser_stats.kicks, kuser_stats.kicks_in_vector);
+	fprintf(stderr, "user mode: the VM's TLB emptied at %ld entries, its I-cache too at %ld\n", kuser_stats.emptied_tlb, kuser_stats.emptied_all);
 	if (kuser_stats.host_calls) fprintf(stderr, "user mode: %ld calls to the host (console)\n", kuser_stats.host_calls);
 	kuser_report();
 }

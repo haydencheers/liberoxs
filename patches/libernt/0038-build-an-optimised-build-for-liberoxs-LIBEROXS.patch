@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 09:37:51 +1100
+Subject: [PATCH] build: an optimised build for liberoxs (LIBEROXS)
+
+-DOPTIMIZE=5 builds into a folder of its own. Drivers are linked with
+sections 16 KiB apart: optimised ones are small enough for code and data to
+share a 16 KiB page, which macOS cannot have both executable and writable.
+The loader then copies a driver section by section, as its view has nothing
+in the gaps.
+---
+ configure.sh           |  1 +
+ ntos/mm/nt/ntimgload.c | 36 ++++++++++++++++++++++++++++++++++++
+ sdk/cmake/clang.cmake  |  8 +++++++-
+ 3 files changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/configure.sh b/configure.sh
+index ed7e44f9..353c1481 100755
+--- a/configure.sh
++++ b/configure.sh
+@@ -580,6 +580,7 @@ fi
+ 
+ # liberoxs: the macOS-process kernel variant builds into its own folder
+ case " $ROS_CMAKEOPTS " in *" -DLIBEROXS=1 "*|*" -DLIBEROXS:BOOL=1 "*) ROSBE_OUTPUT_SUFFIX="$ROSBE_OUTPUT_SUFFIX-liberoxs" ;; esac
++case " $ROS_CMAKEOPTS " in *" -DOPTIMIZE=5 "*) ROSBE_OUTPUT_SUFFIX="$ROSBE_OUTPUT_SUFFIX-O2" ;; esac
+ REACTOS_OUTPUT_PATH=output-$BUILD_ENVIRONMENT-$ARCH-$BUILD_TYPE_SUFFIX$ROSBE_OUTPUT_SUFFIX
+ EXPECTED_BUILD_DIR="$REACTOS_SOURCE_DIR/$REACTOS_OUTPUT_PATH"
+ 
+diff --git a/ntos/mm/nt/ntimgload.c b/ntos/mm/nt/ntimgload.c
+index 9c49f523..669273b5 100644
+--- a/ntos/mm/nt/ntimgload.c
++++ b/ntos/mm/nt/ntimgload.c
+@@ -162,6 +162,38 @@ MiDiscardImageCopy(
+         MiFreeSystemImage(ImageBase, Pages);
+ }
+ 
++#ifdef LIBEROXS
++/* Drivers are linked with 16 KiB sections here, and the view has nothing in the gaps between them */
++static
++VOID
++MiCopyImageSections(
++    _Out_ PVOID ImageBase,
++    _In_ PVOID View,
++    _In_ SIZE_T ViewSize)
++{
++    PIMAGE_NT_HEADERS Headers = RtlImageNtHeader(View);
++    PIMAGE_SECTION_HEADER Section = IMAGE_FIRST_SECTION(Headers);
++    SIZE_T Done = min(ROUND_TO_PAGES(Headers->OptionalHeader.SizeOfHeaders), ViewSize);
++    ULONG i;
++
++    RtlCopyMemory(ImageBase, View, Done);
++    for (i = 0; i < Headers->FileHeader.NumberOfSections; i++)
++    {
++        SIZE_T Start = Section[i].VirtualAddress;
++        SIZE_T Size = Section[i].Misc.VirtualSize ? Section[i].Misc.VirtualSize : Section[i].SizeOfRawData;
++
++        Size = ROUND_TO_PAGES(Size);
++        if (Start < Done || Start >= ViewSize)
++            continue;
++        Size = min(Size, ViewSize - Start);
++        RtlZeroMemory((PUCHAR)ImageBase + Done, Start - Done);
++        RtlCopyMemory((PUCHAR)ImageBase + Start, (PUCHAR)View + Start, Size);
++        Done = Start + Size;
++    }
++    RtlZeroMemory((PUCHAR)ImageBase + Done, ViewSize - Done);
++}
++#endif
++
+ static
+ NTSTATUS
+ MiLoadImageSection(_Inout_ PSECTION *SectionPtr,
+@@ -229,7 +261,11 @@ MiLoadImageSection(_Inout_ PSECTION *SectionPtr,
+     {
+         ASSERT(*ImageBase != NULL);
+         ASSERT(SessionLoad == MmIsSessionAddress(*ImageBase));
++#ifdef LIBEROXS
++        MiCopyImageSections(*ImageBase, View, ViewSize);
++#else
+         RtlCopyMemory(*ImageBase, View, ViewSize);
++#endif
+         KeSweepICache(*ImageBase, ViewSize);
+     }
+ 
+diff --git a/sdk/cmake/clang.cmake b/sdk/cmake/clang.cmake
+index 4cd00641..10d903b2 100644
+--- a/sdk/cmake/clang.cmake
++++ b/sdk/cmake/clang.cmake
+@@ -402,8 +402,14 @@ function(set_module_type_toolchain MODULE TYPE)
+             set(TYPE "wdmdriver")
+         endif()
+ 
++        # liberoxs: macOS protects 16 KiB at a time, and has no page of code that can be written
++        if(LIBEROXS)
++            set(_km_section_alignment 0x4000)
++        else()
++            set(_km_section_alignment 0x1000)
++        endif()
+         target_link_options(${MODULE} PRIVATE
+-            -Wl,--exclude-all-symbols,-file-alignment=0x1000,-section-alignment=0x1000
++            -Wl,--exclude-all-symbols,-file-alignment=0x1000,-section-alignment=${_km_section_alignment}
+             -Wl,/driver)
+ 
+         # LLD accepts the MSVC-style /driver option, but it does not support

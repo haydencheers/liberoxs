@@ -520,7 +520,7 @@ KiLiberoxsSweep(
     }
 
     __asm__ __volatile__("dsb ish" ::: "memory");
-    if (Kernel)
-        __asm__ __volatile__("ic ialluis\n\tdsb ish" ::: "memory");
+    /* for a program too: the host empties the VM's instruction cache when it sees one */
+    __asm__ __volatile__("ic ialluis\n\tdsb ish" ::: "memory");
     __asm__ __volatile__("isb" ::: "memory");
 }

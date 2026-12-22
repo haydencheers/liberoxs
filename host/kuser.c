@@ -10,9 +10,10 @@
 // and ELR/SPSR/ESR/FAR set by the CPU. The host hands that to the kernel as the
 // CPU would have (ktrap.c), and the kernel's way back to user mode comes here.
 //
-// Entering goes through a stub at EL1 in the same page that flushes the TLB
-// and I-cache (the kernel changed the tables or code from outside the VM) and
-// ERETs to the thread. The timer stops the VM with hv_vcpus_exit.
+// Entering goes through a stub at EL1 in the same page that ERETs to the thread.
+// The kernel changes page tables and code from outside the VM, so the stub first
+// empties the TLB if the kernel did a TLBI or changed TTBR0 since the last entry,
+// and the I-cache if it did an IC (km_changed, set by kpatch.c and kmem.c). The timer stops the VM with hv_vcpus_exit.
 #include "kuser.h"
 #include "kcon.h"
 #include "ksys.h"
@@ -31,7 +32,9 @@ volatile int kuser_in_guest;
 #define SHIM_IPA	0x10000000ULL	/* below RAM (which starts at 1 GiB) */
 #define SHIM_SIZE	0x8000ULL
 #define SHIM_VA		0xFFFFFFFFFFFFF000ULL	/* the last page of TTBR1's range */
-#define STUB_OFF	0x800
+#define STUB_OFF	0x800	/* I-cache and TLB */
+#define STUB_TLB	(STUB_OFF + 4)
+#define STUB_PLAIN	(STUB_OFF + 8)
 #define ATTR_NORMAL	0	/* AttrIndx of Normal write-back memory in NT's MAIR */
 #define NT_MAIR		0x444400FF444400FFULL	/* ARM64_NT_MAIR_VALUE (ke/arm64/boot.c) */
 
@@ -109,10 +112,9 @@ int kuser_init(void *ram, uint64_t ram_phys, uint64_t ram_bytes)
 		code[i * 32 + 1] = 0x14000000;
 	}
 	static const uint32_t stub[] = {
-		0xD508871F,	/* tlbi vmalle1 */
-		0xD5033B9F,	/* dsb ish */
-		0xD508751F,	/* ic iallu */
-		0xD5033B9F,	/* dsb ish */
+		0xD508711F,	/* ic ialluis: on every core, macOS moves the VM about */
+		0xD508831F,	/* tlbi vmalle1is (STUB_TLB) */
+		0xD5033B9F,	/* dsb ish (STUB_PLAIN) */
 		0xD5033FDF,	/* isb */
 		0xD69F03E0,	/* eret */
 	};
@@ -163,7 +165,6 @@ static void put_regs(const kuser_regs *r)
 	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SP_EL0, r->sp));
 	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, r->pc));
 	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SPSR_EL1, r->pstate & ~0x1FULL));	/* EL0t */
-	HV(hv_vcpu_set_reg(vcpu, HV_REG_PC, SHIM_VA + STUB_OFF));
 	HV(hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3C5));	/* EL1h, masked */
 	HV(hv_vcpu_set_reg(vcpu, HV_REG_FPCR, r->fpcr));
 	HV(hv_vcpu_set_reg(vcpu, HV_REG_FPSR, r->fpsr));
@@ -201,6 +202,24 @@ static void get_regs(kuser_regs *r, int exception)
 	}
 }
 
+/* what this entry has to empty. Stopped in the stub, before the ERET, the thread
+ * gets here again with nothing noted: then everything goes */
+static int stub_cut;
+static uint64_t entry_point(void)
+{
+	static uint64_t last_root = ~0ULL, last_asid;	/* the ASID is in TTBR1: a new process can have an old one's root */
+	static int always = -1;
+	if (always < 0) always = getenv("LIBEROXS_FLUSH_ALWAYS") != NULL;
+	uint64_t root = kreg(0, 2, 0, 0), asid = kreg(0, 2, 0, 1);
+	int code = km_changed.vm_code || stub_cut || always, tlb = km_changed.vm_tlb || root != last_root || asid != last_asid;
+	km_changed.vm_code = km_changed.vm_tlb = 0;
+	stub_cut = 0;
+	last_root = root; last_asid = asid;
+	if (code) { kuser_stats.emptied_all++; return STUB_OFF; }
+	if (tlb) { kuser_stats.emptied_tlb++; return STUB_TLB; }
+	return STUB_PLAIN;
+}
+
 static __attribute__((noreturn)) void run(void)
 {
 	put_regs(&cur);
@@ -211,6 +230,7 @@ static __attribute__((noreturn)) void run(void)
 			ktrap_user_irq(&cur, cur_kernel_sp);
 		}
 		kuser_stats.entries++;
+		HV(hv_vcpu_set_reg(vcpu, HV_REG_PC, SHIM_VA + entry_point()));
 again:
 		kuser_in_guest = 1;
 		hv_return_t r = hv_vcpu_run(vcpu);
@@ -225,7 +245,8 @@ again:
 			 * let it. Its registers are only in the VM; starting again from cur
 			 * would do everything since the last entry a second time. */
 			if ((cpsr & 0xF) != 0 && pc - SHIM_VA < STUB_OFF) { kuser_stats.kicks_in_vector++; goto again; }
-			if ((cpsr & 0xF) == 0) get_regs(&cur, 0);	/* else still in the stub: run it again */
+			if ((cpsr & 0xF) == 0) get_regs(&cur, 0);
+			else stub_cut = 1;	/* still in the stub: run it again */
 			put_regs(&cur);
 			continue;
 		}

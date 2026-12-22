@@ -27,7 +27,7 @@ system drive](docs/first-desktop.png)
 
 ## What works
 
-- Windows starts and runs a command in under 3 s on Apple silicon (M4 Pro); the
+- Windows starts and runs a command in under 2 s on Apple silicon (M4 Pro); the
   desktop is up in under 10 s.
 - Programs compute and draw at about the speed of LiberNT in QEMU. System calls
   and messages between programs are slower, up to about 20 times
@@ -45,7 +45,9 @@ system drive](docs/first-desktop.png)
   the internet through the Mac's own connections, so the Mac's VPN and DNS
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
   over 50 MB/s from a nearby server. Nothing can connect in to Windows.
-- Of the 330 `kernel32_apitest` tests that report a result, 308 pass with no
+- Firefox for Arm opens in about 8 s (from starting liberoxs) and loads web
+  pages. It has only been tried briefly.
+- Of the 330 `kernel32_apitest` tests that report a result, 309 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
   to how liberoxs is set up (no `C:` drive, programs run as SYSTEM, a RAM disk).
 

@@ -91,7 +91,10 @@ extern int km_explain;
 extern int km_last_kind;
 extern volatile uint64_t *km_roots;
 extern volatile uint64_t *km_empty_root;	/* the kernel's KiArm64EmptyUserRootPhysical */
-extern uint32_t km_code_changed;
+extern struct km_changed {	/* what the kernel changed, by its own TLBI and IC instructions: */
+	uint32_t code, vm_code;	/* since km_flush last looked; since the VM's I-cache was emptied */
+	uint32_t vm_tlb;	/* since the VM's TLB was emptied (kuser.c) */
+} __attribute__((aligned(8))) km_changed;
 #define KM_FILTER_BITS 20
 extern uint16_t km_filter[1 << KM_FILTER_BITS];	/* how many mirrors have this in bits 14-33 of the address, xor bits 34 and up */
 void km_region_report(void);

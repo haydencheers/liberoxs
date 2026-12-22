@@ -4,7 +4,7 @@
 # one address it can have (0x140000000), and for x86, and runs the three at once,
 # each on a copy of the disk image. Run tools/run-kstart.sh once first (it builds the host).
 cd "$(dirname "$0")/.." || exit 1
-bin=$HOME/.local/opt/rosbe/llvm-mingw/bin; out=libernt/output-Clang-arm64-debug-liberoxs
+bin=$HOME/.local/opt/rosbe/llvm-mingw/bin; out=libernt/output-Clang-arm64-debug-liberoxs-O2
 dir=build/intel; mkdir -p $dir
 build() { n=$1; a=$2; shift 2; "$bin/$a-w64-mingw32-clang++" -D_WIN32_WINNT=0x0A00 -O2 -s -static -o $dir/$n.exe tests/intel/checks.cpp "$@" || exit 1; }
 build x64 x86_64

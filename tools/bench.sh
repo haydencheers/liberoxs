@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 here=$(pwd)
 which=$1
 case $which in
-liberoxs) out=libernt/output-Clang-arm64-debug-liberoxs ;;
+liberoxs) out=libernt/output-Clang-arm64-debug-liberoxs-O2 ;;
 qemu) out=libernt/output-Clang-arm64-debug ;;
 *) echo "usage: tools/bench.sh liberoxs | qemu" >&2; exit 2 ;;
 esac

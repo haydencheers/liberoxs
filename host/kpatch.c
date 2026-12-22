@@ -12,7 +12,8 @@
 //                                          else the instruction itself (kmem.c)
 //   MSR DAIF, DAIFSet, DAIFClr             a store; the instruction itself if this
 //                                          unmasks and an interrupt waits (kirq.c)
-//   TLBI of one address                    nothing if none of our mirrors can be there
+//   TLBI of one address                    a note for the VM's TLB (kuser.c), and
+//                                          nothing more if none of our mirrors can be there
 //   IC IALLU, IC IALLUIS                   a note that code changed (kmem.c, still_right)
 //   MSR PAN and other PSTATE fields        nothing (ksys does nothing for them)
 // The stubs change no register but the result, and no flags. They use 16 bytes
@@ -131,8 +132,8 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 	}
 	if ((insn & 0xFFFFFBFF) == 0xD508711F) {	/* IC IALLUIS, IC IALLU */
 		PUSH(a, b);
-		put_address(a, (uint64_t)&km_code_changed);
-		put(0xB9000000 | a << 5 | a);	/* str wa, [xa]: its address is not 0 */
+		put_address(a, (uint64_t)&km_changed.code);
+		STR(a, a);	/* both halves, code and vm_code: neither half of the address is 0 */
 		POP(a, b);
 		return 1;
 	}
@@ -140,6 +141,8 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 		uint32_t crm = (insn >> 8) & 15, op2 = (insn >> 5) & 7;
 		if (!(crm & 1) || !(op2 & 1) || rt == 31) return 0;
 		PUSH(a, b);
+		put_address(a, (uint64_t)&km_changed.vm_tlb);
+		put(0xB9000000 | a << 5 | a);				/* str wa, [xa]: the VM's TLB is out of date (kuser.c) */
 		put(0xCA400000 | rt << 16 | 20u << 10 | rt << 5 | b);	/* eor xb, xt, xt, lsr #20 */
 		put(0xD3400000 | 2u << 16 | (KM_FILTER_BITS + 1u) << 10 | b << 5 | b);	/* ubfx xb, xb, #2, #20: the group, as km_filter counts them */
 		put_address(a, (uint64_t)km_filter);

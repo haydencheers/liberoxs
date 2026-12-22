@@ -55,11 +55,13 @@ first on the `PATH`. Source it in every shell you build LiberNT in.
 ```sh
 . tools/libernt-env.sh
 cd libernt
-./configure.sh -a arm64 -DLIBEROXS=1
+./configure.sh -a arm64 -DLIBEROXS=1 -DOPTIMIZE=5 -DENABLE_KERNEL_UBSAN=OFF
 ```
 
-`-DLIBEROXS=1` builds LiberNT's kernel for liberoxs, in its own folder,
-`libernt/output-Clang-arm64-debug-liberoxs`. It also makes the disk image
+`-DLIBEROXS=1` builds LiberNT's kernel for liberoxs. `-DOPTIMIZE=5` compiles with
+`-O2`; LiberNT's own default is no optimisation, which is up to 18 times slower at
+drawing. The two together build in their own folder,
+`libernt/output-Clang-arm64-debug-liberoxs-O2`. `LIBEROXS` also makes the disk image
 3 GiB instead of 1.5 GiB, and puts the full ICU in it. The first run fetches
 the sources LiberNT's build needs (`feeds.conf`); add `--no-feeds-update` on
 later runs to skip that.
@@ -67,7 +69,7 @@ later runs to skip that.
 ## 4. Build the kernel and the disk image
 
 ```sh
-cd output-Clang-arm64-debug-liberoxs
+cd output-Clang-arm64-debug-liberoxs-O2
 ninja ntoskrnl liberntimg
 ```
 
@@ -75,7 +77,8 @@ ninja ntoskrnl liberntimg
 `LiberNT.img`. A first build takes tens of minutes. After a change to the
 kernel alone, `ninja ntoskrnl` is enough; after a change to anything on the
 disk, `ninja liberntimg`, then `tools/liberoxs --fresh` to start from the new
-image.
+image. **`--fresh` erases Windows' disk**: the programs you installed, the accounts and
+the files on it.
 
 ## 5. Run it
 

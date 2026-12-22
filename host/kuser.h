@@ -29,7 +29,7 @@ void kuser_kick(void);
 /* what kuser_go set up, now, when already on the host's stack */
 __attribute__((noreturn)) void kuser_run(void);
 
-extern struct kuser_stats { long entries, svc, aborts, other, irqs, kicks, kicks_in_vector, host_calls; } kuser_stats;
+extern struct kuser_stats { long entries, svc, aborts, other, irqs, kicks, kicks_in_vector, host_calls, emptied_all, emptied_tlb; } kuser_stats;
 
 extern int kuser_verbose;
 void kuser_report(void);

@@ -1,16 +1,30 @@
 #!/bin/sh
 # Run LiberNT's kernel (the LIBEROXS build) inside a macOS process (plan R1).
-#   tools/run-kstart.sh            build the host, refresh the symbol map, run
-# Build the kernel first:  . tools/libernt-env.sh; cd libernt/output-Clang-arm64-debug-liberoxs; ninja ntoskrnl
+#   tools/run-kstart.sh            build the host and the symbol map if they are out of date, run
+# Build the kernel first:  . tools/libernt-env.sh; cd libernt/output-Clang-arm64-debug-liberoxs-O2; ninja ntoskrnl
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
-out=$here/libernt/output-Clang-arm64-debug-liberoxs
+out=$here/libernt/output-Clang-arm64-debug-liberoxs-O2
 cd "$here"
-cc -O2 -Wall -Wl,-export_dynamic -o build/kstart host/pe.c host/ksys.c host/kmem.c host/kemul.c host/ktrap.c host/ktrap_asm.S host/kirq.c host/kload.c host/kuser.c host/kcon.c host/kshare.c host/kscreen.c host/knet.c host/kntfs.c host/kpatch.c host/kstart.c "$out/host-tools/bin/sdk/lib/cmlib/libcmlibhost.a" -I/opt/homebrew/opt/libslirp/include -L/opt/homebrew/opt/libslirp/lib -lslirp -framework Hypervisor
-cc -O2 -Wall -fobjc-arc -o build/lxview host/lxview.m -framework Cocoa -framework QuartzCore
-# user mode runs in a Hypervisor.framework VM, which needs this entitlement (an ad-hoc signature is enough)
-codesign --sign - --force --entitlements tools/hypervisor.entitlements build/kstart 2>/dev/null || codesign --sign - --force --entitlements tools/hypervisor.entitlements build/kstart
-"$HOME/.local/opt/rosbe/llvm/bin/llvm-nm" -n "$out/symbols/ntoskrnl.exe" | awk '$2 ~ /^[tTdDbBrR]$/' > build/ntoskrnl-liberoxs.syms
+# true if $1 is missing, or older than one of the others
+stale() { t=$1; shift; [ -f "$t" ] || return 0; for f; do [ "$f" -nt "$t" ] && return 0; done; return 1; }
+# each is made under another name and moved into place, so a run that is stopped, or another
+# one at the same time, leaves no half-made file that looks up to date
+if stale build/kstart host/*.c host/*.h host/*.S tools/hypervisor.entitlements tools/run-kstart.sh "$out/host-tools/bin/sdk/lib/cmlib/libcmlibhost.a"; then
+	new=build/kstart.$$
+	cc -O2 -Wall -Wl,-export_dynamic -o $new host/pe.c host/ksys.c host/kmem.c host/kemul.c host/ktrap.c host/ktrap_asm.S host/kirq.c host/kload.c host/kuser.c host/kcon.c host/kshare.c host/kscreen.c host/knet.c host/kntfs.c host/kpatch.c host/kstart.c "$out/host-tools/bin/sdk/lib/cmlib/libcmlibhost.a" -I/opt/homebrew/opt/libslirp/include -L/opt/homebrew/opt/libslirp/lib -lslirp -framework Hypervisor
+	# user mode runs in a Hypervisor.framework VM, which needs this entitlement (an ad-hoc signature is enough)
+	codesign --sign - --force --entitlements tools/hypervisor.entitlements $new 2>/dev/null || codesign --sign - --force --entitlements tools/hypervisor.entitlements $new
+	mv $new build/kstart
+fi
+if stale build/lxview host/lxview.m tools/run-kstart.sh; then
+	cc -O2 -Wall -fobjc-arc -o build/lxview.$$ host/lxview.m -framework Cocoa -framework QuartzCore
+	mv build/lxview.$$ build/lxview
+fi
+if stale build/ntoskrnl-liberoxs.syms "$out/symbols/ntoskrnl.exe" tools/run-kstart.sh; then
+	"$HOME/.local/opt/rosbe/llvm/bin/llvm-nm" -n "$out/symbols/ntoskrnl.exe" | awk '$2 ~ /^[tTdDbBrR]$/' > build/syms.$$
+	mv build/syms.$$ build/ntoskrnl-liberoxs.syms
+fi
 mkdir -p build/nls
 cp "$out/media/nls/c_1252.nls" "$out/media/nls/c_437.nls" "$here/libernt/media/nls/l_intl.nls" build/nls/
 # macOS's nano malloc zone (0x6000_0000_0000) would sit in the kernel's system space

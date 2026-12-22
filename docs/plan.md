@@ -472,9 +472,19 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 **Next session starts here.**
 
-0. Firefox (Arm64) "struggles to open" (Hayden, 23 Dec 2026): not looked at yet.
-   It needs a test install on a fresh disk. One virtual CPU is a suspect, not
-   a finding.
+0. Firefox (Arm64) "struggled to open" (Hayden, 23 Dec 2026): it opens, and kept
+   the one processor busy throughout. The main cause found [V]: LiberNT was
+   compiled without optimisation, its default. Now `-O2` (patch 0038): the welcome
+   screen in about 8 s instead of 10.5–11. example.com and a local page load. Still
+   to do: use it past the welcome screen (its terms are Hayden's to accept), and
+   what costs most now. Candidates seen in the `-O0` profile: `nsi.dll` asks for the list
+   of network adapters again for each entry (about 45,000 calls in 12 s); about
+   22,000 access checks from one caller, not identified; signals for pages not mirrored.
+   A disk made before this keeps its unoptimised programs and drivers; only the kernel
+   and the drivers loaded at boot are new. A way to update a disk in place, without `--fresh`, is
+   missing.
+   Test programs are not in the optimised image: the kernel32 run copied them
+   from the `-O0` one onto a copy of the disk.
 0. The screen size following the window; sound; the clipboard. Speed still to
    gain: windows (3.8 times QEMU), writing to disk (2.9 times), and TLB
    invalidations and address-space switches (about 1.2 and 0.7 million traps in
