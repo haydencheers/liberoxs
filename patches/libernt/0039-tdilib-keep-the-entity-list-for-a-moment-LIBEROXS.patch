@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 10:16:17 +1100
+Subject: [PATCH] tdilib: keep the entity list for a moment (LIBEROXS)
+
+nsi.dll and iphlpapi.dll ask for the whole list again for each entry they look at. A system call is dear here; this halves the ones Firefox makes to the network.
+---
+ sdk/lib/tdilib/enum.c | 58 ++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 57 insertions(+), 1 deletion(-)
+
+diff --git a/sdk/lib/tdilib/enum.c b/sdk/lib/tdilib/enum.c
+index ee09c386..3c6d99fe 100644
+--- a/sdk/lib/tdilib/enum.c
++++ b/sdk/lib/tdilib/enum.c
+@@ -110,10 +110,63 @@ VOID tdiFreeThingSet( PVOID things ) {
+     HeapFree( GetProcessHeap(), 0, things );
+ }
+ 
++#ifdef LIBEROXS
++/* The callers ask for the whole list again for each entry they look at, and a
++ * system call costs far more here than on a real machine: keep it for a moment. */
++#define ENTITY_SET_LIFETIME 50 /* ms */
++
++struct entity_set_cache {
++    ULONGLONG time;
++    DWORD count;
++    TDIEntityID set[ANYSIZE_ARRAY];
++};
++static struct entity_set_cache *entitySetCache; /* whoever takes it out owns it */
++
++static void entitySetCachePut( struct entity_set_cache *cache ) {
++    cache = InterlockedExchangePointer( (PVOID *)&entitySetCache, cache );
++    if( cache ) HeapFree( GetProcessHeap(), 0, cache );
++}
++
++static BOOL entitySetCacheGet( TDIEntityID **entitySet, PDWORD numEntities ) {
++    struct entity_set_cache *cache = InterlockedExchangePointer( (PVOID *)&entitySetCache, NULL );
++    TDIEntityID *copy = NULL;
++
++    if( !cache ) return FALSE;
++    if( GetTickCount64() - cache->time < ENTITY_SET_LIFETIME &&
++        (copy = HeapAlloc( GetProcessHeap(), 0, (cache->count + 1) * sizeof(*copy) )) ) {
++        memcpy( copy, cache->set, cache->count * sizeof(*copy) );
++        *entitySet = copy;
++        *numEntities = cache->count;
++        entitySetCachePut( cache );
++        return TRUE;
++    }
++    HeapFree( GetProcessHeap(), 0, cache );
++    return FALSE;
++}
++
++static void entitySetCacheFill( const TDIEntityID *entitySet, DWORD numEntities, ULONGLONG time ) {
++    struct entity_set_cache *cache = HeapAlloc( GetProcessHeap(), 0, sizeof(*cache) + numEntities * sizeof(*entitySet) );
++
++    if( !cache ) return;
++    cache->time = time; /* from before the question, so never later than the answer */
++    cache->count = numEntities;
++    memcpy( cache->set, entitySet, numEntities * sizeof(*entitySet) );
++    entitySetCachePut( cache );
++}
++#endif
++
+ NTSTATUS tdiGetEntityIDSet( HANDLE tcpFile,
+                             TDIEntityID **entitySet,
+                             PDWORD numEntities ) {
+-    NTSTATUS status = tdiGetSetOfThings( tcpFile,
++#ifdef LIBEROXS
++    ULONGLONG time = GetTickCount64();
++#endif
++    NTSTATUS status;
++
++#ifdef LIBEROXS
++    if( entitySetCacheGet( entitySet, numEntities ) ) return STATUS_SUCCESS;
++#endif
++    status = tdiGetSetOfThings( tcpFile,
+                                          INFO_CLASS_GENERIC,
+                                          INFO_TYPE_PROVIDER,
+                                          ENTITY_LIST_ID,
+@@ -124,6 +177,9 @@ NTSTATUS tdiGetEntityIDSet( HANDLE tcpFile,
+                                          (PVOID *)entitySet,
+                                          numEntities );
+ 
++#ifdef LIBEROXS
++    if( NT_SUCCESS(status) ) entitySetCacheFill( *entitySet, *numEntities, time );
++#endif
+     return status;
+ }
+ 

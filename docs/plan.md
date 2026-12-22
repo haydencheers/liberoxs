@@ -472,17 +472,24 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 **Next session starts here.**
 
-0. Firefox (Arm64) "struggled to open" (Hayden, 23 Dec 2026): it opens, and kept
-   the one processor busy throughout. The main cause found [V]: LiberNT was
-   compiled without optimisation, its default. Now `-O2` (patch 0038): the welcome
-   screen in about 8 s instead of 10.5–11. example.com and a local page load. Still
-   to do: use it past the welcome screen (its terms are Hayden's to accept), and
-   what costs most now. Candidates seen in the `-O0` profile: `nsi.dll` asks for the list
-   of network adapters again for each entry (about 45,000 calls in 12 s); about
-   22,000 access checks from one caller, not identified; signals for pages not mirrored.
-   A disk made before this keeps its unoptimised programs and drivers; only the kernel
-   and the drivers loaded at boot are new. A way to update a disk in place, without `--fresh`, is
-   missing.
+0. Firefox (Arm64) "struggled to open" (Hayden, 23 Dec 2026): done [V]. The main
+   cause was LiberNT compiled without optimisation, its default; now `-O2` (patch
+   0038). First start about 8 s; later ones show a page 3.7-4.1 s after starting
+   liberoxs. Wikipedia, GitHub, the BBC, Hacker News and OpenStreetMap load. Found on
+   the way and fixed:
+   - Programs' clock was wrong once the Mac had slept since it started
+     (`Date.now()` in the year 26383): the VM's counter leaves out sleep, the kernel's
+     does not. `same_counter` in `host/kuser.c` lines them up. Not tried: the Mac
+     sleeping while liberoxs runs.
+   - Windows' time zone is now the Mac's, daylight saving included (`host/ktime.c`,
+     patch 0040), set at each start; a zone chosen inside Windows lasts until then.
+   - The network libraries asked for the adapter list for each entry (patch 0039): less
+     than half the calls, about 5-10% less CPU with Firefox open.
+   Not tried: video, sound, downloads, signing in, long sessions.
+   kernel32 tests: 309 of 330 pass. `WerCrashReport` failed once in the full run, then
+   passed 18 times of 18.
+   Next here: **updating a disk in place**. A disk made earlier keeps its old,
+   unoptimised Windows programs, and `--fresh` erases it.
    Test programs are not in the optimised image: the kernel32 run copied them
    from the `-O0` one onto a copy of the disk.
 0. The screen size following the window; sound; the clipboard. Speed still to
@@ -494,7 +501,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 1. The Mac-folder drive, second version: one record per file shared by its
    opens, so sharing modes (`IoCheckShareAccess`) and byte-range locks
-   (`FsRtl` file locks) work; then the Windows time zone from the Mac's.
+   (`FsRtl` file locks) work.
 2. More start-up time: with the system calls gone, the remaining costs are
    the one-by-one memory accesses and the traps (see above).
 2. Compare the failing tests with LiberNT in QEMU to split ours from

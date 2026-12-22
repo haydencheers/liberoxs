@@ -21,7 +21,7 @@ volatile ULONG64 KiLiberoxsTpidr;
  * writes them; MiArchPteWrite flushes when it fills in an entry of one (kmem.c, switch_root) */
 volatile ULONG64 KiLiberoxsRoots[2];
 
-/* What the host tells the kernel. Version 6. Keep in step with host/kstart.c and host/kmem.h. */
+/* What the host tells the kernel. Version 8. Keep in step with host/kstart.c and host/kmem.h. */
 #define LIBEROXS_MAX_MODULES 16
 #define LIBEROXS_NAME_CHARS 160
 
@@ -72,6 +72,16 @@ typedef struct _LIBEROXS_BOOT
     ULONG64 ScreenPage;     /* a framebuffer in RAM (LIBEROXS_RAM_SCREEN), shown by the host; 0: none */
     ULONG ScreenWidth;      /* 32-bit pixels, B G R x in memory, rows of ScreenWidth */
     ULONG ScreenHeight;
+    struct                  /* the Mac's time zone, as Control\TimeZoneInformation keeps one (host/ktime.h) */
+    {
+        LONG Bias;
+        LONG StandardBias;
+        LONG DaylightBias;
+        ULONG Valid;
+        USHORT StandardStart[8];
+        USHORT DaylightStart[8];
+        WCHAR Key[128];
+    } Zone;
 } LIBEROXS_BOOT, *PLIBEROXS_BOOT;
 
 enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS, LIBEROXS_RAM_REGISTRY,
@@ -280,6 +290,63 @@ LiberoxsClockQuery(_Out_ PTIME_FIELDS TimeFields)
 
 static const HAL_ARM64_REAL_TIME_CLOCK LiberoxsClock = { "liberoxs host (the Mac's local time)", LiberoxsClockQuery, NULL };
 
+/*
+ * Windows takes the clock above for local time, so its time zone has to be the
+ * Mac's: put it in the registry at each start, before the kernel reads it there.
+ */
+static __typeof__(((PLIBEROXS_BOOT)0)->Zone) LiberoxsZone;
+
+VOID
+NTAPI
+KeLiberoxsSetTimeZone(VOID)
+{
+    UNICODE_STRING Path = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\TimeZoneInformation");
+    OBJECT_ATTRIBUTES Attributes;
+    WCHAR Daylight[RTL_NUMBER_OF(LiberoxsZone.Key)];
+    PWCHAR Found;
+    HANDLE Key;
+    NTSTATUS Status;
+    ULONG i;
+
+    if (!LiberoxsZone.Valid)
+        return;
+    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwOpenKey(&Key, KEY_SET_VALUE, &Attributes);
+    if (!NT_SUCCESS(Status))
+    {
+        DbgPrint("liberoxs: the time zone was not set (0x%08lx)\n", Status);
+        return;
+    }
+
+    /* "... Standard Time" in winter, "... Daylight Time" in summer */
+    RtlCopyMemory(Daylight, LiberoxsZone.Key, sizeof(Daylight));
+    Found = wcsstr(Daylight, L"Standard");
+    if (Found && LiberoxsZone.DaylightStart[1])
+        RtlCopyMemory(Found, L"Daylight", 8 * sizeof(WCHAR));
+
+    struct { PCWSTR Name; ULONG Type; PVOID Data; ULONG Size; } Values[] =
+    {
+        { L"Bias", REG_DWORD, &LiberoxsZone.Bias, sizeof(ULONG) },
+        { L"StandardBias", REG_DWORD, &LiberoxsZone.StandardBias, sizeof(ULONG) },
+        { L"DaylightBias", REG_DWORD, &LiberoxsZone.DaylightBias, sizeof(ULONG) },
+        { L"StandardStart", REG_BINARY, LiberoxsZone.StandardStart, sizeof(LiberoxsZone.StandardStart) },
+        { L"DaylightStart", REG_BINARY, LiberoxsZone.DaylightStart, sizeof(LiberoxsZone.DaylightStart) },
+        { L"StandardName", REG_SZ, LiberoxsZone.Key, (ULONG)(wcslen(LiberoxsZone.Key) + 1) * sizeof(WCHAR) },
+        { L"DaylightName", REG_SZ, Daylight, (ULONG)(wcslen(Daylight) + 1) * sizeof(WCHAR) },
+        { L"TimeZoneKeyName", REG_SZ, LiberoxsZone.Key, (ULONG)(wcslen(LiberoxsZone.Key) + 1) * sizeof(WCHAR) },
+    };
+    for (i = 0; i < RTL_NUMBER_OF(Values); i++)
+    {
+        UNICODE_STRING Name;
+
+        RtlInitUnicodeString(&Name, Values[i].Name);
+        Status = ZwSetValueKey(Key, &Name, 0, Values[i].Type, Values[i].Data, Values[i].Size);
+        if (!NT_SUCCESS(Status))
+            DbgPrint("liberoxs: time zone %S was not set (0x%08lx)\n", Values[i].Name, Status);
+    }
+    ZwClose(Key);
+}
+
 /* phase 1, at PASSIVE_LEVEL: a good time to give the HAL its clock too */
 static BOOLEAN LiberoxsIcPhase1Mmio(VOID)
 {
@@ -450,12 +517,13 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         LiberoxsLoadOptions[i] = Boot->LoadOptions[i];
     Lpb->LoadOptions = LiberoxsLoadOptions;
 
-    if (Boot->Version != 7)
+    if (Boot->Version != 8)
     {
-        DbgPrint("liberoxs: the host speaks version %lu, the kernel 7\n", Boot->Version);
-        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 7, 0);
+        DbgPrint("liberoxs: the host speaks version %lu, the kernel 8\n", Boot->Version);
+        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 8, 0);
     }
     LiberoxsLocalTime = Boot->LocalTime;
+    LiberoxsZone = Boot->Zone;
     LiberoxsCounterAtTime = Boot->CounterAtTime;
     LiberoxsCounterFrequency = Boot->CounterFrequency;
     LiberoxsAddModules(Lpb, Boot);

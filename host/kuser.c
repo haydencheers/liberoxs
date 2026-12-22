@@ -15,6 +15,7 @@
 // empties the TLB if the kernel did a TLBI or changed TTBR0 since the last entry,
 // and the I-cache if it did an IC (km_changed, set by kpatch.c and kmem.c). The timer stops the VM with hv_vcpus_exit.
 #include "kuser.h"
+#include <mach/mach_time.h>
 #include "kcon.h"
 #include "ksys.h"
 #include "kmem.h"
@@ -220,6 +221,29 @@ static uint64_t entry_point(void)
 	return STUB_PLAIN;
 }
 
+/* The kernel reads the Mac's counter, which goes on while the Mac sleeps; the VM's
+ * goes by mach_absolute_time, which does not. Programs compare the two (the
+ * precise system time counts on from the kernel's last tick), so make them the same,
+ * again whenever the Mac has slept. */
+static void same_counter(void)
+{
+	static int64_t set; static int have;
+	uint64_t best = ~0ULL; int64_t off = 0;
+	for (int i = 0; i < (have ? 1 : 8); i++) {
+		uint64_t a, b, m;
+		__asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(a));
+		m = mach_absolute_time();
+		__asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(b));
+		if (b - a < best) { best = b - a; off = (int64_t)(m - a - (b - a) / 2); }
+	}
+	int64_t d = off - set;
+	if (have && d < 24000 && d > -24000) return;	/* 1 ms: this thread was only interrupted between the reads */
+	if (have) { have = 0; same_counter(); return; }	/* measure it well */
+	have = 1; set = off;
+	kuser_stats.counter_set++;
+	HV(hv_vcpu_set_vtimer_offset(vcpu, (uint64_t)off));
+}
+
 static __attribute__((noreturn)) void run(void)
 {
 	put_regs(&cur);
@@ -230,6 +254,7 @@ static __attribute__((noreturn)) void run(void)
 			ktrap_user_irq(&cur, cur_kernel_sp);
 		}
 		kuser_stats.entries++;
+		same_counter();
 		HV(hv_vcpu_set_reg(vcpu, HV_REG_PC, SHIM_VA + entry_point()));
 again:
 		kuser_in_guest = 1;

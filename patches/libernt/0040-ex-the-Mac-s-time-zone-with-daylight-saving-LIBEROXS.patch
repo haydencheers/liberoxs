@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 10:16:17 +1100
+Subject: [PATCH] ex: the Mac's time zone, with daylight saving (LIBEROXS)
+
+The host's zone goes into the registry before the kernel reads it there. The dates daylight saving starts and ends were never read: a binary value needs a buffer that says its size. And the choice between the two was made before the clock was read.
+---
+ ntos/ex/exinit.c           |  8 ++++++++
+ ntos/include/internal/ke.h |  5 +++++
+ sdk/lib/rtl/timezone.c     | 14 ++++++++++++++
+ 3 files changed, 27 insertions(+)
+
+diff --git a/ntos/ex/exinit.c b/ntos/ex/exinit.c
+index 03c58c43..547ae92a 100644
+--- a/ntos/ex/exinit.c
++++ b/ntos/ex/exinit.c
+@@ -1251,11 +1251,19 @@ Phase1InitializationDiscard(
+         KeBugCheck(CONFIG_INITIALIZATION_FAILED);
+     }
+ 
++#ifdef LIBEROXS
++    KeLiberoxsSetTimeZone();
++#endif
+     ExRefreshTimeZoneInformation(&BootTime);
+ 
+     if (!ExpRealTimeIsUniversal)
+     {
+         ExUpdateSystemTimeFromCmos(FALSE, 0);
++#ifdef LIBEROXS
++        /* Whether daylight saving holds was decided above before there was a date: again, now that there is */
++        ExRefreshTimeZoneInformation(&BootTime);
++        ExUpdateSystemTimeFromCmos(FALSE, 0);
++#endif
+     }
+ 
+     if (!FsRtlInitSystem())
+diff --git a/ntos/include/internal/ke.h b/ntos/include/internal/ke.h
+index 86453979..6f0ad2f6 100644
+--- a/ntos/include/internal/ke.h
++++ b/ntos/include/internal/ke.h
+@@ -534,6 +534,11 @@ KiChpeSuspendCheckpoint(
+ );
+ 
+ #ifdef LIBEROXS
++/* ke/arm64/liberoxs.c: the Mac's time zone, into the registry */
++VOID
++NTAPI
++KeLiberoxsSetTimeZone(VOID);
++
+ /* KTHREAD.ChpeSuspendDeferred: a suspended thread that has yet to stop, and one that has */
+ #define KI_CHPE_SUSPEND_DEFERRED 1
+ #define KI_CHPE_SUSPEND_STOPPED  2
+diff --git a/sdk/lib/rtl/timezone.c b/sdk/lib/rtl/timezone.c
+index eb0cc0c3..f9fea02d 100644
+--- a/sdk/lib/rtl/timezone.c
++++ b/sdk/lib/rtl/timezone.c
+@@ -78,12 +78,26 @@ RtlQueryTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION TimeZoneInformation)
+     QueryTable[6].Flags = RTL_QUERY_REGISTRY_DIRECT;
+     QueryTable[6].EntryContext = &TimeZoneInformation->DaylightDate;
+ 
++#ifdef LIBEROXS
++    /* A binary value goes straight into a buffer only when that says how big it is, as a negative number */
++    *(PLONG)&TimeZoneInformation->StandardDate = -(LONG)sizeof(TimeZoneInformation->StandardDate);
++    *(PLONG)&TimeZoneInformation->DaylightDate = -(LONG)sizeof(TimeZoneInformation->DaylightDate);
++#endif
++
+     Status = RtlQueryRegistryValues(RTL_REGISTRY_CONTROL,
+                                     L"TimeZoneInformation",
+                                     QueryTable,
+                                     NULL,
+                                     NULL);
+ 
++#ifdef LIBEROXS
++    /* one that was not there leaves the number: no such date */
++    if (*(PLONG)&TimeZoneInformation->StandardDate == -(LONG)sizeof(TimeZoneInformation->StandardDate))
++        RtlZeroMemory(&TimeZoneInformation->StandardDate, sizeof(TimeZoneInformation->StandardDate));
++    if (*(PLONG)&TimeZoneInformation->DaylightDate == -(LONG)sizeof(TimeZoneInformation->DaylightDate))
++        RtlZeroMemory(&TimeZoneInformation->DaylightDate, sizeof(TimeZoneInformation->DaylightDate));
++#endif
++
+     return Status;
+ }
+ 

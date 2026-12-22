@@ -45,8 +45,10 @@ system drive](docs/first-desktop.png)
   the internet through the Mac's own connections, so the Mac's VPN and DNS
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
   over 50 MB/s from a nearby server. Nothing can connect in to Windows.
-- Firefox for Arm opens in about 8 s (from starting liberoxs) and loads web
-  pages. It has only been tried briefly.
+- Firefox for Arm browses the web: a page is on screen about 4 s after starting
+  liberoxs (8 s the first time). Tried on a handful of sites; not yet with video,
+  sound or downloads.
+- Windows' clock and time zone are the Mac's.
 - Of the 330 `kernel32_apitest` tests that report a result, 309 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
   to how liberoxs is set up (no `C:` drive, programs run as SYSTEM, a RAM disk).

@@ -42,6 +42,10 @@ measure, probably the logo screen taken for the finished one). Its
 window appears at 6.2–6.5 s and 4.0–4.1 s. A page that draws on a canvas ran at
 about 43 frames a second with either.
 
+Later starts, with Firefox already set up: its window at 3.3 s and a local page
+drawn at 3.7–4.1 s (eight runs, a screenshot about every 0.2 s). While a long Wikipedia
+article is scrolled a page a second, the processor is idle more than half the time.
+
 ## Everyday tasks, against LiberNT in QEMU
 
 Both sides here are the `-O0` build; the comparison has not been repeated with

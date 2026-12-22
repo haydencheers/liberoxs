@@ -4,6 +4,7 @@
 #include "ksys.h"
 #include "pe.h"
 #include "kmem.h"
+#include "ktime.h"
 #include "kpatch.h"
 #include "kemul.h"
 #include "kcon.h"
@@ -63,6 +64,7 @@ typedef struct {
 	uint64_t CounterFrequency;	/* its ticks per second (CNTFRQ_EL0 traps in the kernel) */
 	uint64_t ScreenPage;	/* the framebuffer's first physical page; 0 for none (LIBEROXS_GUI) */
 	uint32_t ScreenWidth, ScreenHeight;	/* 32-bit pixels, rows of ScreenWidth */
+	ktime_zone Zone;	/* the Mac's time zone */
 } liberoxs_boot;
 
 /* an import no module has: a trap that names it when called (only the kernel's, by index) */
@@ -602,6 +604,7 @@ static void report(void)
 		"%ld interrupts (%ld stops of the VM) (%ld as an exception was on its way)\n", kuser_stats.entries, ktrap_stats.to_user, kuser_stats.svc, kuser_stats.aborts,
 		kuser_stats.other, kuser_stats.irqs, kuser_stats.kicks, kuser_stats.kicks_in_vector);
 	fprintf(stderr, "user mode: the VM's TLB emptied at %ld entries, its I-cache too at %ld\n", kuser_stats.emptied_tlb, kuser_stats.emptied_all);
+	fprintf(stderr, "user mode: the VM's counter set %ld times\n", kuser_stats.counter_set);
 	if (kuser_stats.host_calls) fprintf(stderr, "user mode: %ld calls to the host (console)\n", kuser_stats.host_calls);
 	kuser_report();
 }
@@ -660,7 +663,8 @@ int main(int argc, char **argv)
 	*ksys_reg(KSYS_ENC(3, 0, 0, 6, 0)) = (2ULL << 20) | (1ULL << 16) | (1ULL << 12) | (1ULL << 8) | (2ULL << 4);	/* ID_AA64ISAR0_EL1 */
 	*ksys_reg(KSYS_ENC(3, 0, 0, 7, 0)) = 5 | (2ULL << 4) | (1ULL << 20) | (0xFULL << 24);	/* ID_AA64MMFR0_EL1 */
 	static liberoxs_boot boot;
-	boot.Version = 7;
+	boot.Version = 8;
+	ktime_zone_get(&boot.Zone);
 	{	/* the clock: the Mac's local time, as a PC's clock holds it for Windows */
 		struct timeval tv;
 		struct tm tm;

@@ -143,3 +143,27 @@ it while it unloads the program's libraries.
 no longer tells the translator about memory after that (patch 0035).
 
 **How to see it.** Rare: a few in several hundred runs of `go version`.
+
+---
+
+## LiberNT: daylight saving is never applied
+
+**Project:** LiberNT (`sdk/lib/rtl/timezone.c`, `ntos/ex/exinit.c`). **Found:**
+23 Dec 2026, when Windows was an hour out in Sydney. **Confirmed upstream:** not
+tried on LiberNT in QEMU. The code involved is LiberNT's own.
+
+**What goes wrong.** In a place with daylight saving, Windows behaves as if it
+were always winter. Its idea of world time (UTC) is an hour out in summer.
+
+**The cause.** Two things. Windows keeps the start and end dates of daylight saving
+in the registry as raw bytes. To read raw bytes, a program first has to say how much
+room it has. This code does not, so the dates are silently left empty. And even
+with the dates, the kernel decides between summer and winter before it has read the
+clock, while it still thinks the year is 1601.
+
+**What we do.** Patch 0040 says how much room there is, and decides again once the
+clock has been read.
+
+**How to see it.** Choose Sydney (in December) or New York (in July) as the time
+zone, restart, and look at what `GetTimeZoneInformation` returns: always 0 ("no
+daylight saving here") where it should be 2.
