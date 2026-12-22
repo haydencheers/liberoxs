@@ -709,7 +709,9 @@ int main(int argc, char **argv)
 		.code_lo = KM_KSEG0_BASE + (RAM_FIRST_PAGE << 12), .code_hi = KM_KSEG0_BASE + (RAM_FIRST_PAGE << 12) + RAM_BYTES,
 		.waiting = (volatile int32_t *)sym("KiLiberoxsIrqWaiting"),
 	});
-	ksys_use_daif((uint64_t *)sym("KiLiberoxsDaif"));	/* the kernel reads and writes it directly (lxdaif.h) */
+	ksys_use_daif((uint64_t *)sym("KiLiberoxsDaif"));
+	if (sym("KiLiberoxsTpidr")) kuser_use_tpidr((volatile uint64_t *)sym("KiLiberoxsTpidr"));
+	else { fprintf(stderr, "kstart: the kernel has no KiLiberoxsTpidr\n"); return 1; }	/* the kernel reads and writes it directly (lxdaif.h) */
 	kx_targets.handler = sym("KiArm64HandleSynchronousException");
 	kx_targets.restore_irql = sym("KiRestoreTrapFrameIrql");
 	kx_targets.pcr_ptr = sym("KeArm64CurrentPcr");

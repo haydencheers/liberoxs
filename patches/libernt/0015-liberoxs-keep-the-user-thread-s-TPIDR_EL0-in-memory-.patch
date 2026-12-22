@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 15:26:58 +1100
+Subject: [PATCH] liberoxs: keep the user thread's TPIDR_EL0 in memory across
+ context switches
+
+Under liberoxs, TPIDR_EL0 at the kernel's level is the macOS thread's own
+register, which macOS rewrites. The user thread's value is kept in
+KiLiberoxsTpidr instead, and the host gives it to the VM.
+---
+ ntos/ke/arm64/ctxswitch.S | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/ntos/ke/arm64/ctxswitch.S b/ntos/ke/arm64/ctxswitch.S
+index 4991e724..d3e93054 100644
+--- a/ntos/ke/arm64/ctxswitch.S
++++ b/ntos/ke/arm64/ctxswitch.S
+@@ -245,7 +245,14 @@ KiSwapContext:
+     adr     x9, .Lrestore_context
+     str     x9, [sp, #SwReturn]
+     str     x29, [sp, #SwFp]
++#ifdef LIBEROXS
++    /* liberoxs: TPIDR_EL0 here is the macOS thread's, which macOS rewrites;
++     * the user thread's value lives in KiLiberoxsTpidr, which the host gives the VM */
++    adrp    x10, KiLiberoxsTpidr
++    ldr     x9, [x10, :lo12:KiLiberoxsTpidr]
++#else
+     mrs     x9, tpidr_el0
++#endif
+     str     x9, [sp, #SwTpidr]
+ 
+     /*
+@@ -280,7 +287,12 @@ KiSwapContext:
+ .Lrestore_context:
+     /* Restore the saved non-volatile register bank */
+     ldr     x9, [sp, #SwTpidr]
++#ifdef LIBEROXS
++    adrp    x10, KiLiberoxsTpidr
++    str     x9, [x10, :lo12:KiLiberoxsTpidr]
++#else
+     msr     tpidr_el0, x9
++#endif
+     add     sp, sp, #KSWITCH_FRAME_LENGTH
+     ldp     x19, x20, [sp, #ExX19]
+     ldp     x21, x22, [sp, #ExX21]
+@@ -373,7 +385,12 @@ KiSwapContextInternal:
+     ldr     w0, [sp, #8]
+     ldr     x30, [sp], #16       /* Restore return address to LR */
+     ldr     x9, [sp, #SwTpidr]
++#ifdef LIBEROXS
++    adrp    x10, KiLiberoxsTpidr
++    str     x9, [x10, :lo12:KiLiberoxsTpidr]
++#else
+     msr     tpidr_el0, x9
++#endif
+ 
+     ret                          /* Return (new threads: to KiThreadStartup) */
+ 

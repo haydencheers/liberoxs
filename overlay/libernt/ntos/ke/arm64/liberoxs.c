@@ -14,6 +14,9 @@
 /* The interrupt mask and whether an interrupt waits for it (see lxdaif.h): the host's too */
 volatile ULONG64 KiLiberoxsDaif = 0x3C0;
 volatile LONG KiLiberoxsIrqWaiting;
+/* the user thread's TPIDR_EL0: the context switch keeps it here (ctxswitch.S),
+ * as the register itself belongs to the macOS thread; the host gives it to the VM */
+volatile ULONG64 KiLiberoxsTpidr;
 
 /* What the host tells the kernel. Version 6. Keep in step with host/kstart.c and host/kmem.h. */
 #define LIBEROXS_MAX_MODULES 16

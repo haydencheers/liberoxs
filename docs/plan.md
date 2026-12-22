@@ -163,11 +163,13 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   log the host shows, not plain `DbgPrint`.
 - **Long commands:** `tools/liberoxs` took 1,023 characters and cut the
   rest; now up to Windows' 32,767, and longer is an error, not a cut.
-- **`TPIDR_EL0` [V, fix not yet tested]:** `Arm64ThreadIdRegister` failed 16
-  of 44: a thread's `TPIDR_EL0` leaked into the next. The kernel's context
-  switch saves it with ordinary instructions, which here act on the Mac
-  thread's register, and the VM has its own; the host copied neither way.
-  Now `host/kuser.c` copies it into the VM on entry and back on every exit.
+- **`TPIDR_EL0` [V]:** `Arm64ThreadIdRegister` failed 16 of 44: a thread's
+  `TPIDR_EL0` leaked into the next. The kernel's context switch saves it
+  with ordinary instructions, which here act on the Mac thread's register;
+  macOS rewrites that register itself (it held values like `0x2008`), and
+  the VM has its own. Now (patch 0015) the context switch keeps it in
+  `KiLiberoxsTpidr`, and `host/kuser.c` gives that to the VM on entry and
+  takes it back on every exit. 44 of 44 pass.
 - **The rest of `kernel32_apitest` (4.5), 302 tests [V]:** 252 ran; 223
   clean; 26 with some failures; 4 hang (`JobObjectUI`,
   `ProcessMitigationPolicy`, `ThreadPowerThrottling`, `ReadFile`); about 50
@@ -189,14 +191,13 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 **Next session starts here.**
 
-1. Test the `TPIDR_EL0` fix (`Arm64ThreadIdRegister` alone).
-2. Run the ~50 kernel32 tests after `ReadFile`; why the 4 hang.
-3. Compare the failing tests with LiberNT in QEMU to split ours from
+1. Why the 4 kernel32 tests hang.
+2. Compare the failing tests with LiberNT in QEMU to split ours from
    upstream's; `ProcessAddressSpaceIsolation`'s error code.
-4. `ConsoleVirtualTerminal`'s paste: compare with LiberNT in QEMU.
-5. Results without escape codes when the output is not a terminal.
-6. A Mac folder as a drive (4.4); named environments (4.6) after it.
-7. More start-up time if it matters: the remaining one-by-one accesses
+3. `ConsoleVirtualTerminal`'s paste: compare with LiberNT in QEMU.
+4. Results without escape codes when the output is not a terminal.
+5. A Mac folder as a drive (4.4); named environments (4.6) after it.
+6. More start-up time if it matters: the remaining one-by-one accesses
    (session memory, image loading), the remaining traps, keeping mirrors
    across address-space switches.
 

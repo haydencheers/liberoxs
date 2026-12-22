@@ -31,3 +31,5 @@ extern struct kuser_stats { long entries, svc, aborts, other, irqs, kicks, host_
 
 extern int kuser_verbose;
 void kuser_report(void);
+void kuser_use_tpidr(volatile uint64_t *where);	/* the kernel's KiLiberoxsTpidr */
+

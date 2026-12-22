@@ -123,6 +123,9 @@ static void load_system(void)
 	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TPIDRRO_EL0, 0));	/* the processor number */
 }
 
+static volatile uint64_t *tpidr;	/* the kernel's KiLiberoxsTpidr */
+void kuser_use_tpidr(volatile uint64_t *where) { tpidr = where; }
+
 static void put_regs(const kuser_regs *r)
 {
 	for (int i = 0; i < 31; i++) HV(hv_vcpu_set_reg(vcpu, HV_REG_X0 + i, r->x[i]));
@@ -133,11 +136,9 @@ static void put_regs(const kuser_regs *r)
 	HV(hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3C5));	/* EL1h, masked */
 	HV(hv_vcpu_set_reg(vcpu, HV_REG_FPCR, r->fpcr));
 	HV(hv_vcpu_set_reg(vcpu, HV_REG_FPSR, r->fpsr));
-	/* TPIDR_EL0, the thread's own register: the kernel keeps it per thread in this Mac
-	 * thread's TPIDR_EL0 (its context switch uses mrs and msr, which run here natively) */
-	uint64_t tpidr;
-	__asm__ volatile("mrs %0, tpidr_el0" : "=r"(tpidr));
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TPIDR_EL0, tpidr));
+	/* TPIDR_EL0, the thread's own register: the kernel keeps it in KiLiberoxsTpidr
+	 * (the Mac thread's own TPIDR_EL0 is macOS's, which rewrites it) */
+	if (tpidr) HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TPIDR_EL0, *tpidr));
 	for (int i = 0; i < 32; i++) {
 		hv_simd_fp_uchar16_t q;
 		memcpy(&q, r->v[i], 16);
@@ -161,8 +162,7 @@ static void get_regs(kuser_regs *r, int exception)
 	}
 	HV(hv_vcpu_get_reg(vcpu, HV_REG_FPCR, &v)); r->fpcr = (uint32_t)v;
 	HV(hv_vcpu_get_reg(vcpu, HV_REG_FPSR, &v)); r->fpsr = (uint32_t)v;
-	HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TPIDR_EL0, &v));	/* back where the kernel keeps it */
-	__asm__ volatile("msr tpidr_el0, %0" :: "r"(v));
+	if (tpidr) { HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TPIDR_EL0, &v)); *tpidr = v; }	/* back where the kernel keeps it */
 	for (int i = 0; i < 32; i++) {
 		hv_simd_fp_uchar16_t q;
 		HV(hv_vcpu_get_simd_fp_reg(vcpu, HV_SIMD_FP_REG_Q0 + i, &q));
