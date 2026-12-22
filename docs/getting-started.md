@@ -109,8 +109,8 @@ tools/liberoxs --pwsh -NoProfile -Command 'Get-Date'
 
 The first `--pwsh` copies PowerShell onto Windows' disk (`X:\Program
 Files\PowerShell\7`), which takes a few minutes; later runs start it directly
-(about 17 s after Windows is up). Typing into PowerShell from the terminal
-doesn't work yet; `-Command` and scripts do.
+(about 17 s after Windows is up). With no arguments you get PowerShell's
+prompt in your terminal.
 
 ## Useful settings
 

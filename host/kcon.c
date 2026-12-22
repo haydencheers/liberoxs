@@ -121,6 +121,12 @@ int kcon_call(uint64_t *x)
 		}
 		if (eof) { x[0] = (uint64_t)-1; return 1; }
 		if (n > sizeof buf) n = sizeof buf;
+		/* the buffer's pages must be there before keys are taken from the
+		 * terminal (the host cannot bring in a page): else nothing yet */
+		{
+			char z = 0;
+			if (!n || !km_rw(va, &z, 1, 1) || !km_rw(va + n - 1, &z, 1, 1)) { x[0] = 0; return 1; }
+		}
 		int fl = fcntl(0, F_GETFL);
 		fcntl(0, F_SETFL, fl | O_NONBLOCK);
 		ssize_t r = read(0, buf, n);
@@ -133,7 +139,7 @@ int kcon_call(uint64_t *x)
 			if (q == buf) return kcon_call(x);	/* stop now */
 			r = q - buf;	/* the keys before it first; stop at the next read */
 		}
-		if (!km_rw(va, buf, (uint64_t)r, 1)) { x[0] = (uint64_t)-1; return 1; }	/* the keys are lost: rare */
+		if (!km_rw(va, buf, (uint64_t)r, 1)) { fprintf(stderr, "console: the keys could not be given to lxcon\n"); x[0] = (uint64_t)-1; return 1; }	/* the keys are lost: rare */
 		x[0] = (uint64_t)r;
 		kcon_read_bytes += r;
 		return 1;

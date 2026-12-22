@@ -136,8 +136,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
     /* keys from the terminal to the program, until it exits */
     while (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT)
     {
-        LONG64 got = input ? host(HOST_READ, (ULONG64)keys, sizeof(keys), NULL) : 0;
+        LONG64 got = 0;
 
+        if (input)
+        {
+            /* the host writes into the buffer directly, so its pages must be
+             * there: a page never written yet is not (both ends: two pages) */
+            ((volatile char *)keys)[0] = 0;
+            ((volatile char *)keys)[sizeof(keys) - 1] = 0;
+            got = host(HOST_READ, (ULONG64)keys, sizeof(keys), NULL);
+        }
         if (got > 0)
             WriteFile(inputWrite, keys, (DWORD)got, &wrote, NULL);
         else

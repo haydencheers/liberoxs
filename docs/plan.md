@@ -347,13 +347,20 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   the HAL defers the timer and SGIs itself. Only a few boots since, and it
   was rare before. The host's timeout report now also prints where the last
   interrupt came in and the timer's state.
-- **Open: console input that comes late is not read [V].** Keys sent while
-  Windows starts, or all at once, reach `cmd`; keys sent 15 s after the start
-  never do. `lxcon` asks the host for keys about 280 times (about 3 s), then
-  stops asking, while Windows is idle. Not ksecdd, not the controller change,
-  not the idle sleep (each ruled out by a run without it); 10 ms waits in a
-  PowerShell loop keep working. Next: where `lxcon`'s loop thread is waiting
-  (`WaitForSingleObject(process, 10)`), and whether it is older than today.
+- **Console input that came late was lost [V, fixed].** Keys sent while
+  Windows started, or all at once, reached `cmd`; keys sent 15 s after the
+  start never did. The host writes keys straight into `lxcon`'s buffer, and
+  it cannot bring in a page that isn't there: the buffer (a static array)
+  had never been written, so Windows had not yet given it a page. The copy
+  failed, the host answered -1, and `lxcon` took that as the end of the
+  input. (Keys sent early arrived after the buffer had been used once.) Now
+  `lxcon` writes to both ends of the buffer before each read, and the host
+  checks that it can write there before it takes keys from the terminal
+  (else it answers "nothing yet", so no keys are lost). Typing into `cmd`
+  and into PowerShell (with PSReadLine) in a terminal works [V, through
+  `script`, keys 8 s apart]. kernel32 tests: 306 of 330 pass (300 before;
+  `WerCrashPrompt` failed once in the batch, a child slow to exit, and
+  passes alone).
 - Left in the GUI path: session space (win32k) is dropped on switches to a
   process without one (the System process) and back, about two thirds of
   its drops; TLB invalidations trap (needed: they tell the host what
@@ -364,8 +371,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 0. R6's exit test passes headless (Notepad and File Explorer open, take
    keys and the mouse, redraw) [V]; by hand in the window to confirm.
-   First: late console input (above), which typing into `cmd` or
-   PowerShell in a terminal needs. Then: networking (7.1: an NDIS adapter
+   Then: networking (7.1: an NDIS adapter
    driver talking to the host, libslirp as the router, as linoxs); a real logon (winlogon and a
    user profile, R7) instead of explorer as SYSTEM, which should bring the
    wallpaper and theme; the screen size following the window.

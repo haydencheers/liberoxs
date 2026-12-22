@@ -34,8 +34,9 @@ system drive](docs/first-desktop.png)
   the keyboard and mouse. A typed key typically shows on screen within 10 ms.
 - A Mac folder appears as a Windows drive (`--share DIR`, drive `M:`), read and
   written in place.
-- PowerShell 7 and .NET run (`--pwsh`). PowerShell is downloaded separately.
-- Of the 330 `kernel32_apitest` tests that report a result, 300 pass with no
+- PowerShell 7 and .NET run (`--pwsh`), typed into in your terminal, line
+  editor included. PowerShell is downloaded separately.
+- Of the 330 `kernel32_apitest` tests that report a result, 306 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
   to how liberoxs is set up (no `C:` drive, no logon, a RAM disk).
 
@@ -47,9 +48,6 @@ system drive](docs/first-desktop.png)
   (plan 7.1).
 - A user logon and profile: everything runs as SYSTEM, without a wallpaper or
   theme.
-- Typing into a console program after it has been running for a few seconds.
-  Keys typed while Windows starts, or sent all at once, arrive. Being
-  investigated.
 - Each Windows program's windows as Mac windows of their own: the desktop is
   one Mac window.
 - More than one CPU: Windows sees one.
