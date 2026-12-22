@@ -51,11 +51,37 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
     own; `lxcon.exe` does not clash with them, but a more distinct name may be
     wiser later.
 
+**Later the same night.**
+
+- LiberNT's tests are now in the liberoxs image (`ENABLE_ROSTESTS=TRUE` in
+  `output-Clang-arm64-debug-liberoxs`, a local build setting; they go to
+  `X:\Windows\bin`). Building them found a gap in my own patch 0002: LIBEROXS
+  drivers that use `KeGetCurrentPrcb()` read `KeArm64CurrentPcr`, which the
+  kernel did not export. Patch 0012 exports it.
+- The 32 console tests of `kernel32_apitest` ran in one boot through
+  `tools/liberoxs` (about 15 minutes), none crashed or hung [V]. Failures:
+  `ConsoleCtrlCRead` 2, `ConsoleInsertMode` 3, `ConsoleVirtualTerminal` 2,
+  `PseudoConsoleCtrlC` 2. A few summaries were lost in the console's escape
+  codes (`ConsoleAlias`, `ConsoleCP`, `ConsoleCommandHistory`,
+  `PseudoConsoleDuplexPipe`, `GetNumberOfConsoleMouseButtons`). Not yet known
+  whether these fail on LiberNT in QEMU too; the tests run inside a
+  pseudo-console here, which some may not expect.
+- A disk that keeps its changes (2.4), written, not yet checked: with
+  `LIBEROXS_DISK_KEEP=1` the volume in RAM is the disk file itself, mapped
+  shared, so the kernel's writes go to the file. `tools/liberoxs` now uses
+  `build/disk.img`, an APFS clone of the built image made on first use
+  (`--fresh` starts over), and `lxcon` flushes the system volume at the end.
+  The test run above used it without trouble; that a file survives to the
+  next start is not yet checked. The SYSTEM hive still comes from the build
+  each start, so registry changes there do not stay.
+
 **Next session starts here.**
 
-1. Run LiberNT's console and kernel32 user-mode tests in liberoxs (4.5).
-2. A disk that keeps its changes (2.4), and a Mac folder as a drive (4.4).
-3. Start-up time: 90 s to the prompt, much of it in the host.
+1. Check the kept disk: write a file, start again, read it.
+2. The console test failures: compare with LiberNT in QEMU, then fix what
+   liberoxs causes; run the rest of `kernel32_apitest` (334 tests) in groups.
+3. Results without escape codes when the output is not a terminal.
+4. A Mac folder as a drive (4.4); start-up time (90 s to the prompt).
 
 ## R1: the kernel starts in a macOS process
 

@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 12:05:07 +1100
+Subject: [PATCH] liberoxs: export KeArm64CurrentPcr on arm64 (drivers built
+ without x18 read the PCR through it)
+
+---
+ ntos/ntoskrnl.spec | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/ntos/ntoskrnl.spec b/ntos/ntoskrnl.spec
+index 737cd15b..55dc3d64 100644
+--- a/ntos/ntoskrnl.spec
++++ b/ntos/ntoskrnl.spec
+@@ -1835,6 +1835,8 @@
+ @ stdcall -arch=arm64 SmpDbgTimerReject(long long)
+ @ stdcall -arch=arm64 KxSaveFloatingPointState(ptr)
+ @ stdcall -arch=arm64 KxRestoreFloatingPointState(ptr)
++; the current PCR for builds that cannot read it from x18 (liberoxs: KeGetPcr in ndk/arm64/ketypes.h)
++@ extern -arch=arm64 KeArm64CurrentPcr
+ @ stdcall -arch=ppc KeRaiseIrqlToSynchLevel()
+ 
+ # ==========================================================================

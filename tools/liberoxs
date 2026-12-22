@@ -4,11 +4,25 @@
 #   tools/liberoxs                  cmd.exe
 #   tools/liberoxs ver.exe          any command line, run by Windows
 #   tools/liberoxs cmd /c dir X:\\  ... exits with the program's exit code
-# Keys typed while Windows starts are kept. Ctrl+] stops liberoxs at any time.
+#   tools/liberoxs --fresh [...]    start again from the built disk image
+# Windows's disk (X:) keeps its changes in build/disk.img, a copy of the built
+# image made the first time. Keys typed while Windows starts are kept. Ctrl+]
+# stops liberoxs at any time (changes not yet written may then be lost).
 # The host's own messages go to build/liberoxs.log (LIBEROXS_HOSTLOG).
 here=$(cd "$(dirname "$0")/.." && pwd)
+image=$here/libernt/output-Clang-arm64-debug-liberoxs/LiberNT.img
+disk=$here/build/disk.img
+if [ "$1" = --fresh ]; then shift; rm -f "$disk"; fi
+if [ ! -f "$disk" ]; then
+	cp -c "$image" "$disk" 2>/dev/null || cp "$image" "$disk" || exit 1	# -c: an APFS clone, instant
+	echo "liberoxs: a new disk, build/disk.img, from the built image" >&2
+elif [ "$image" -nt "$disk" ]; then
+	echo "liberoxs: the built image is newer than build/disk.img; tools/liberoxs --fresh starts over from it" >&2
+fi
 if [ $# -gt 0 ]; then LIBEROXS_RUN="$*"; export LIBEROXS_RUN; fi
 : "${LIBEROXS_TIMEOUT:=0}"
 : "${LIBEROXS_LOG:=0}"
-export LIBEROXS_TIMEOUT LIBEROXS_LOG
+LIBEROXS_DISK=$disk
+LIBEROXS_DISK_KEEP=1
+export LIBEROXS_TIMEOUT LIBEROXS_LOG LIBEROXS_DISK LIBEROXS_DISK_KEEP
 exec "$here/tools/run-kstart.sh"

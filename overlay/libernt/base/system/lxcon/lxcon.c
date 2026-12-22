@@ -50,6 +50,24 @@ static DWORD WINAPI Output(PVOID unused)
     return 0;
 }
 
+/* the host may keep the system volume as a file: write out what the file
+ * system still holds in memory before the host stops */
+static void FlushSystemVolume(void)
+{
+    WCHAR path[] = L"\\\\.\\X:";
+    WCHAR windows[MAX_PATH];
+    HANDLE volume;
+
+    if (GetSystemWindowsDirectoryW(windows, MAX_PATH) && windows[0])
+        path[4] = windows[0];
+    volume = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         NULL, OPEN_EXISTING, 0, NULL);
+    if (volume == INVALID_HANDLE_VALUE)
+        return;
+    FlushFileBuffers(volume);
+    CloseHandle(volume);
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int show)
 {
     typedef HRESULT (WINAPI *CreateFn)(COORD, HANDLE, HANDLE, DWORD, HPCON *);
@@ -129,6 +147,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
         WaitForSingleObject(reader, 5000);
 
 done:
+    FlushSystemVolume();
     host(HOST_DONE, code, 0, NULL);
     return (int)code;
 }

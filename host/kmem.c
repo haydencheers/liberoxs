@@ -32,6 +32,16 @@ void *km_init(uint64_t first_page, uint64_t pages)
 	return ram;
 }
 
+int km_back_with_file(uint64_t page, uint64_t pages, int fd, uint64_t offset)
+{
+	void *at = mmap(km_va(page), pages << 12, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, (off_t)offset);
+	if (at == MAP_FAILED) return 0;
+	mach_vm_address_t phys = KM_PHYS_MAP + (page << 12);
+	vm_prot_t cur, max;
+	return mach_vm_remap(mach_task_self(), &phys, pages << 12, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+			     mach_task_self(), (mach_vm_address_t)at, FALSE, &cur, &max, VM_INHERIT_NONE) == KERN_SUCCESS;
+}
+
 uint64_t km_take(uint64_t pages, uint64_t align_pages, uint32_t type)
 {
 	if (align_pages < 4) align_pages = 4;

@@ -434,7 +434,9 @@ int main(int argc, char **argv)
 	snprintf(default_disk, sizeof default_disk, "%s/LiberNT.img", outdir);
 	const char *disk = getenv("LIBEROXS_DISK");
 	if (!disk) disk = default_disk;	/* the image of the same build as the kernel */
-	int disk_fd = strcmp(disk, "none") ? open(disk, O_RDONLY) : -1;
+	/* LIBEROXS_DISK_KEEP=1: the volume in RAM is the file itself, so changes stay */
+	int keep = getenv("LIBEROXS_DISK_KEEP") && !strcmp(getenv("LIBEROXS_DISK_KEEP"), "1");
+	int disk_fd = strcmp(disk, "none") ? open(disk, keep ? O_RDWR : O_RDONLY) : -1;
 	uint64_t disk_off = 0, disk_len = 0;
 	if (disk_fd >= 0) {
 		find_volume(disk_fd, &disk_off, &disk_len);
@@ -444,10 +446,14 @@ int main(int argc, char **argv)
 	void *ram = km_init(RAM_FIRST_PAGE, RAM_BYTES / 4096);
 	if (disk_fd >= 0) {
 		uint64_t pg = km_take((disk_len + 4095) / 4096, 16, KM_DISK);
-		if (read_sparse(disk_fd, disk_off, disk_len, km_va(pg))) { perror(disk); return 1; }
+		if (keep && ((disk_off | disk_len) & 4095)) { fprintf(stderr, "kstart: %s: the volume is not page-aligned; it cannot be kept\n", disk); keep = 0; }
+		if (keep) {
+			if (!km_back_with_file(pg, disk_len / 4096, disk_fd, disk_off)) { perror(disk); return 1; }
+		} else if (read_sparse(disk_fd, disk_off, disk_len, km_va(pg))) { perror(disk); return 1; }
 		close(disk_fd);
 		boot.ArcBootDevice = "ramdisk(0)";
-		printf("disk: %s, volume at %llu MiB, %llu MiB, in RAM\n", disk,
+		printf(keep ? "disk: %s, volume at %llu MiB, %llu MiB, kept (changes are written to the file)\n"
+			    : "disk: %s, volume at %llu MiB, %llu MiB, in RAM\n", disk,
 		       (unsigned long long)(disk_off >> 20), (unsigned long long)(disk_len >> 20));
 	}
 
