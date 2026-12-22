@@ -251,7 +251,49 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   (the Mac's local time) as its local time. Wants the Mac's time zone in the
   registry.
 
+- **The window was slow and laggy; now about one or two screen refreshes
+  per key [V] (22 Dec 2026).** The cause: macOS maps memory 16 KiB at a
+  time, Windows 4 KiB, and the host can show the kernel a 16 KiB group only
+  when all four of its 4 KiB pages are there, in four frames next to each
+  other in order; until then the host does every kernel access to the group
+  itself, one at a time. Many allocations left groups part-filled: win32k's
+  memory in each program (GDI pool, bitmaps from `EngAllocUserMem`, a page
+  each), the TEB (where GDI batches its drawing), pool metadata (the pool's
+  per-processor counters, touched on every allocation), and the first 4 MB
+  of non-paged pool, whose frames came in falling order (early in start-up
+  the frame chooser's search started where all frames were in use).
+  Fixed under `LIBEROXS` without changing the page size (16 KiB pages would
+  break Windows programs, which lay out their images in 4 KiB pieces, and
+  x64 programs later): patch 0019 (a fault brings in the rest of its group
+  where committed; new user reservations end on a 16 KiB boundary, inside
+  the 64 KiB they start on anyway; PEB/TEB a whole group; pool metadata and
+  win32k's GDI pool in whole groups) and the overlay `umframes.c` (search
+  for free aligned frames where free memory is). Typing one sentence (43
+  keys, headless, `LIBEROXS_TYPE`):
+
+  | | before | after |
+  |---|---|---|
+  | key to first change on screen, median / worst | 26 / 466 ms | 19 / 32 ms |
+  | key to screen settled (100 ms quiet), median / worst | 79 / 507 ms | 30 / 55-78 ms |
+  | kernel accesses done by the host one by one | 1.5-2.3 million | 28-38 thousand |
+
+  Start-up (`tools/liberoxs cmd /c "exit 0"`) went from 15.0 s to 9.2 s
+  with it. kernel32 tests, all 330 that report, against the last full run:
+  none worse; `ThreadKernelStack` fails only as the first program after
+  start-up (it counts commit across the whole system, and start-up
+  services are still allocating), and passes on every later run in the
+  same boot. The typing test reports both times
+  (`typing: key to screen ...`).
+- Left in the GUI path: about 2,600 groups mirrored and removed again per
+  key (address-space switches between programs drop the user mirrors), the
+  one-page writable alias of the shared time page (clock ticks), font code
+  (`ftfd.dll`) on a group with a page missing.
+
 **Next session starts here.**
+
+0. GUI speed, next step if it is still not smooth by hand: keep user
+   mirrors across address-space switches (or switch less), then the items
+   above. Start the full desktop (explorer) instead of one program.
 
 1. The Mac-folder drive, second version: one record per file shared by its
    opens, so sharing modes (`IoCheckShareAccess`) and byte-range locks

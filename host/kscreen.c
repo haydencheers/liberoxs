@@ -21,6 +21,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "kmem.h"
+#include "kuser.h"
+#include <sys/time.h>
 #include "kscreen.h"
 
 static const uint8_t *screen;
@@ -79,6 +81,18 @@ static void *typist(void *arg)
 	static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm";
 	const char *text = arg, *after = getenv("LIBEROXS_TYPE_AFTER");
 	sleep(after ? atoi(after) : 40);
+	/* what the typing costs, apart from start-up */
+	extern void kstart_reset_samples(void);
+	kstart_reset_samples();
+	struct km_stats k0 = km_stats;
+	struct kuser_stats u0 = kuser_stats;
+	struct timeval t0, t1;
+	gettimeofday(&t0, NULL);
+	size_t keys = strlen(text);
+	size_t bytes = (size_t)screen_w * screen_h * 4;
+	uint8_t *before = screen ? malloc(bytes) : NULL;
+	double lat[256], settled[256];
+	int nlat = 0, nset = 0;
 	for (; *text; text++) {
 		char c = *text;
 		int shift = c >= 'A' && c <= 'Z';
@@ -94,12 +108,60 @@ static void *typist(void *arg)
 		else if (c == '\n') code = 0x1C;
 		else if (c == '.') code = 0x34;
 		if (!code) continue;
+		/* how long until the screen shows it: the first change after the key goes down */
+		if (before) memcpy(before, screen, bytes);
+		struct timeval k0, k1;
+		gettimeofday(&k0, NULL);
 		if (shift) queue_event((input_event){ .kind = 1, .code = 0x2A });
 		queue_event((input_event){ .kind = 1, .code = code });
 		queue_event((input_event){ .kind = 1, .code = code, .flags = 1 });
 		if (shift) queue_event((input_event){ .kind = 1, .code = 0x2A, .flags = 1 });
+		if (before) {
+			double ms = 0;
+			for (;;) {
+				usleep(500);
+				gettimeofday(&k1, NULL);
+				ms = (k1.tv_sec - k0.tv_sec) * 1e3 + (k1.tv_usec - k0.tv_usec) / 1e3;
+				if (memcmp(before, screen, bytes) || ms > 3000) break;
+			}
+			if (nlat < 256) lat[nlat++] = ms;
+			/* then until it settles: the last change before 100 ms without one */
+			double last = ms;
+			memcpy(before, screen, bytes);
+			for (;;) {
+				usleep(1000);
+				gettimeofday(&k1, NULL);
+				double now = (k1.tv_sec - k0.tv_sec) * 1e3 + (k1.tv_usec - k0.tv_usec) / 1e3;
+				if (memcmp(before, screen, bytes)) { memcpy(before, screen, bytes); last = now; }
+				if (now - last > 100 || now > 3000) break;
+			}
+			if (nset < 256) settled[nset++] = last;
+		}
 		usleep(30000);
 	}
+	sleep(3);	/* for the last keys to be drawn */
+	if (nlat) {
+		double sum = 0, worst = 0, sorted[256];
+		for (int i = 0; i < nlat; i++) { sum += lat[i]; if (lat[i] > worst) worst = lat[i]; sorted[i] = lat[i]; }
+		for (int i = 1; i < nlat; i++) for (int j = i; j > 0 && sorted[j - 1] > sorted[j]; j--) { double t = sorted[j]; sorted[j] = sorted[j - 1]; sorted[j - 1] = t; }
+		fprintf(stderr, "typing: key to screen: median %.0f ms, average %.0f ms, worst %.0f ms (%d keys)\n",
+			sorted[nlat / 2], sum / nlat, worst, nlat);
+	}
+	if (nset) {
+		double sum = 0, worst = 0, sorted[256];
+		for (int i = 0; i < nset; i++) { sum += settled[i]; if (settled[i] > worst) worst = settled[i]; sorted[i] = settled[i]; }
+		for (int i = 1; i < nset; i++) for (int j = i; j > 0 && sorted[j - 1] > sorted[j]; j--) { double t = sorted[j]; sorted[j] = sorted[j - 1]; sorted[j - 1] = t; }
+		fprintf(stderr, "typing: key to screen settled: median %.0f ms, average %.0f ms, worst %.0f ms\n",
+			sorted[nset / 2], sum / nset, worst);
+	}
+	free(before);
+	gettimeofday(&t1, NULL);
+	fprintf(stderr, "typing: %zu keys in %.1f s: %ld accesses one by one (%ld scattered, %ld missing), %ld mirrored, %ld removed, "
+		"%ld address-space switches, %ld entries to the VM, %ld system calls, %ld interrupts\n", keys,
+		(t1.tv_sec - t0.tv_sec) + (t1.tv_usec - t0.tv_usec) / 1e6, km_stats.split - k0.split,
+		km_stats.split_scattered - k0.split_scattered, km_stats.split_missing - k0.split_missing,
+		km_stats.mirrored - k0.mirrored, km_stats.unmirrored - k0.unmirrored, km_stats.switches - k0.switches,
+		kuser_stats.entries - u0.entries, kuser_stats.svc - u0.svc, kuser_stats.irqs - u0.irqs);
 	return NULL;
 }
 

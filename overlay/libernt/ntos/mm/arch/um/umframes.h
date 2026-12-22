@@ -22,3 +22,6 @@ ULONG MiUmAllocatePageForVa(struct _MI_PFN_DATABASE *Db, ULONG Flags, struct _MI
 ULONG MiUmAllocateInGroup(struct _MI_PFN_DATABASE *Db, ULONG Flags, ULONG Index, const ULONG64 *Neighbor);
 ULONG MiUmAllocateDemandZeroPage(struct _MI_PFN_DATABASE *Db, ULONG Flags, struct _MI_ADDRESS_SPACE *Space,
                                  PMI_PTE Slot, ULONG64 VirtualAddress);
+
+/* after a fault: the rest of its 16 KiB group, where committed (ntfault.c) */
+VOID MiUmFillGroup(struct _MI_ADDRESS_SPACE *Space, ULONG64 VirtualAddress, BOOLEAN UserMode);

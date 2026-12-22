@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 17:55:32 +1100
+Subject: [PATCH] liberoxs: user and pool memory in whole 16 KiB groups
+
+The liberoxs host mirrors kernel memory 16 KiB at a time, and does every
+access to a partly filled group one at a time. Under LIBEROXS:
+- after a fault, the rest of its group comes in where committed
+- new user reservations end on a 16 KiB boundary (they start on 64 KiB)
+- PEB and TEB take a whole group
+- pool metadata is committed in 16 KiB steps
+- win32k's GDI pool commits whole groups
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ntos/mm/nt/ntfault.c                      |  6 ++++++
+ ntos/mm/nt/ntprocess.c                    |  7 +++++++
+ ntos/mm/pool/va/varegion.c                | 17 +++++++++++++++--
+ ntos/mm/vm/vmops.c                        | 18 ++++++++++++++++++
+ subsystems/win/win32k/gdi/ntgdi/gdipool.c | 14 +++++++++++---
+ 5 files changed, 57 insertions(+), 5 deletions(-)
+
+diff --git a/ntos/mm/nt/ntfault.c b/ntos/mm/nt/ntfault.c
+index f6553141..fc4230ca 100644
+--- a/ntos/mm/nt/ntfault.c
++++ b/ntos/mm/nt/ntfault.c
+@@ -250,6 +250,12 @@ MmAccessFaultEx(
+             break;
+     }
+ 
++#ifdef LIBEROXS
++    /* the host mirrors whole 16 KiB groups: bring in the rest of this one (umframes.c) */
++    if (NT_SUCCESS(Status))
++        MiUmFillGroup(Space, (ULONG64)(ULONG_PTR)Address, Mode != KernelMode);
++#endif
++
+     if (NT_SUCCESS(Status) && ExecuteData)
+         Status = MiGrantUserExecute(Space, (ULONG64)(ULONG_PTR)Address);
+ 
+diff --git a/ntos/mm/nt/ntprocess.c b/ntos/mm/nt/ntprocess.c
+index 90fa4566..a43d8abb 100644
+--- a/ntos/mm/nt/ntprocess.c
++++ b/ntos/mm/nt/ntprocess.c
+@@ -611,6 +611,13 @@ MiCreatePebOrTeb(
+     ULONG Attempts = 0;
+     NTSTATUS Status;
+ 
++#ifdef LIBEROXS
++    /* a whole 16 KiB group: the liberoxs host can map a group into the
++     * kernel's view only when all four of its pages are there (GDI batches
++     * its drawing in the TEB, which the kernel reads on every flush) */
++    RegionSize = (RegionSize + 4 * PAGE_SIZE - 1) & ~(ULONG64)(4 * PAGE_SIZE - 1);
++#endif
++
+     do
+     {
+         Status = MiAllocateVirtualMemoryEx(MiSpaceOfProcess(Process), &Address, &RegionSize,
+diff --git a/ntos/mm/pool/va/varegion.c b/ntos/mm/pool/va/varegion.c
+index 09bea94d..d41a7906 100644
+--- a/ntos/mm/pool/va/varegion.c
++++ b/ntos/mm/pool/va/varegion.c
+@@ -10,6 +10,17 @@
+ #include "../include/poolenv.h"
+ #include "../include/poolva.h"
+ 
++/*
++ * liberoxs: metadata (the pool's per-processor counters among it, touched on
++ * every allocation) is committed in whole 16 KiB groups, which the host maps
++ * at once; a group with a page missing is done an access at a time there.
++ */
++#if defined(LIBEROXS)
++#define POOL_META_ROUND_UP(Bytes) (((Bytes) + 4 * PAGE_SIZE - 1) & ~((SIZE_T)4 * PAGE_SIZE - 1))
++#else
++#define POOL_META_ROUND_UP(Bytes) POOL_PAGE_ROUND_UP(Bytes)
++#endif
++
+ #define POOL_PAGE_ROUND_UP(x)   (((ULONG_PTR)(x) + PAGE_SIZE - 1) & ~((ULONG_PTR)PAGE_SIZE - 1))
+ #define POOL_CACHE_ROUND_UP(x)  (((ULONG_PTR)(x) + POOL_CACHE_ALIGNMENT - 1) & ~((ULONG_PTR)POOL_CACHE_ALIGNMENT - 1))
+ 
+@@ -155,7 +166,7 @@ PoolVaRegionInitialize(
+ 
+     DirectoryBytes = POOL_CACHE_ROUND_UP(Region->UnitCount * sizeof(POOL_UNIT));
+     MapBytes = POOL_CACHE_ROUND_UP(Region->MapWords * sizeof(ULONG64));
+-    BootstrapBytes = POOL_PAGE_ROUND_UP(DirectoryBytes + MapBytes);
++    BootstrapBytes = POOL_META_ROUND_UP(DirectoryBytes + MapBytes);
+     BootstrapUnits = (BootstrapBytes + POOL_UNIT_MASK) >> POOL_UNIT_SHIFT;
+     if (BootstrapUnits >= Region->UnitCount)
+         return STATUS_INVALID_PARAMETER;
+@@ -380,7 +391,9 @@ PoolVaAllocateMetadata(
+ 
+     Block = Region->MetadataNext;
+     NewNext = Block + Bytes;
+-    CommitEnd = POOL_PAGE_ROUND_UP(NewNext);
++    CommitEnd = POOL_META_ROUND_UP(NewNext);
++    if (CommitEnd > Region->MetadataEnd)
++        CommitEnd = POOL_PAGE_ROUND_UP(NewNext);
+ 
+     if (CommitEnd > Region->MetadataCommitted)
+     {
+diff --git a/ntos/mm/vm/vmops.c b/ntos/mm/vm/vmops.c
+index a4e14127..cfa2e022 100644
+--- a/ntos/mm/vm/vmops.c
++++ b/ntos/mm/vm/vmops.c
+@@ -1107,6 +1107,24 @@ MiAllocateVirtualMemoryBounded(
+ 
+     if (AllocationType & MI_MEM_RESERVE)
+     {
++#ifdef LIBEROXS
++        /*
++         * A new user reservation ends on a 16 KiB boundary: the liberoxs host
++         * can map memory into the kernel's view only in whole 16 KiB groups,
++         * and does every kernel access to a partly filled group one at a time
++         * (win32k's bitmaps in user memory, a page each, cost tens of thousands
++         * per key typed). A reservation starts on a 64 KiB boundary, so the
++         * pages added are ones no other reservation can have.
++         */
++        if (!Space->IsSystem && !(AllocationType & (MI_MEM_PHYSICAL | MI_MEM_ROTATE | MI_MEM_RESERVE_PLACEHOLDER)) &&
++            Alignment == 0 && Space->Granularity >= 4 * PAGE_SIZE && *RegionSize <= ~0ULL / 2 &&
++            *BaseAddress <= ~0ULL / 2)
++        {
++            ULONG64 Group = 4 * PAGE_SIZE;
++
++            *RegionSize = ((*BaseAddress + *RegionSize + Group - 1) & ~(Group - 1)) - *BaseAddress;
++        }
++#endif
+         Status = MiReserveVirtualMemory(Space, BaseAddress, RegionSize, AllocationType, Protection, LowestAddress,
+                                         HighestAddress, Alignment, TargetsInvalid);
+         return Status;
+diff --git a/subsystems/win/win32k/gdi/ntgdi/gdipool.c b/subsystems/win/win32k/gdi/ntgdi/gdipool.c
+index 6246f070..05b6f092 100644
+--- a/subsystems/win/win32k/gdi/ntgdi/gdipool.c
++++ b/subsystems/win/win32k/gdi/ntgdi/gdipool.c
+@@ -198,9 +198,17 @@ GdiPoolAllocate(
+     ulPageBit |= 1 << ((cjOffset + pPool->cjAllocSize - 1) / PAGE_SIZE);
+     if ((pSection->ulCommitBitmap & ulPageBit) != ulPageBit)
+     {
++        ULONG ulFirstPage = cjOffset / PAGE_SIZE, ulLastPage = (cjOffset + pPool->cjAllocSize - 1) / PAGE_SIZE;
++#ifdef LIBEROXS
++        /* whole 16 KiB groups: the liberoxs host can map a group into the
++         * kernel's view only when all four of its pages are there, and does
++         * every access one at a time until then */
++        ulFirstPage &= ~3UL;
++        ulLastPage = min(ulLastPage | 3UL, GDI_POOL_ALLOCATION_GRANULARITY / PAGE_SIZE - 1);
++#endif
+         /* Commit the pages */
+-        pvBaseAddress = PAGE_ALIGN(pvAlloc);
+-        cjSize = ADDRESS_AND_SIZE_TO_SPAN_PAGES(pvAlloc, pPool->cjAllocSize) * PAGE_SIZE;
++        pvBaseAddress = (PUCHAR)pSection->pvBaseAddress + ulFirstPage * PAGE_SIZE;
++        cjSize = (ulLastPage - ulFirstPage + 1) * PAGE_SIZE;
+         status = ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                          &pvBaseAddress,
+                                          0,
+@@ -214,7 +222,7 @@ GdiPoolAllocate(
+             goto done;
+         }
+ 
+-        for (ulPage = cjOffset / PAGE_SIZE; ulPage <= (cjOffset + pPool->cjAllocSize - 1) / PAGE_SIZE; ulPage++)
++        for (ulPage = ulFirstPage; ulPage <= ulLastPage; ulPage++)
+         {
+             ASSERT(ulPage < RTL_NUMBER_OF(pSection->ahSecure));
+             if (pSection->ulCommitBitmap & (1UL << ulPage))

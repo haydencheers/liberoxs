@@ -236,7 +236,7 @@ static void on_bugcheck(void *ctx)
 }
 
 /* where the accesses the host does one by one come from: 16 KiB group, a pc, a count */
-static struct { uint64_t g, pc, lr, lr2; long n; } slow[64];
+static struct { uint64_t g, pc, lr, lr2; long n; uint64_t e[4], proc; } slow[64];
 /* samples of who does the one-by-one accesses, per 1 GiB: every 8192nd access */
 static struct { uint64_t r; long n; uint64_t pc[6], lr[6], lr2[6], va[6]; } rs[512];
 static long slow_cm, slow_failed;	/* one-by-one: cache maintenance skipped; accesses the kernel then took */
@@ -255,6 +255,14 @@ static void sample_fn(uint64_t pc)
 		fs[j].pc = pc; fs[j].kind = km_last_kind; fs[j].n++;
 		return;
 	}
+}
+/* forget the samples so far (kscreen.c, when a typing test starts: its cost alone) */
+void kstart_reset_samples(void)
+{
+	memset(slow, 0, sizeof slow);
+	memset(rs, 0, sizeof rs);
+	memset(fs, 0, sizeof fs);
+	fs_total = 0;
 }
 static void show_insn(uint32_t insn, uint64_t pc, long n)
 {
@@ -336,7 +344,15 @@ static void note_slow(uint64_t va, uint64_t pc, uint64_t lr, uint64_t fp)
 	int i;
 	for (i = 0; i < 64 && slow[i].n && slow[i].g != g; i++) ;
 	if (i == 64) return;
-	if (!slow[i].n) { slow[i].g = g; slow[i].pc = pc; slow[i].lr = lr; slow[i].lr2 = fp ? ((uint64_t *)fp)[1] : 0; }
+	if (!slow[i].n) {
+		slow[i].g = g; slow[i].pc = pc; slow[i].lr = lr; slow[i].lr2 = fp ? ((uint64_t *)fp)[1] : 0;
+	}
+	if (slow[i].n == 1000) {	/* the entries as they are while the group is busy */
+		for (int k = 0; k < 4; k++) slow[i].e[k] = km_entry(g + k * 4096ULL);
+		uint64_t pcr = *(uint64_t *)sym("KeArm64CurrentPcr"), thread = 0;
+		if (pcr) km_rw(pcr + 0x988, &thread, 8, 0);	/* PcCurrentThread */
+		if (thread) km_rw(thread + 0x240, &slow[i].proc, 8, 0);
+	}
 	slow[i].n++;
 }
 
@@ -479,9 +495,22 @@ static void report(void)
 		for (int i = 0; i < 64; i++)
 			if (slow[i].n > 0 && (best < 0 || slow[i].n > slow[best].n)) best = i;
 		if (best < 0) break;
-		uint64_t o, o2, o3; const char *f = sym_at(slow[best].pc, &o), *f2 = sym_at(slow[best].lr, &o2), *f3 = sym_at(slow[best].lr2, &o3);
-		fprintf(stderr, "  slow: %ld at 0x%llx (first from %s+0x%llx < %s+0x%llx < %s+0x%llx)\n", slow[best].n, (unsigned long long)slow[best].g,
-			f, (unsigned long long)o, f2, (unsigned long long)o2, f3, (unsigned long long)o3);
+		char n[3][160];
+		uint64_t v[3] = { slow[best].pc, slow[best].lr, slow[best].lr2 };
+		for (int j = 0; j < 3; j++) {
+			uint64_t o, mo; const char *f = sym_at(v[j], &o), *m = module_at(v[j], &mo);
+			if (strcmp(m, "?") && strcmp(m, "ntoskrnl.exe")) snprintf(n[j], sizeof n[j], "%s+0x%llx", m, (unsigned long long)mo);
+			else snprintf(n[j], sizeof n[j], "%s+0x%llx", f, (unsigned long long)o);
+		}
+		fprintf(stderr, "  slow: %ld at 0x%llx (first from %s < %s < %s)\n", slow[best].n, (unsigned long long)slow[best].g, n[0], n[1], n[2]);
+		char pname[16] = "?";
+		if (slow[best].proc) { km_rw(slow[best].proc + 0x328, pname, 15, 0); pname[15] = 0; }
+		fprintf(stderr, "        its entries while busy (in %s):", pname);
+		for (int i = 0; i < 4; i++) {
+			uint64_t en = slow[best].e[i];
+			if (en == ~0ULL) fprintf(stderr, " none"); else fprintf(stderr, " %016llx", (unsigned long long)en);
+		}
+		fprintf(stderr, "\n");
 		slow[best].n = -slow[best].n;
 	}
 	for (int i = 0; i < 64; i++) if (slow[i].n < 0) slow[i].n = -slow[i].n;
@@ -495,6 +524,15 @@ static void report(void)
 		uint64_t h = sym("MiUmGroupHits"), m = sym("MiUmGroupMisses");
 		if (h && m) fprintf(stderr, "memory: the kernel's frame choice: %lld pages next to their group, %lld not\n",
 				    (long long)*(int64_t *)h, (long long)*(int64_t *)m);
+		const char *names[] = { "MmNonPagedPoolStart", "MmPagedPoolStart" };
+		for (int i = 0; i < 2; i++) {
+			uint64_t a = sym(names[i]);
+			if (!a) continue;
+			uint64_t v = *(uint64_t *)a;
+			fprintf(stderr, "memory: %s 0x%llx, first entries:", names[i], (unsigned long long)v);
+			for (int k = 0; k < 8; k++) fprintf(stderr, " %llx", (unsigned long long)(km_entry(v + k * 4096ULL) >> 12 & 0xfffffff));
+			fprintf(stderr, "\n");
+		}
 	}
 	fprintf(stderr, "memory: %ld mirrored (%ld write/execute flips, %ld copies of code), %ld removed (%ld address-space switches), %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
 		km_stats.mirrored, km_stats.flips, km_stats.copies, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
