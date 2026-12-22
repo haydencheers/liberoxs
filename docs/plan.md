@@ -82,6 +82,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    liberoxs causes; run the rest of `kernel32_apitest` (334 tests) in groups.
 3. Results without escape codes when the output is not a terminal.
 4. A Mac folder as a drive (4.4); start-up time (90 s to the prompt).
+5. Named environments (4.6), after 4.4.
 
 ## R1: the kernel starts in a macOS process
 
@@ -154,6 +155,8 @@ LiberNT's own console tests pass.
 | 4.2 | Console: the Windows console connected to the macOS terminal (keys in, text out, window size) | Claude | 4.1 | done: keys, text, size at start [V]; resizing later not followed |
 | 4.3 | A command `liberoxs run <program>` that starts one program and returns its exit code | Claude | 4.2 | done as `tools/liberoxs <command line>` [V] |
 | 4.4 | Sharing a Mac folder as a drive | Claude | 4.1 | to do |
+| 4.6 | Named environments: each a named APFS clone of the base disk image (for example `~/.liberoxs/envs/<name>/disk.img`), with an optional setup folder or script run on first boot and a small config (start command, shared Mac folder, memory); commands like `liberoxs env new/reset/rm` and `liberoxs run --env <name>`. No layers: a rebuilt base image does not reach existing environments (a disk layered on a read-only base would, later, if needed) | Claude | 4.3, 4.4 | to do |
+| 4.7 | Layered environments (later, if needed): like a container image, an environment is a stack of layers (files plus registry changes) over a read-only LiberNT base, so a rebuilt base reaches every environment and layers (a tool set, a configuration) can be shared between environments. Our own layers only: Windows container images are Microsoft's files, licensed for Windows hosts, and against LiberNT's clean-room practice | Claude | 4.6 | idea |
 | 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | to do |
 
 ## R5: x64 programs
