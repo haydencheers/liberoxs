@@ -488,8 +488,23 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    Not tried: video, sound, downloads, signing in, long sessions.
    kernel32 tests: 309 of 330 pass. `WerCrashReport` failed once in the full run, then
    passed 18 times of 18.
-   Next here: **updating a disk in place**. A disk made earlier keeps its old,
-   unoptimised Windows programs, and `--fresh` erases it.
+0. Updating a disk without erasing it (Hayden, 23 Dec 2026): done [V].
+   `tools/liberoxs --update` (`tools/update/`): a clone of the disk, Windows' files that
+   differ replaced by a program inside Windows that keeps their owner and permissions,
+   a restart, every file compared, then the clone takes the disk's place. About 12 s.
+   Checked on copies of older disks: an account, programs, files, settings, `hosts` and
+   Firefox stay; with Windows running, Ctrl-C at four moments, `kill -9`, a full disk,
+   the disk changed meanwhile and two updates at once, the disk is never half done.
+   The registry stays as it is, so new default settings do not arrive; files a build no
+   longer has are not removed.
+   Found on the way and fixed: **the last changes could be lost at the end.** A setting
+   is written to disk some seconds late, and liberoxs stopped before that; closing the
+   window lost files too. Now the end of a command (`lxcon`), closing the window and
+   Ctrl-C with a window write everything first (`lxinput.c`, `LxiClose`), and Shut down
+   and Restart end liberoxs instead of waiting for ever (patch 0041; Restart does not
+   start it again). Ctrl+] and `kill -9` can still lose the last seconds.
+   Left: `--window PROGRAM` as the very first start of a new disk shows the desktop's
+   setup instead (no room for the command in the registry).
    Test programs are not in the optimised image: the kernel32 run copied them
    from the `-O0` one onto a copy of the disk.
 0. The screen size following the window; sound; the clipboard. Speed still to

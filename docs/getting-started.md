@@ -76,9 +76,16 @@ ninja ntoskrnl liberntimg
 `liberntimg` builds everything that goes on Windows' disk and writes
 `LiberNT.img`. A first build takes tens of minutes. After a change to the
 kernel alone, `ninja ntoskrnl` is enough; after a change to anything on the
-disk, `ninja liberntimg`, then `tools/liberoxs --fresh` to start from the new
-image. **`--fresh` erases Windows' disk**: the programs you installed, the accounts and
-the files on it.
+disk, `ninja liberntimg`, then one of:
+
+- `tools/liberoxs --update` replaces Windows' own files on your disk and keeps your
+  programs, accounts, files and settings. Close Windows first. It takes well under a
+  minute. It works on a copy, starts it, checks every file and only then swaps it in;
+  if anything goes wrong your disk is as it was. The disk from before stays as
+  `build/disk.img.before-update` until the next update that changes something; delete
+  it when all is well. New default settings in a build do not reach an updated disk.
+- `tools/liberoxs --fresh` starts from the new image. **It erases Windows' disk**: the
+  programs you installed, the accounts and the files on it.
 
 ## 5. Run it
 

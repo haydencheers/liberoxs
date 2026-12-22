@@ -4,6 +4,8 @@
 #   tools/liberoxs                  cmd.exe
 #   tools/liberoxs ver.exe          any command line, run by Windows
 #   tools/liberoxs cmd /c dir X:\\  ... exits with the program's exit code
+#   tools/liberoxs --update         bring Windows' own files up to the built image; programs,
+#                                   accounts and files on X: stay (tools/update/update.sh)
 #   tools/liberoxs --fresh [...]    start again from the built disk image; this erases
 #                                   the programs, accounts and files on X:
 #   tools/liberoxs --share DIR [...]  the Mac folder DIR as drive M: (read and
@@ -20,9 +22,11 @@
 here=$(cd "$(dirname "$0")/.." && pwd)
 image=$here/libernt/output-Clang-arm64-debug-liberoxs-O2/LiberNT.img
 disk=$here/build/disk.img
+image_state() { stat -f '%i %m %z' "$image" 2>/dev/null; }	# which build this is
 while :; do
 	case $1 in
-	--fresh) shift; rm -f "$disk" "$disk.pwsh" ;;
+	--fresh) shift; rm -f "$disk" "$disk.pwsh" "$disk.built" ;;
+	--update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
 	--pwsh) shift; pwsh=1 ;;
 	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; desktop=1 ;;
 	--window) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI ;;
@@ -33,9 +37,10 @@ while :; do
 done
 if [ ! -f "$disk" ]; then
 	cp -c "$image" "$disk" 2>/dev/null || cp "$image" "$disk" || exit 1	# -c: an APFS clone, instant
+	image_state > "$disk.built"
 	echo "liberoxs: a new disk, build/disk.img, from the built image" >&2
-elif [ "$image" -nt "$disk" ]; then
-	echo "liberoxs: the built image is newer than build/disk.img; tools/liberoxs --fresh starts over from it, erasing what you put on X:" >&2
+elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)" ]; then
+	echo "liberoxs: Windows on build/disk.img is not from the latest build; tools/liberoxs --update brings it up to date and keeps what is on it" >&2
 fi
 pwshdir='X:\Program Files\PowerShell\7'
 if [ -n "$pwsh" ]; then

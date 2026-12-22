@@ -28,7 +28,7 @@
 
 typedef struct _LXINPUT_EVENT
 {
-    USHORT Kind;        /* 1 key, 2 mouse */
+    USHORT Kind;        /* 1 key, 2 mouse, 3 the window was closed */
     USHORT Flags;       /* key: KEY_BREAK, KEY_E0; mouse: MOUSE_MOVE_ABSOLUTE */
     USHORT Code;        /* key: the scan code */
     USHORT Buttons;     /* mouse: the ButtonFlags */
@@ -135,6 +135,54 @@ LxiPush(PLXI_DEVICE Device, PLXINPUT_EVENT Event)
     if (Done) IoCompleteRequest(Done, IO_KEYBOARD_INCREMENT);
 }
 
+/*
+ * The window was closed: what Windows still holds in memory goes to the disk
+ * first, then the host is told it may stop (x1 = 0, x2 = 1).
+ */
+static WORK_QUEUE_ITEM LxiCloseItem;
+static BOOLEAN LxiClosing;
+
+static
+VOID
+NTAPI
+LxiClose(PVOID Context)
+{
+    UNICODE_STRING Machine = RTL_CONSTANT_STRING(L"\\Registry\\Machine");
+    UNICODE_STRING Volume;
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK Io;
+    HANDLE Handle;
+    NTSTATUS Status;
+    WCHAR Letter[] = L"\\??\\X:";
+
+    UNREFERENCED_PARAMETER(Context);
+
+    /* the top key: all of the registry */
+    InitializeObjectAttributes(&Attributes, &Machine, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwOpenKey(&Handle, KEY_READ, &Attributes);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwFlushKey(Handle);
+        ZwClose(Handle);
+    }
+    if (!NT_SUCCESS(Status)) DPRINT1("liberoxs: closing: the registry was not written (%lx)\n", Status);
+
+    /* the volume: all of its files */
+    Letter[4] = SharedUserData->NtSystemRoot[0];
+    RtlInitUnicodeString(&Volume, Letter);
+    InitializeObjectAttributes(&Attributes, &Volume, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwOpenFile(&Handle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &Attributes, &Io,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwFlushBuffersFile(Handle, &Io);
+        ZwClose(Handle);
+    }
+    if (!NT_SUCCESS(Status)) DPRINT1("liberoxs: closing: the disk was not written (%lx)\n", Status);
+
+    LxiHost(NULL, 1);
+}
+
 /* take what the host has queued (at or below DISPATCH_LEVEL) */
 static LXINPUT_EVENT LxiEvents[64];
 static
@@ -150,6 +198,12 @@ LxiDrain(VOID)
         {
             if (LxiEvents[Index].Kind == 1 && LxiKeyboard) LxiPush(LxiKeyboard, &LxiEvents[Index]);
             if (LxiEvents[Index].Kind == 2 && LxiMouse) LxiPush(LxiMouse, &LxiEvents[Index]);
+            if (LxiEvents[Index].Kind == 3 && !LxiClosing)
+            {
+                LxiClosing = TRUE;
+                ExInitializeWorkItem(&LxiCloseItem, LxiClose, NULL);
+                ExQueueWorkItem(&LxiCloseItem, DelayedWorkQueue);
+            }
         }
     } while (N == 64);
 }

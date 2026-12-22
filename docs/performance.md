@@ -163,7 +163,12 @@ types 43 keys into Notepad, 30 ms apart, and compares the screen after each:
 | The interrupt mask in memory | 15 / 22 ms | 26 / 51 ms |
 | Idle sleep, and keys by interrupt | 8 / 41–46 ms | 17–23 / 82–87 ms |
 | Drawing without faults (two runs) | 7–8 / 14–17 ms | 16 / 46–47 ms |
-| Optimised build (now, three runs) | 2–3 / 4–5 ms | 9 / 25–26 ms |
+| Optimised build (three runs) | 2–3 / 4–5 ms | 9 / 25–26 ms |
+| Later the same day (now, two runs) | 6 / 11–13 ms | 16–17 / 24–25 ms |
+
+Why the last row is slower is not known. It is not the host's changes since then (the
+host of the commit before gives the same, and so does leaving out the clock fix), and
+the benchmark above did not get slower.
 
 ## An idle desktop
 

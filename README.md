@@ -88,10 +88,12 @@ tools/liberoxs --share ~/folder  # a Mac folder as drive M:
 tools/liberoxs --desktop         # the Windows desktop in a Mac window
 tools/liberoxs --window notepad.exe   # one program in a Mac window
 tools/liberoxs --pwsh            # PowerShell 7 (unpacked in build/pwsh)
-tools/liberoxs --fresh           # start again from the built disk image
+tools/liberoxs --update          # newer Windows files on your disk; the rest stays
+tools/liberoxs --fresh           # start again from the built disk image: erases your disk
 ```
 
-Ctrl+] stops liberoxs at any time. Windows' disk (`X:`) keeps its changes in
+Close the window or choose Shut down to end the desktop. Ctrl+] stops a program in
+the terminal at any time; its last few seconds of changes may be lost. Windows' disk (`X:`) keeps its changes in
 `build/disk.img`.
 
 **[Set up and build](docs/getting-started.md)** ·

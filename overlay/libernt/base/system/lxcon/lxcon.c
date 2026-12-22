@@ -14,6 +14,7 @@
  */
 
 #include <windows.h>
+#include <winreg.h>
 
 #define HOST_WRITE   1
 #define HOST_READ    2
@@ -164,6 +165,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
         WaitForSingleObject(reader, 5000);
 
 done:
+    /* The registry is written out some seconds after a change; the top key means all of it, now */
+    RegFlushKey(HKEY_LOCAL_MACHINE);
     FlushSystemVolume();
     host(HOST_DONE, code, 0, NULL);
     return (int)code;

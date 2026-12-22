@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#include <dispatch/dispatch.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
 #include <signal.h>
@@ -50,11 +51,39 @@ static input_event queue[QUEUE];
 static unsigned head, count;
 static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static void queue_event(input_event e);
 static int typing;
+static volatile int asked;	/* the kernel has asked for events: its driver is there */
+
+/* The end. The window was closed, or Ctrl-C: Windows writes its settings and files to
+ * the disk first (lxinput.c, LxiClose) and then calls kscreen_stop(1). If it does not
+ * within 5 s, it ends all the same. */
+static void close_down(const char *why)
+{
+	static int once;
+	if (__atomic_exchange_n(&once, 1, __ATOMIC_SEQ_CST)) return;	/* Ctrl-C ends the viewer too: both come here */
+	fprintf(stderr, "kstart: %s\n", why);
+	if (asked) {
+		queue_event((input_event){ .kind = 3 });
+		sleep(5);
+		fprintf(stderr, "kstart: Windows did not finish writing to its disk; the last changes may be lost\n");
+	}
+	exit(0);
+}
+
+/* the kernel: 1 = all is on the disk, 2 = Windows has shut down, 3 = it wants to restart */
+static void stop(uint32_t how)
+{
+	fprintf(stderr, "kstart: %s\n", how == 1 ? "Windows' disk is up to date" : how == 2 ? "Windows has shut down"
+		: "Windows has shut down to restart: start liberoxs again");
+	exit(0);
+}
 
 int kscreen_input(uint64_t buffer, uint32_t room)
 {
+	if (!buffer && room) stop(room);
 	if (sock < 0 && !typing) return -1;
+	asked = 1;
 	int n = 0;
 	pthread_mutex_lock(&queue_lock);
 	while (count && (uint32_t)n < room) {
@@ -210,8 +239,7 @@ static void *watcher(void *arg)
 		have = 0;
 		queue_event(e);
 	}
-	fprintf(stderr, "kstart: the window was closed\n");
-	exit(0);
+	close_down("the window was closed");
 	return NULL;
 }
 
@@ -259,7 +287,7 @@ static void start_window(void)
  * LIBEROXS_SCRIPT: input for tests without a person, commands split by ';':
  *   wait SECONDS | move X Y | drag X Y X2 Y2 | click X Y | dclick X Y | rclick X Y | key CODE
  *   (a set-1 scan code, 0xE0xx extended) | type TEXT | shot NAME (the screen
- *   into build/NAME.bmp). X and Y in screen pixels from the top left.
+ *   into build/NAME.bmp) | close (as if the window were). X and Y in screen pixels from the top left.
  */
 static void mouse_at(int x, int y, uint16_t buttons)
 {
@@ -298,6 +326,7 @@ static void *scripter(void *arg)
 			queue_event((input_event){ .kind = 1, .code = code & 0xFF, .flags = f });
 			queue_event((input_event){ .kind = 1, .code = code & 0xFF, .flags = f | 1 });
 		} else if (!strncmp(c, "type ", 5)) type_text(c + 5);
+		else if (!strncmp(c, "close", 5)) close_down("the script closes the window");
 		else if (sscanf(c, "shot %199s", name) == 1) {
 			char path[260];
 			snprintf(path, sizeof path, "build/%s.bmp", name);
@@ -318,6 +347,14 @@ void kscreen_init(void *pixels, uint32_t width, uint32_t height)
 	screen_w = width;
 	screen_h = height;
 	if (!(g && !strcmp(g, "headless"))) start_window();
+	/* Ctrl-C, or kill: the same as closing the window (set after the viewer started: it ends at once) */
+	static const int ends[] = { SIGINT, SIGTERM, SIGHUP };
+	for (int i = 0; i < 3; i++) {
+		signal(ends[i], SIG_IGN);	/* the source below still sees it */
+		dispatch_source_t d = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, ends[i], 0, dispatch_get_global_queue(0, 0));
+		dispatch_source_set_event_handler(d, ^{ close_down("stopped"); });
+		dispatch_resume(d);
+	}
 	const char *sc = getenv("LIBEROXS_SCRIPT");
 	if (sc && *sc) {
 		pthread_t th;
