@@ -170,28 +170,33 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   the VM has its own. Now (patch 0015) the context switch keeps it in
   `KiLiberoxsTpidr`, and `host/kuser.c` gives that to the VM on entry and
   takes it back on every exit. 44 of 44 pass.
-- **The rest of `kernel32_apitest` (4.5), 302 tests [V]:** 252 ran; 223
-  clean; 26 with some failures; 4 hang (`JobObjectUI`,
-  `ProcessMitigationPolicy`, `ThreadPowerThrottling`, `ReadFile`); about 50
-  after `ReadFile` in its group not run yet. Sorted so far:
-  - Our setup, not bugs: `GetVolumeInformation` (expects `C:`; we have only
-    `X:`), very likely `GetDriveType`, `GetComputerNameEx` (no host name in
-    the registry), the disk tests (`DiskAttributes`,
+- **The rest of `kernel32_apitest` (4.5), about 301 tests beyond the console
+  ones [V]:** 269 clean (with `Arm64ThreadIdRegister` fixed); 29 with some
+  failures; 6 hang (`JobObjectUI`, `ProcessMitigationPolicy`,
+  `ThreadPowerThrottling`, `ReadFile`, `RemoteThreadInit`,
+  `WriteFileBadBuffer`). Sorted so far:
+  - Our setup, not bugs: `GetVolumeInformation`, `GetCurrentDirectory`,
+    `SetCurrentDirectory`, very likely `GetDriveType` (they expect `C:`; we
+    have only `X:`); `GetComputerNameEx`, `SetComputerNameExW` (no host name
+    in the registry); the disk tests (`DiskAttributes`,
     `DiskSignatureCollision`, `DeviceIoControl`: a RAM disk, not a real
-    one), `SystemFirmware`/`SystemFirmwareAcpi` (no firmware tables), and
-    probably `GetCurrentDirectory`, `GetTempPath2`, `NumaApis` (paths that
-    do not exist on our disk). To confirm against LiberNT in QEMU.
-  - Ours: `Arm64ThreadIdRegister` (above). `ProcessAddressSpaceIsolation`
-    started only 13 of 300 processes (isolation itself held: no process saw
-    another's data); likely the 512 MB of RAM, error code not seen yet.
+    one); `SystemFirmware`/`SystemFirmwareAcpi` (no firmware tables);
+    `RenameReplaceRestore`, `NumaApis` (privilege names fail with 1766 [I]:
+    probably because liberoxs starts `cmd` without Windows' services); and
+    probably `GetTempPath2` (paths our disk lacks). To confirm against
+    LiberNT in QEMU.
+  - Ours: `ProcessAddressSpaceIsolation` started only 13 of 300 processes
+    (isolation itself held: no process saw another's data); likely the
+    512 MB of RAM, error code not seen yet.
   - Not looked at yet: `FindFiles` (46 of 387), `EmulatedProcess`,
     `FileIoOverlappedRange`, `GetFinalPathNameByHandle`,
     `ProcessIdToSessionId`, `ProcessorFeatures`, `ProgramFilesShortName`,
-    `CreateSymbolicLinkDevMode`, the three `Wer*` tests.
+    `CreateSymbolicLinkDevMode`, `WorkingSetPressure`, the three `Wer*`
+    tests.
 
 **Next session starts here.**
 
-1. Why the 4 kernel32 tests hang.
+1. Why the 6 kernel32 tests hang.
 2. Compare the failing tests with LiberNT in QEMU to split ours from
    upstream's; `ProcessAddressSpaceIsolation`'s error code.
 3. `ConsoleVirtualTerminal`'s paste: compare with LiberNT in QEMU.
@@ -278,7 +283,7 @@ LiberNT's own console tests pass.
 | 4.6 | Named environments: each a named APFS clone of the base disk image (for example `~/.liberoxs/envs/<name>/disk.img`), with an optional setup folder or script run on first boot and a small config (start command, shared Mac folder, memory); commands like `liberoxs env new/reset/rm` and `liberoxs run --env <name>`. No layers: a rebuilt base image does not reach existing environments (a disk layered on a read-only base would, later, if needed) | Claude | 4.3, 4.4 | to do |
 | 4.7 | Layered environments (later, if needed): like a container image, an environment is a stack of layers (files plus registry changes) over a read-only LiberNT base, so a rebuilt base reaches every environment and layers (a tool set, a configuration) can be shared between environments. Our own layers only: Windows container images are Microsoft's files, licensed for Windows hosts, and against LiberNT's clean-room practice | Claude | 4.6 | idea |
 | 4.8 | Environment variables and the current folder from the Mac: `tools/liberoxs <command>` in a Mac folder runs in that folder (as a drive from 4.4) with the Mac's variables passed in | Claude | 4.4 | to do |
-| 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | doing: console 31/32; kernel32 223 of 252 clean |
+| 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | doing: console 31/32; kernel32 269 of ~301 clean, 6 hang |
 
 ## R5: x64 programs
 
