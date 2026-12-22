@@ -424,6 +424,12 @@ static void on_alarm(int sig, siginfo_t *si, void *ctx)
 	uint64_t o, lo;
 	const char *f = sym_at(uc->uc_mcontext->__ss.__pc, &o), *l = sym_at(uc->uc_mcontext->__ss.__lr, &lo);
 	fprintf(stderr, "kstart: timed out; pc %s+0x%llx, lr %s+0x%llx\n", f, (unsigned long long)o, l, (unsigned long long)lo);
+	{	/* where the last interrupt came in, and the timer */
+		uint64_t elr = *ksys_reg(KSYS_ENC(3, 0, 4, 0, 1)), eo;
+		const char *e = sym_at(elr, &eo);
+		fprintf(stderr, "kstart: last interrupt at %s+0x%llx; timer ctl %llx, deadline %lld ticks from now\n", e, (unsigned long long)eo,
+			(unsigned long long)*ksys_reg(KSYS_ENC(3, 3, 14, 3, 1)), (long long)(*ksys_reg(KSYS_ENC(3, 3, 14, 3, 2)) - ksys_counter()));
+	}
 	backtrace_from(uc->uc_mcontext->__ss.__fp);
 	report();
 	_exit(73);
@@ -539,6 +545,7 @@ static void report(void)
 	fprintf(stderr, "memory: %ld mirrored (%ld write/execute flips, %ld copies of code), %ld removed (%ld address-space switches), %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
 		km_stats.mirrored, km_stats.flips, km_stats.copies, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
 		ktrap_stats.delivered, ktrap_stats.resumed);
+	{ extern long kcon_reads, kcon_read_bytes; fprintf(stderr, "console: %ld reads of the keyboard, %ld bytes\n", kcon_reads, kcon_read_bytes); }
 	fprintf(stderr, "interrupts: %ld timer, %ld taken, %ld waited for the kernel's code; %.1f s asleep in WFI\nemulated: mrs %ld, msr %ld, msr #imm %ld, sys %ld, wfi %ld, eret %ld; debug prints %ld\n",
 		kirq_stats.timer, kirq_stats.taken, kirq_stats.deferred, kirq_stats.slept_ns / 1e9,
 		ksys_stats.mrs, ksys_stats.msr, ksys_stats.msr_imm, ksys_stats.sys, ksys_stats.wfi, ksys_stats.eret, ksys_stats.brk_print);
@@ -708,8 +715,11 @@ int main(int argc, char **argv)
 			 * service in the hive, as a boot loader does (plan 3.x). */
 			{ "drivers/network/ndis/ndis.sys", "ndis.sys", "Ndis", "NDIS Wrapper" },
 			{ "drivers/network/netio/netio.sys", "netio.sys", "Netio", "NDIS Wrapper" },
+			/* \Device\KsecDD: the seed of every process's random numbers
+			 * (RtlGenRandom, BCryptGenRandom; .NET needs them) */
+			{ "drivers/crypto/ksecdd/ksecdd.sys", "ksecdd.sys", "ksecdd", "Base" },
 		};
-		int nmods = boot.ArcBootDevice ? 8 : 3;
+		int nmods = boot.ArcBootDevice ? (int)(sizeof mods / sizeof mods[0]) : 3;
 		for (int i = 0; i < nmods; i++) {
 			char rel[96];
 			snprintf(path, sizeof path, "%s/%s", out, mods[i].file);

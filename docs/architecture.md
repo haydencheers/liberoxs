@@ -1,0 +1,133 @@
+# How liberoxs works
+
+liberoxs runs LiberNT's NT kernel as part of an ordinary Mac process, and
+Windows programs in a Hypervisor.framework VM with no kernel of its own. It is
+the same shape as linoxs, which does this for Linux. This document describes
+what each part does and why. The work plan, with what was measured along the
+way, is [plan.md](plan.md).
+
+## The processes
+
+| Program | What it is |
+|---|---|
+| `build/kstart` (`host/*.c`) | The kernel's machine: it loads the kernel and boot drivers, gives them memory, a timer, interrupts and devices, and runs Windows programs in the VM. One process holds all of Windows. |
+| `build/lxview` (`host/lxview.m`) | A small Mac app: the window that shows Windows' screen and sends it the keyboard and mouse. `kstart` starts it when there is a window. |
+| `tools/liberoxs` | The command you run. It prepares the disk and starts `kstart`. |
+
+## The kernel in a Mac process
+
+LiberNT's kernel (`ntoskrnl.exe`), the HAL and the boot drivers are ordinary
+Arm64 PE images. `kstart` loads them into its own memory, at the kernel
+addresses LiberNT expects, binds their imports, and jumps to the kernel's entry
+point on a Mac thread, with a boot block in place of the boot loader's
+(`overlay/libernt/ntos/ke/arm64/liberoxs.c`).
+
+The kernel then runs as normal code in the Mac process, at the CPU's user
+level (EL0). Three things a kernel normally has to be privileged for are
+provided by the host instead:
+
+- **Privileged instructions** (system registers, the timer, TLB and cache
+  maintenance, `eret`, `wfi`) trap with SIGILL. `host/ksys.c` emulates them
+  against a set of virtual system registers. TLB invalidations tell the host
+  which mirrors (below) to drop.
+- **The interrupt mask.** Masking and unmasking interrupts happens thousands of
+  times a second, and each trap costs a signal delivery. So under `LIBEROXS`
+  the whole kernel keeps the mask in a word of memory (`lxdaif.h`, patch 0020).
+  It traps only when it unmasks with an interrupt waiting.
+- **Interrupts.** A timer thread (`host/kirq.c`) watches the kernel's timer
+  deadline and signals the kernel's thread. The signal handler enters the
+  kernel's IRQ vector the way the CPU would (saving the return address and
+  state, masking interrupts), but only when the kernel's own code was running
+  with interrupts unmasked. Otherwise the interrupt waits.
+
+There is no GIC. The interrupt controller is a set of pending, enabled and
+held bits in kernel memory (`liberoxs.c`), which the host raises and the HAL
+reads through its interface for controllers without hardware
+(`HAL_ARM64_INTERRUPT_CONTROLLER`).
+
+## Memory
+
+Windows' "physical" memory is one block of the process's memory (about 2 GB,
+plus the disk; macOS fills it in only where it is touched).
+
+The kernel uses its own page tables, but the Mac's CPU uses macOS's page
+tables for the process. So the host **mirrors** kernel addresses: where the
+kernel maps a page, the host maps the same RAM at the same address in the Mac
+process (`mach_vm_remap`, `host/kmem.c`). The Mac's pages are 16 KiB and
+Windows' are 4 KiB, so a mirror covers a group of four Windows pages, and only
+when all four are present, in order, in four RAM pages next to each other.
+Under `LIBEROXS` the memory manager hands out and fills memory in whole groups
+for this (patch 0019, `umframes.c`).
+
+An access to a kernel address with no mirror faults. The host then works out
+the address through the kernel's page tables, performs that one access itself,
+and carries on (`host/kemul.c`). This is correct but slow, so the aim is for
+nearly everything to be mirrored. A run prints how many accesses were done this
+way, and where.
+
+When the kernel switches address space (a new page-table root), the host keeps
+the mirrors under the top-level entries the two roots share (kernel memory) and
+drops only those that differ.
+
+**Code is never run from a mirror.** macOS keeps one type per physical page,
+and a page used as code in the Mac process must not also be RAM the VM uses
+(one such mapping stopped the Mac: see [upstream-bugs.md](upstream-bugs.md)).
+So mirrors are never executable. Kernel code outside the boot images runs from
+private copies.
+
+## Windows programs
+
+User mode runs in a Hypervisor.framework VM on the kernel's own thread
+(`host/kuser.c`). The VM has no kernel: its memory is Windows' RAM, its page
+tables are the process's own, and it enters at the program's code at EL0.
+
+When the program makes a system call, faults, or an interrupt is due, the VM
+exits. The host hands the event to the kernel as the trap it would have been on
+real hardware, and the kernel handles it on its own stack. When the kernel
+returns to user mode, the host enters the VM again with the thread's
+registers.
+
+## Threads
+
+One Mac thread is Windows' only CPU: LiberNT's scheduler switches threads on
+it, and it enters the VM for user-mode threads (M:1). Other Mac threads are
+helpers that never run Windows code:
+
+- the timer, which wakes the kernel's thread at deadlines;
+- with a window, the screen copier, which copies the frame buffer to `lxview`
+  about 60 times a second, and the watcher, which takes the keyboard and
+  mouse events `lxview` sends;
+- in tests, the typist and the scripter (`LIBEROXS_TYPE`, `LIBEROXS_SCRIPT`).
+
+The console needs no thread of its own: `lxcon` asks the host for keys, and
+hands it output, through `brk` calls.
+
+When Windows has nothing to do, its idle loop runs `wfi`. The host waits about
+2 ms (work usually comes back quickly while something is being drawn), then
+sleeps until the next timer deadline or a device interrupt.
+
+More than one CPU would need either one Mac process per Windows process, or
+mirrors shared between threads; that's plan 7.6.
+
+## Devices
+
+Each device is a small driver in `overlay/libernt/` that talks to the host
+through a `brk` instruction (a call the host answers itself).
+
+| Device | Windows side | Mac side |
+|---|---|---|
+| Disk | LiberNT's RAM-disk driver; the volume is part of RAM | The disk image file mapped into that RAM (`build/disk.img`), so writes go straight to the file |
+| Console | `lxcon.exe`, started by winlogon: a pseudo-console for the program | `host/kcon.c`: the terminal, raw |
+| Screen | LiberNT's basic display driver, on a frame buffer the host describes as the firmware's | `host/kscreen.c` and `lxview` |
+| Keyboard and mouse | `lxinput.c`: a keyboard and a mouse as win32k finds them; the host raises interrupt 48 while events wait | `lxview` sends events to `kstart` |
+| Mac folder (`--share`) | `lxshare.c`: a file system driver for drive `M:` | `host/kshare.c`: the Mac folder, read and written in place |
+| Random numbers | LiberNT's `ksecdd.sys` | (seeded from the kernel's own entropy sources) |
+
+## The fork
+
+liberoxs pins one LiberNT commit (`UPSTREAM`). Changes to LiberNT's own files
+are a patch series (`patches/libernt/`), each small and under `#ifdef
+LIBEROXS` where possible. New files are in `overlay/libernt/`, copied in.
+`tools/upstream.sh` applies them, saves them back as patches, and moves the
+pin. The aim is to stay as close to upstream as possible, so that moving to a
+newer LiberNT is a matter of re-applying a short series.

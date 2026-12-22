@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 21:05:16 +1100
+Subject: [PATCH] liberoxs: the full ICU and a 3 GiB disk in the image
+
+liberoxs has no second stage to install the full icu.dll over the
+stand-in, so under LIBEROXS the image gets the payload icu.dll the build
+already downloads (.NET needs it). The disk image is 3 GiB under
+LIBEROXS, room for programs such as PowerShell.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dll/win32/icu/CMakeLists.txt | 9 +++++++--
+ image/images.cmake           | 9 ++++++++-
+ 2 files changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/dll/win32/icu/CMakeLists.txt b/dll/win32/icu/CMakeLists.txt
+index 98a5714c..058a3474 100644
+--- a/dll/win32/icu/CMakeLists.txt
++++ b/dll/win32/icu/CMakeLists.txt
+@@ -8,9 +8,14 @@ list(APPEND SOURCE
+ add_library(icu MODULE ${SOURCE})
+ set_module_type(icu win32dll)
+ add_importlibs(icu msvcrt kernel32 ntdll)
+-add_cd_file(TARGET icu DESTINATION reactos/system32 FOR all)
+-
+ include(${REACTOS_SOURCE_DIR}/submodules/icu-payload.cmake)
++if(LIBEROXS AND EXISTS "${REACTOS_BINARY_DIR}/submodules/icu-payload/${ICU_PAYLOAD_RELEASE}/system32/icu.dll")
++    # liberoxs has no second stage: the image gets the full icu.dll (.NET, for one, needs it)
++    add_cd_file(FILE "${REACTOS_BINARY_DIR}/submodules/icu-payload/${ICU_PAYLOAD_RELEASE}/system32/icu.dll"
++                DESTINATION reactos/system32 FOR all)
++else()
++    add_cd_file(TARGET icu DESTINATION reactos/system32 FOR all)
++endif()
+ string(REGEX REPLACE "-[0-9]+$" "" icu_version "${ICU_PAYLOAD_RELEASE}")
+ string(REPLACE "." "," icu_version "${icu_version}")
+ target_compile_definitions(icu PRIVATE ICU_VERSION_BYTES=${icu_version})
+diff --git a/image/images.cmake b/image/images.cmake
+index bdb28640..f4d89aa5 100644
+--- a/image/images.cmake
++++ b/image/images.cmake
+@@ -479,7 +479,14 @@ endif()
+ # 1471-MiB NTFS partition after the 1-MiB alignment gap and 64-MiB FAT boot
+ # partition.
+ # TODO: grow the NTFS system partition to the whole medium at first boot; a fixed image size only defers running out of space
+-set(PREINSTALL_IMAGE_SIZE_MB 1536 CACHE STRING "Disk image size in MB, including the alignment gap, boot partition, and system partition")
++if(LIBEROXS)
++    # liberoxs: room for programs such as PowerShell (about 280 MiB); the
++    # disk is a file the Mac fills in only where it is written
++    set(_preinstall_default_size_mb 3072)
++else()
++    set(_preinstall_default_size_mb 1536)
++endif()
++set(PREINSTALL_IMAGE_SIZE_MB ${_preinstall_default_size_mb} CACHE STRING "Disk image size in MB, including the alignment gap, boot partition, and system partition")
+ set(_rosprofiler_package_pdbs_default OFF)
+ if(MSVC AND (CMAKE_BUILD_TYPE MATCHES "^[Dd]ebug$" OR
+              CMAKE_CONFIGURATION_TYPES))

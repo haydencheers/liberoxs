@@ -42,6 +42,7 @@ static void restore(void)
  * reach it as typed (a cooked terminal would turn Enter into a line feed);
  * Ctrl+C still stops the host until the console is there (kcon_call 2).
  * Only when the input is a terminal: a pipe or file is passed as it is. */
+long kcon_reads, kcon_read_bytes;
 void kcon_init(void)
 {
 	int fd = dup(1);
@@ -52,7 +53,7 @@ void kcon_init(void)
 		const char *log = getenv("LIBEROXS_HOSTLOG") ? getenv("LIBEROXS_HOSTLOG") : "build/liberoxs.log";
 		int lf = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		if (lf >= 0) {
-			dprintf(out_fd, "liberoxs: starting Windows (about a minute and a half); the host's messages go to %s\r\n", log);
+			dprintf(out_fd, "liberoxs: starting Windows (about 10 seconds); the host's messages go to %s\r\n", log);
 			dup2(lf, 2);
 			close(lf);
 		}
@@ -110,6 +111,7 @@ int kcon_call(uint64_t *x)
 	}
 	case 2: {	/* read, without waiting */
 		static int eof, quit;
+		kcon_reads++;
 		make_raw();
 		if (quit) {
 			restore();
@@ -123,8 +125,8 @@ int kcon_call(uint64_t *x)
 		fcntl(0, F_SETFL, fl | O_NONBLOCK);
 		ssize_t r = read(0, buf, n);
 		fcntl(0, F_SETFL, fl);
-		if (r == 0) { eof = 1; x[0] = (uint64_t)-1; return 1; }
-		if (r < 0) { x[0] = 0; return 1; }
+		if (r == 0) { eof = 1; fprintf(stderr, "console: the input ended (after %ld reads)\n", kcon_reads); x[0] = (uint64_t)-1; return 1; }
+		if (r < 0) { if (errno != EAGAIN) fprintf(stderr, "console: read: %s\n", strerror(errno)); x[0] = 0; return 1; }
 		char *q = raw ? memchr(buf, 0x1D, (size_t)r) : NULL;	/* Ctrl+] */
 		if (q) {
 			quit = 1;
@@ -133,6 +135,7 @@ int kcon_call(uint64_t *x)
 		}
 		if (!km_rw(va, buf, (uint64_t)r, 1)) { x[0] = (uint64_t)-1; return 1; }	/* the keys are lost: rare */
 		x[0] = (uint64_t)r;
+		kcon_read_bytes += r;
 		return 1;
 	}
 	case 3: {	/* size */

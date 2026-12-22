@@ -1,21 +1,130 @@
 # liberoxs
 
-Renamed from reactoxs on 21 Dec 2026, when the base moved from ReactOS to
-LiberNT (`docs/foundation.md`).
+Windows programs on a Mac, with an NT kernel running as an ordinary macOS
+process.
 
-Planned (21 Dec 2026), to start after linoxs. The same hybrid as linoxs
-(`~/linoxs`), for Windows: LiberNT's NT kernel (a ReactOS fork) runs as an ordinary macOS process, and Windows programs
-run at EL0 in a kernel-less Hypervisor.framework VM. Their system calls and
-faults trap to the kernel in the macOS process.
+liberoxs runs the kernel of [LiberNT](https://github.com/LiberNT/LiberNT), a
+fork of ReactOS, directly on your Mac, the way
+[linoxs](https://github.com/haydencheers/linoxs) runs the Linux kernel. Windows
+programs run inside a small Hypervisor.framework VM that the kernel controls.
+There is no virtual machine with its own firmware, no Windows licence and no
+installation: Windows starts in about 8 seconds.
 
-linoxs plan item L.1 (copied in `linoxs-reference/plan-L1.md`) keeps it for
-after linoxs is finished. The work plan is `docs/plan.md`.
+**Status: research project.** Arm64 Windows programs only. Expect things to
+break; no support is promised.
 
-- `docs/brainstorm.md`: how it could work, the hard problems, the choices.
-- `docs/size-estimate.md`: how big a change to ReactOS it is, measured from
-  ReactOS's file tree, with method.
-- `linoxs-reference/`: read-only copies of the linoxs design documents and the
-  trap prototype (shim, page tables) that liberoxs would build on.
+This project was written by an AI (Claude) under the direction of its owner,
+who is not a systems programmer. Bugs found in other projects along the way
+are written up in [docs/upstream-bugs.md](docs/upstream-bugs.md), but not
+reported upstream.
 
-Marks as in linoxs: [V] checked against a source, [I] from memory, still to
-check. Estimates are named as estimates.
+liberoxs is not LiberNT, and it is not affiliated with or endorsed by the
+LiberNT project, ReactOS or Microsoft. It uses LiberNT's sources with changes
+of its own; see [NOTICE.md](NOTICE.md) for what that means for the name.
+
+![The desktop of the liberoxs build in a Mac window: Explorer showing the
+system drive](docs/first-desktop.png)
+
+## What works
+
+- Windows starts in about 8 s on Apple silicon (M4 Pro).
+- `cmd.exe` and command-line programs run in your Mac terminal, which is their
+  console.
+- The desktop (Explorer) and programs such as Notepad run in a Mac window, with
+  the keyboard and mouse. A typed key typically shows on screen within 10 ms.
+- A Mac folder appears as a Windows drive (`--share DIR`, drive `M:`), read and
+  written in place.
+- PowerShell 7 and .NET run (`--pwsh`). PowerShell is downloaded separately.
+- Of the 330 `kernel32_apitest` tests that report a result, 300 pass with no
+  failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
+  to how liberoxs is set up (no `C:` drive, no logon, a RAM disk).
+
+## What doesn't (yet)
+
+- x64 (Intel) Windows programs. The plan is FEX and ARM64EC as LiberNT
+  builds them, inside the VM (plan R5).
+- Networking. Planned: Windows as a computer behind a router, with libslirp
+  (plan 7.1).
+- A user logon and profile: everything runs as SYSTEM, without a wallpaper or
+  theme.
+- Typing into a console program after it has been running for a few seconds.
+  Keys typed while Windows starts, or sent all at once, arrive. Being
+  investigated.
+- Each Windows program's windows as Mac windows of their own: the desktop is
+  one Mac window.
+- More than one CPU: Windows sees one.
+- A rare hang during start-up was found and fixed on 22 Dec 2026. Too few runs
+  have happened since to call it gone.
+
+## Why
+
+- **Fast and light.** Seconds to start. Windows' memory is a block of the
+  process's memory, which macOS fills in only where it is used.
+- **Integrated at the edges.** The terminal, Mac folders and, later, the
+  clipboard, while inside, Windows behaves like Windows.
+- **Open.** Everything is under the GPL. Nothing in it comes from Microsoft.
+- **An experiment.** Can an NT kernel live as an ordinary user-space process?
+  It can.
+
+If you need to run real Windows software reliably, use Parallels, UTM with
+Windows 11, or CrossOver. liberoxs is a different experiment.
+
+## Using it
+
+```sh
+tools/liberoxs                   # cmd.exe in this terminal
+tools/liberoxs cmd /c dir X:\\   # one command; exits with its exit code
+tools/liberoxs --share ~/folder  # a Mac folder as drive M:
+tools/liberoxs --desktop         # the Windows desktop in a Mac window
+tools/liberoxs --window notepad.exe   # one program in a Mac window
+tools/liberoxs --pwsh            # PowerShell 7 (unpacked in build/pwsh)
+tools/liberoxs --fresh           # start again from the built disk image
+```
+
+Ctrl+] stops liberoxs at any time. Windows' disk (`X:`) keeps its changes in
+`build/disk.img`.
+
+**[Set up and build](docs/getting-started.md)** ·
+**[How it works](docs/architecture.md)** ·
+**[How fast](docs/performance.md)** ·
+**[The plan](docs/plan.md)**
+
+## How it works, in short
+
+- **One Mac process** (`build/kstart`) loads the LiberNT kernel, the HAL and the
+  boot drivers into its own memory and runs them on a Mac thread.
+- **The kernel runs unprivileged.** The host emulates its privileged
+  instructions: system registers, the timer and TLB maintenance. The interrupt
+  mask is kept in memory, so that masking and unmasking interrupts doesn't
+  trap.
+- **Memory.** Windows' physical memory is a block of the process's memory.
+  Kernel addresses are mirrored into the Mac's address space in 16 KiB groups
+  (the Mac's page size; Windows uses 4 KiB pages). Accesses that can't be
+  mirrored are emulated one at a time.
+- **User mode.** Windows programs run in a Hypervisor.framework VM on the same
+  thread. System calls and page faults return to the kernel.
+- **Threading.** One Mac thread is the single CPU. Helper threads provide the
+  timer, the screen and the window's input.
+- **Devices** are small LiberNT drivers that talk to the host: an interrupt
+  controller, the keyboard and mouse (by interrupt), the Mac-folder drive, the
+  console (`lxcon`), the screen and the disk (an image file behind a RAM disk).
+- **lxview** is a separate small Mac app that shows the Windows screen and
+  sends it the keyboard and mouse.
+
+Details: [docs/architecture.md](docs/architecture.md).
+
+## The LiberNT fork
+
+- liberoxs pins a LiberNT commit (`UPSTREAM`) and keeps its changes as a patch
+  series (`patches/libernt/`, small hooks in LiberNT's files) plus new files
+  (`overlay/libernt/`).
+- The aim is to stay as close to upstream as possible. `tools/upstream.sh`
+  applies the patches, saves them and moves the pin.
+- The fork is kept in sync by AI.
+
+## Licence
+
+liberoxs is under GPL-3.0-or-later ([LICENSE](LICENSE)). LiberNT is under
+GPL-3.0; code it took from ReactOS is under GPL-2.0-or-later. PowerShell is not
+included: it is MIT-licensed and downloaded separately. Details, and LiberNT's
+trademark terms: [NOTICE.md](NOTICE.md).

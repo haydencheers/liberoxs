@@ -7,6 +7,8 @@
 #   tools/liberoxs --fresh [...]    start again from the built disk image
 #   tools/liberoxs --share DIR [...]  the Mac folder DIR as drive M: (read and
 #                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
+#   tools/liberoxs --pwsh [args]    PowerShell 7 (unpacked in build/pwsh; copied
+#                                   onto X: the first time)
 #   tools/liberoxs --desktop        the Windows desktop (explorer) in a Mac window;
 #                                   --window [program] for one program in it.
 #                                   Closing the window ends the run.
@@ -19,7 +21,8 @@ image=$here/libernt/output-Clang-arm64-debug-liberoxs/LiberNT.img
 disk=$here/build/disk.img
 while :; do
 	case $1 in
-	--fresh) shift; rm -f "$disk" ;;
+	--fresh) shift; rm -f "$disk" "$disk.pwsh" ;;
+	--pwsh) shift; pwsh=1 ;;
 	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; set -- explorer.exe "$@" ;;
 	--window) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI ;;
 	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }
@@ -32,6 +35,17 @@ if [ ! -f "$disk" ]; then
 	echo "liberoxs: a new disk, build/disk.img, from the built image" >&2
 elif [ "$image" -nt "$disk" ]; then
 	echo "liberoxs: the built image is newer than build/disk.img; tools/liberoxs --fresh starts over from it" >&2
+fi
+pwshdir='X:\Program Files\PowerShell\7'
+if [ -n "$pwsh" ]; then
+	if [ ! -f "$disk.pwsh" ]; then
+		[ -f "$here/build/pwsh/pwsh.exe" ] || { echo "liberoxs: --pwsh needs PowerShell unpacked in build/pwsh (PowerShell-*-win-arm64.zip)" >&2; exit 2; }
+		echo "liberoxs: copying PowerShell onto X: (once)" >&2
+		LIBEROXS_SHARE=$here/build/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
+			LIBEROXS_TIMEOUT=0 LIBEROXS_LOG=0 LIBEROXS_DISK=$disk LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" < /dev/null || exit 1
+		touch "$disk.pwsh"
+	fi
+	set -- "\"$pwshdir\\pwsh.exe\"" -NoLogo "$@"
 fi
 if [ $# -gt 0 ]; then LIBEROXS_RUN="$*"; export LIBEROXS_RUN; fi
 : "${LIBEROXS_TIMEOUT:=0}"

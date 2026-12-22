@@ -322,6 +322,38 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   To compare: `LIBEROXS_WFI_SPIN=1` (the old 100 us wait),
   `LIBEROXS_WFI_NOSPIN=1` (sleep at once), `LIBEROXS_DROP_ALL=1` (drop every
   mirror on a switch); `LIBEROXS_KEYTIMES=1` prints each typed key's times.
+- **PowerShell 7 and .NET [V] (22 Dec 2026).** PowerShell 7.7.1 for Windows
+  on Arm64 (downloaded with the owner's approval; checksum checked against
+  the release notes) runs: `tools/liberoxs --pwsh` copies it from
+  `build/pwsh` onto `X:\Program Files\PowerShell\7` once, then starts it
+  (about 17 s after Windows is up). Dates, the en-US culture, text, files on
+  `M:` and `Get-Process` work. It took three things:
+  - `ksecdd.sys` was never loaded. It is a boot driver (Start 0), and the host
+    loads only the boot drivers on its list; without `\Device\KsecDD`,
+    `RtlGenRandom` and `BCryptGenRandom` fail and .NET stops. Now on the list
+    (the TODO stays: every Start 0 service, as a boot loader does).
+  - ICU: LiberNT's image has a small stand-in `icu.dll` (29 functions); its
+    second stage installs the full one, which liberoxs never runs. The
+    liberoxs image now gets the full ICU 72.1 that LiberNT's build already
+    downloads (`dll/win32/icu/CMakeLists.txt`, under `LIBEROXS`).
+  - Disk space: the image is 3 GiB under `LIBEROXS` (was 1.5 GiB, too small
+    for PowerShell's 280 MiB); the Mac stores only what is written.
+  Not yet: typing into it from the terminal (below).
+- **A start-up hang, from the controller change above [V cause, I fix].** Two
+  boots in about 45 stopped early with the timer interrupt taken over and
+  over (15 million times). The new holding of masked interrupts held the
+  timer too: the host saw the timer still due and not pending, raised it
+  again, and it was held again. Now only device lines (32 and up) are held;
+  the HAL defers the timer and SGIs itself. Only a few boots since, and it
+  was rare before. The host's timeout report now also prints where the last
+  interrupt came in and the timer's state.
+- **Open: console input that comes late is not read [V].** Keys sent while
+  Windows starts, or all at once, reach `cmd`; keys sent 15 s after the start
+  never do. `lxcon` asks the host for keys about 280 times (about 3 s), then
+  stops asking, while Windows is idle. Not ksecdd, not the controller change,
+  not the idle sleep (each ruled out by a run without it); 10 ms waits in a
+  PowerShell loop keep working. Next: where `lxcon`'s loop thread is waiting
+  (`WaitForSingleObject(process, 10)`), and whether it is older than today.
 - Left in the GUI path: session space (win32k) is dropped on switches to a
   process without one (the System process) and back, about two thirds of
   its drops; TLB invalidations trap (needed: they tell the host what
@@ -332,8 +364,9 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 0. R6's exit test passes headless (Notepad and File Explorer open, take
    keys and the mouse, redraw) [V]; by hand in the window to confirm.
-   Then: GUI speed if not smooth by hand (keep user mirrors across
-   address-space switches, or switch less); a real logon (winlogon and a
+   First: late console input (above), which typing into `cmd` or
+   PowerShell in a terminal needs. Then: networking (7.1: an NDIS adapter
+   driver talking to the host, libslirp as the router, as linoxs); a real logon (winlogon and a
    user profile, R7) instead of explorer as SYSTEM, which should bring the
    wallpaper and theme; the screen size following the window.
    Test driver: `LIBEROXS_SCRIPT="wait 35; dclick X Y; type text; drag X Y X2 Y2;

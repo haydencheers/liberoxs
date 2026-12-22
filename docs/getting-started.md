@@ -1,0 +1,125 @@
+# Setting up and building liberoxs
+
+These are the steps used on the development Mac: an M4 Pro with 24 GB and
+macOS 26.7.3. Other Apple-silicon Macs should work; Intel Macs will not (the
+kernel is built for Arm64 and runs directly on the CPU).
+
+## What you need
+
+| | |
+|---|---|
+| Mac | Apple silicon, macOS 26 |
+| Xcode command-line tools | `xcode-select --install`: the host is built with the Mac's `cc` |
+| Homebrew packages | `brew install cmake ninja bison flex python` (LiberNT's build needs newer bison and flex than macOS has) |
+| RosBE | LiberNT's toolchain (Clang for Windows targets), installed in `~/.local/opt/rosbe`: see step 2 |
+| Disk | About 17 GB: LiberNT's sources (about 2 GB), the liberoxs build (12 GB), RosBE (2.3 GB) |
+
+Optional: PowerShell 7 for Windows on Arm64, for `--pwsh` (step 6).
+
+## 1. liberoxs and LiberNT's sources
+
+```sh
+git clone https://github.com/haydencheers/liberoxs.git
+cd liberoxs
+tools/upstream.sh fetch    # clones LiberNT into libernt/, at the commit in UPSTREAM
+tools/upstream.sh apply    # a branch "liberoxs": the patches, and overlay/ copied in
+```
+
+`tools/upstream.sh status` shows the pin and how much of LiberNT liberoxs
+changes.
+
+## 2. LiberNT's toolchain
+
+LiberNT's own installer puts RosBE in `~/.local/opt/rosbe`
+([LiberNT's README](https://github.com/LiberNT/LiberNT#building-libernt-yourself)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LiberNT/libernt-build-toolchain/main/rosbe-unix-bootstrap.sh | sh
+```
+
+Read the script before you run it: it downloads and unpacks the toolchain.
+
+LiberNT's build also needs Python with three packages. liberoxs keeps them in
+its own environment, `build/pyenv`:
+
+```sh
+python3 -m venv build/pyenv
+build/pyenv/bin/pip install mako pyyaml packaging
+```
+
+`tools/libernt-env.sh` puts RosBE, Homebrew's bison and flex, and that Python
+first on the `PATH`. Source it in every shell you build LiberNT in.
+
+## 3. Configure LiberNT for liberoxs
+
+```sh
+. tools/libernt-env.sh
+cd libernt
+./configure.sh -a arm64 -DLIBEROXS=1
+```
+
+`-DLIBEROXS=1` builds LiberNT's kernel for liberoxs, in its own folder,
+`libernt/output-Clang-arm64-debug-liberoxs`. It also makes the disk image
+3 GiB instead of 1.5 GiB, and puts the full ICU in it. The first run fetches
+the sources LiberNT's build needs (`feeds.conf`); add `--no-feeds-update` on
+later runs to skip that.
+
+## 4. Build the kernel and the disk image
+
+```sh
+cd output-Clang-arm64-debug-liberoxs
+ninja ntoskrnl liberntimg
+```
+
+`liberntimg` builds everything that goes on Windows' disk and writes
+`LiberNT.img`. A first build takes tens of minutes. After a change to the
+kernel alone, `ninja ntoskrnl` is enough; after a change to anything on the
+disk, `ninja liberntimg`, then `tools/liberoxs --fresh` to start from the new
+image.
+
+## 5. Run it
+
+From the liberoxs folder:
+
+```sh
+tools/liberoxs                     # cmd.exe in this terminal
+tools/liberoxs cmd /c ver          # one command
+tools/liberoxs --desktop           # the desktop, in a Mac window
+```
+
+The first run copies `LiberNT.img` to `build/disk.img` (an APFS clone, so it's
+instant); Windows' changes stay there. Each run rebuilds the Mac side,
+`build/kstart` and `build/lxview` (`tools/run-kstart.sh`), and signs `kstart`
+for the Hypervisor framework with an ad-hoc signature. No password or system
+setting is needed.
+
+The host's own messages go to `build/liberoxs.log` when you run it in a
+terminal.
+
+## 6. PowerShell (optional)
+
+Download `PowerShell-<version>-win-arm64.zip` from
+[PowerShell's releases](https://github.com/PowerShell/PowerShell/releases)
+(7.7.1 was tested) and check its SHA-256 against the release notes. Then:
+
+```sh
+mkdir -p build/pwsh && unzip -q PowerShell-7.7.1-win-arm64.zip -d build/pwsh
+tools/liberoxs --pwsh -NoProfile -Command 'Get-Date'
+```
+
+The first `--pwsh` copies PowerShell onto Windows' disk (`X:\Program
+Files\PowerShell\7`), which takes a few minutes; later runs start it directly
+(about 17 s after Windows is up). Typing into PowerShell from the terminal
+doesn't work yet; `-Command` and scripts do.
+
+## Useful settings
+
+| Variable | What it does |
+|---|---|
+| `LIBEROXS_TIMEOUT=N` | Stop after N seconds (`0`: never, the default with `tools/liberoxs`) |
+| `LIBEROXS_GUI=headless` | The screen without a Mac window (with `LIBEROXS_SCRIPT` and `shot NAME`, for tests) |
+| `LIBEROXS_SCRIPT="wait 30; click X Y; shot NAME"` | Drive the mouse and keyboard; `shot` saves `build/NAME.bmp` |
+| `LIBEROXS_TYPE=text` | Type text into the window (with `LIBEROXS_TYPE_AFTER=seconds`); prints how long each key took to show |
+| `LIBEROXS_SHARE_DRIVE=letter` | The drive letter for `--share` (default `M`) |
+
+More, for comparing and debugging, are listed in [performance.md](performance.md).

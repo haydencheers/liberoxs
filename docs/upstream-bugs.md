@@ -1,0 +1,48 @@
+# Bugs found in other projects
+
+Bugs found in projects liberoxs builds on: LiberNT, ReactOS, Apple's
+frameworks and others. As for linoxs, the owner's decision is to record them
+here and work around them in this tree, but **not to report them upstream**.
+Each entry is written to be understood without knowing the code: what goes
+wrong, why it matters, what we do about it, and how to see it.
+
+"Upstream" means the original project, as opposed to our copy of it.
+"Confirmed upstream" means the bug was shown in the original project itself,
+not only with liberoxs's changes.
+
+Bugs in liberoxs's own code are not listed here; they are fixed, and noted in
+[plan.md](plan.md).
+
+---
+
+## 1. An ordinary program can stop the Mac (a kernel panic)
+
+**Project:** macOS (the kernel's page-table monitor, SPTM, and the Hypervisor
+framework). **Found:** 22 Dec 2026, while liberoxs ran tests. **Confirmed
+upstream:** it happened on stock macOS 26.7.3. The cause below is our best
+explanation, not proven.
+
+**What goes wrong.** The Mac stopped with a kernel panic. The panic report
+named `kstart`: macOS's page-table monitor refused to map a page into the VM
+(`VIOLATION_ILLEGAL_MAPPING_TYPE`), at an address inside the VM's memory.
+
+**Why it matters.** An ordinary, unprivileged program should never be able to
+stop the whole Mac, whatever it does.
+
+**The likely cause.** macOS keeps one type for each physical page. liberoxs
+then mirrored some kernel memory as executable, so a page of RAM could be
+typed as code in the Mac process while the same page was also VM memory.
+Mapping a page typed as code into a VM is refused, and the refusal is a panic
+rather than an error returned to the program.
+
+**What we do.** liberoxs never makes a view of Windows' RAM executable. Kernel
+code that isn't part of the boot images runs from private copies of the code
+(`host/kmem.c`, the guard). No panic since.
+
+**How to see it.** Not recommended: it stops the Mac. It needs a page that a
+process maps executable and also gives to a Hypervisor.framework VM.
+
+---
+
+No bugs in LiberNT itself have been confirmed so far. Faults found while
+bringing it up turned out to be in liberoxs's own changes.

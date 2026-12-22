@@ -166,6 +166,9 @@ static KIRQL LiberoxsMaskIrql;
  * delivered (halext.h). A blocked one moves from the pending bits, which the
  * host watches, to the held bits, and back when the mask rises above it; the
  * HAL would otherwise drop it (it re-raises only SGIs on a backend like this).
+ * Device lines only: the timer stays asserted at the host, which would raise
+ * it again at once (an endless round of interrupts), and the HAL defers SGIs
+ * and the timer itself.
  */
 static const UCHAR LiberoxsIrqlToPmr[HIGH_LEVEL + 1] =
 {
@@ -188,7 +191,7 @@ static ULONG LiberoxsIcAcknowledge(VOID)
         {
             i = Word * 32 + (ULONG)__builtin_ctz((unsigned)Bits);
             Bits &= Bits - 1;
-            if (LiberoxsPriority[i] >= Pmr)
+            if (i >= 32 && LiberoxsPriority[i] >= Pmr)
             {
                 /* blocked: hold it until the mask rises */
                 InterlockedAnd(&LiberoxsPending[Word], ~(LONG)(1UL << (i % 32)));
