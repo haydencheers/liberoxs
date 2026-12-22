@@ -28,6 +28,7 @@ enum { KM_FREE, KM_CODE, KM_DATA, KM_NLS, KM_REGISTRY, KM_HAL, KM_DRIVER, KM_DIS
 #define KM_PXN		(1ULL << 53)
 #define KM_UXN		(1ULL << 54)
 #define KM_SW_WRITE	(1ULL << 55)
+#define KM_COW		(1ULL << 56)
 #define KM_TABLE	0x00E0000000000F03ULL	/* A64_TABLE_ATTRIBUTES */
 #define KM_FRAME_MASK	0x0000FFFFFFFFF000ULL
 
@@ -65,6 +66,11 @@ int km_reserve_programs(uint64_t lo, uint64_t hi);
 int km_back_with_file(uint64_t page, uint64_t pages, int fd, uint64_t offset);
 /* copy n bytes between the kernel's address va and buf through its tables; 0 if not allowed */
 int km_rw(uint64_t va, void *buf, uint64_t n, int write);
+/* copy between two kernel addresses, upwards, or downwards (back: both are one past the end);
+ * from 0: fill with the byte in every byte of `fill`. Returns how much was done: it stops at a
+ * page that is not there or may not be written */
+uint64_t km_copy(uint64_t to, uint64_t from, uint64_t n, int back);
+uint64_t km_fill(uint64_t to, uint64_t fill, uint64_t n);
 /* what km_fault found for va: 0 no valid entry, 1 valid */
 int km_present(uint64_t va);
 /* the raw last-level entry for va (~0 if a table above it is missing), for reports */
@@ -79,7 +85,11 @@ void km_tlbi(uint32_t insn, uint64_t xt);
 uint64_t km_at(uint32_t insn, uint64_t va);
 /* why km_fault said no, for the report */
 extern char km_why[200];
-extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches, copies, taken, split_scattered, split_missing; } km_stats;
+extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches, copies, taken, split_scattered, split_missing, bulk, bulk_bytes, flushes, rechecked; } km_stats;
 extern int km_explain;
 extern int km_last_kind;
+extern volatile uint64_t *km_roots;
+extern uint32_t km_code_changed;
+#define KM_FILTER_BITS 20
+extern uint16_t km_filter[1 << KM_FILTER_BITS];	/* how many mirrors have this in bits 14-33 of the address, xor bits 34 and up */
 void km_region_report(void);

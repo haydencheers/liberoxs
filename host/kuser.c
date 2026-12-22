@@ -41,6 +41,7 @@ static int ready;
 static kuser_regs cur;		/* the thread in user mode */
 static uint64_t cur_kernel_sp;
 static uint8_t host_stack[256 << 10] __attribute__((aligned(16)));
+uint8_t *const kuser_stack_top = host_stack + sizeof host_stack;	/* (ktrap_asm.S) */
 
 #define HV(x) do { hv_return_t r_ = (x); if (r_ != HV_SUCCESS) { \
 	fprintf(stderr, "kuser: %s failed: 0x%x\n", #x, (unsigned)r_); exit(70); } } while (0)
@@ -276,6 +277,8 @@ static __attribute__((noreturn)) void run(void)
 		exit(70);
 	}
 }
+
+void kuser_run(void) { run(); }
 
 void kuser_go(void *ctx, const kuser_regs *r, uint64_t kernel_sp)
 {

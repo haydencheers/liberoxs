@@ -87,6 +87,9 @@ tools/liberoxs cmd /c ver          # one command
 tools/liberoxs --desktop           # the desktop, in a Mac window
 ```
 
+The first `--desktop` lets Windows set itself up, then opens LiberNT's own
+Setup wizard; cancel it to use the desktop.
+
 The first run copies `LiberNT.img` to `build/disk.img` (an APFS clone, so it's
 instant); Windows' changes stay there. Each run rebuilds the Mac side,
 `build/kstart` and `build/lxview` (`tools/run-kstart.sh`), and signs `kstart`
@@ -109,7 +112,7 @@ tools/liberoxs --pwsh -NoProfile -Command 'Get-Date'
 
 The first `--pwsh` copies PowerShell onto Windows' disk (`X:\Program
 Files\PowerShell\7`), which takes a few minutes; later runs start it directly
-(about 17 s after Windows is up). With no arguments you get PowerShell's
+(about 5 s after Windows is up). With no arguments you get PowerShell's
 prompt in your terminal.
 
 ## Useful settings
@@ -121,6 +124,7 @@ prompt in your terminal.
 | `LIBEROXS_SCRIPT="wait 30; click X Y; shot NAME"` | Drive the mouse and keyboard; `shot` saves `build/NAME.bmp` |
 | `LIBEROXS_TYPE=text` | Type text into the window (with `LIBEROXS_TYPE_AFTER=seconds`); prints how long each key took to show |
 | `LIBEROXS_SHARE_DRIVE=letter` | The drive letter for `--share` (default `M`) |
+| `LIBEROXS_RAM=N` | Windows' memory in MiB (2048 unless set; macOS provides only what is used) |
 | `LIBEROXS_NET=none` | No network: Windows' adapter does not start |
 
 More, for comparing and debugging, are listed in [performance.md](performance.md).

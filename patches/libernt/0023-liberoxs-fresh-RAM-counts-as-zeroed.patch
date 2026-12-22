@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 05:25:56 +1100
+Subject: [PATCH] liberoxs: fresh RAM counts as zeroed
+
+macOS provides it zeroed on first touch; clearing it would use all of it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ntos/mm/core/pfndb.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/ntos/mm/core/pfndb.c b/ntos/mm/core/pfndb.c
+index a9974cd4..94921377 100644
+--- a/ntos/mm/core/pfndb.c
++++ b/ntos/mm/core/pfndb.c
+@@ -288,7 +288,13 @@ MiPfnDbAddRange(
+         if (Frame == 0 || Db->Pfn[Frame].State != MiPageUnusable)
+             continue;
+ 
++#if defined(LIBEROXS)
++        /* liberoxs: RAM never used is macOS's fresh memory, zero already; clearing
++         * it again would make macOS provide all of it */
++        MiPfnListInsert(Db, Frame, MiPageZeroed, FALSE);
++#else
+         MiPfnListInsert(Db, Frame, MiPageFree, FALSE);
++#endif
+     }
+ }
+ 

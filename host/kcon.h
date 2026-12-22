@@ -16,4 +16,6 @@ extern int kcon_exit_code;
 int kcon_wanted(void);
 /* in a SYSTEM hive image: Setup\CmdLine = value, if its cell has room; 1 if done */
 int kcon_set_setup_cmdline(void *hive, uint64_t bytes, const char *value);
+/* in a SYSTEM hive image: the DWORD Setup\name, read into or set from value; 1 if done */
+int kcon_setup_dword(void *hive, uint64_t bytes, const char *name, uint32_t *value, int set);
 #endif

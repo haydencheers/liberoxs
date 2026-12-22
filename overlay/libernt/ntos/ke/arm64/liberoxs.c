@@ -17,6 +17,9 @@ volatile LONG KiLiberoxsIrqWaiting;
 /* the user thread's TPIDR_EL0: the context switch keeps it here (ctxswitch.S),
  * as the register itself belongs to the macOS thread; the host gives it to the VM */
 volatile ULONG64 KiLiberoxsTpidr;
+/* the two root page tables in use, user and kernel, in the map of all RAM: the host
+ * writes them; MiArchPteWrite flushes when it fills in an entry of one (kmem.c, switch_root) */
+volatile ULONG64 KiLiberoxsRoots[2];
 
 /* What the host tells the kernel. Version 6. Keep in step with host/kstart.c and host/kmem.h. */
 #define LIBEROXS_MAX_MODULES 16

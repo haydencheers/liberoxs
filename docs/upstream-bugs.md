@@ -44,5 +44,31 @@ process maps executable and also gives to a Hypervisor.framework VM.
 
 ---
 
-No bugs in LiberNT itself have been confirmed so far. Faults found while
-bringing it up turned out to be in liberoxs's own changes.
+## LiberNT: a program that fails to start can crash the kernel later
+
+**Project:** LiberNT (`ntos/ps/psprocess.c`, at the pinned commit). **Found:**
+23 Dec 2026, by `kernel32_apitest ProcessAddressSpaceIsolation`. **Confirmed
+upstream:** not tried on LiberNT in QEMU. The code involved is LiberNT's own,
+unchanged by liberoxs.
+
+**What goes wrong.** When Windows runs out of memory while starting a program,
+the kernel can crash a little later, when another program exits.
+
+**Why.** A new process is put on its session's list early. The mark that says
+it has an address space (`HasAddressSpace`) is set only after its program has
+been mapped. If mapping fails, the process is deleted, but without the mark
+the step that takes it off the list is skipped. The list then points to freed
+memory, and the next process to exit walks it. The process's page tables are
+also never freed.
+
+**What we do.** Patch 0027 sets the mark as soon as the address space exists.
+
+**How to see it.** Run the test above a few times with 2 GB of memory: it
+starts programs until memory runs out. Before the fix, 3 of about 35 runs
+crashed; a debug build prints `Assertion failed: Process != NULL &&
+MI_PROCESS_OF(Process) == Native` first. After it, none in 18 runs.
+
+---
+
+Other faults found while bringing LiberNT up turned out to be in liberoxs's own
+changes.

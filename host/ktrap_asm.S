@@ -30,8 +30,13 @@ _kx_sync_trampoline:
 	b.eq	1f
 	ldr	x16, [x16, #8]			// KiRestoreTrapFrameIrql
 	blr	x16
-1:	mov	x0, x19
-	brk	#0x5ec1				// resume from the frames
+1:	ldr	w0, [x20, #0x90]		// TfSpsr
+	tst	w0, #0xF
+	b.ne	3f
+	mov	w1, #0
+	b	_to_user
+3:	mov	x0, x19
+	brk	#0x5ec1				// resume the kernel's code from the frames
 2:	mov	x0, x19
 	brk	#0x5ec2				// the kernel could not handle it
 
@@ -81,8 +86,30 @@ _kx_irq_trampoline:
 	add	x16, x16, _kx_targets@PAGEOFF
 	ldr	x16, [x16, #48]			// KiArm64LoadIrqUserDebugState
 	blr	x16
+	mov	w1, #1
+	b	_to_user
+
+// Back to the program: no signal needed, the host's C code takes over here on
+// its own stack (ktrap.c, ktrap_to_user). x19 = the frame, w1 = 1 for an IRQ's.
+// q8-q15, FPCR and FPSR are the thread's; the rest is in the frames.
+	.p2align 2
+_to_user:
+	adrp	x16, _kx_fp@PAGE
+	add	x16, x16, _kx_fp@PAGEOFF
+	stp	q8, q9, [x16]
+	stp	q10, q11, [x16, #32]
+	stp	q12, q13, [x16, #64]
+	stp	q14, q15, [x16, #96]
+	mrs	x2, fpcr
+	mrs	x3, fpsr
+	stp	x2, x3, [x16, #128]
+	adrp	x16, _kuser_stack_top@PAGE
+	ldr	x16, [x16, _kuser_stack_top@PAGEOFF]
 	mov	x0, x19
-	brk	#0x5ec4
+	mov	sp, x16
+	mov	x29, #0
+	mov	x30, #0
+	b	_ktrap_to_user
 
 // kx_enter(at, fn): continue at fn with sp = x0 = at (the frame on the kernel stack)
 	.p2align 2

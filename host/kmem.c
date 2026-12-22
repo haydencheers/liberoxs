@@ -130,18 +130,75 @@ static int in_fixed(uint64_t va)	/* mapped for good at start: KSEG0 RAM, the phy
 	return (va >= KM_KSEG0_BASE + lo && va < KM_KSEG0_BASE + hi) || (va >= KM_PHYS_MAP + lo && va < KM_PHYS_MAP + hi);
 }
 
-/* the set of mirrored 16 KiB pages: open addressing, 0 = empty, 1 = removed */
+/*
+ * The mirrored 16 KiB groups: a hash table with chains, and one list per entry
+ * of the top-level table (512 GiB of addresses each), so that a switch of
+ * address space looks only at the groups it concerns. held[i] is the top-level
+ * entry that list i was made from.
+ */
 #define NSET (1 << 16)
-static uint64_t set[NSET];
-static uint64_t sbase[NSET];	/* the physical address each mirror shows */
+typedef struct { uint64_t g, base, frames[4]; int32_t chain, next, prev; int writable; } mirror;
+static mirror ms[NSET];	/* ms[0] is not used: 0 ends a list */
+static int32_t bucket[NSET], heads[512], spare, used = 1;
+static uint64_t held[512];
 static long nset;
+uint16_t km_filter[1 << KM_FILTER_BITS];
+#define FILTER(a) km_filter[(((a) >> 14) ^ (((a) & 0xFFFFFFFFFFFFULL) >> 34)) & ((1 << KM_FILTER_BITS) - 1)]
+#define KTOP ((int)(KM_KSEG0_BASE >> 39))	/* the first top-level entry of TTBR1 */
+#define COPY (~0ULL)	/* base: a private copy of code (copy_code), not a view of RAM */
 static uint32_t hash(uint64_t a) { return (uint32_t)((a >> 14) * 0x9E3779B97F4A7C15ULL >> 48) & (NSET - 1); }
-static void set_add(uint64_t a, uint64_t base)
+static int top(uint64_t a) { return (int)((a >> 39) & 511); }
+static mirror *set_find(uint64_t a)
 {
-	uint32_t h = hash(a);
-	while (set[h] > 1 && set[h] != a) h = (h + 1) & (NSET - 1);
-	if (set[h] != a) { set[h] = a; nset++; }
-	sbase[h] = base;
+	for (int32_t i = bucket[hash(a)]; i; i = ms[i].chain) if (ms[i].g == a) return &ms[i];
+	return NULL;
+}
+static int set_has(uint64_t a) { return set_find(a) != NULL; }
+static int set_is_copy(uint64_t a) { mirror *m = set_find(a); return m && m->base == COPY; }
+static int set_del(uint64_t a)
+{
+	for (int32_t *p = &bucket[hash(a)]; *p; p = &ms[*p].chain) {
+		int32_t i = *p;
+		if (ms[i].g != a) continue;
+		*p = ms[i].chain;
+		if (ms[i].prev) ms[ms[i].prev].next = ms[i].next; else heads[top(a)] = ms[i].next;
+		if (ms[i].next) ms[ms[i].next].prev = ms[i].prev;
+		ms[i].chain = spare; spare = i;
+		FILTER(a)--;
+		nset--;
+		return 1;
+	}
+	return 0;
+}
+static void unmirror(uint64_t g);
+static uint64_t *top_entry(uint64_t va);
+static void set_add(uint64_t a, uint64_t base, const uint64_t *frames, int writable)
+{
+	mirror *m = set_find(a);
+	if (!m) {
+		if (!spare && used == NSET)	/* full: the oldest of some list goes */
+			for (int t = 0; t < 512 && !spare; t++) {
+				int32_t i = heads[t];
+				if (!i) continue;
+				while (ms[i].next) i = ms[i].next;
+				unmirror(ms[i].g);
+			}
+		int32_t i = spare;
+		if (i) spare = ms[i].chain; else i = used++;
+		m = &ms[i];
+		m->g = a;
+		m->chain = bucket[hash(a)]; bucket[hash(a)] = i;
+		m->prev = 0; m->next = heads[top(a)];
+		if (m->next) ms[m->next].prev = i;
+		heads[top(a)] = i;
+		FILTER(a)++;
+		nset++;
+	}
+	m->base = base;
+	m->writable = writable;
+	memcpy(m->frames, frames, sizeof m->frames);
+	uint64_t *e = top_entry(a);
+	if (e) held[top(a)] = *e;
 }
 #define WHY(...) do { if (km_explain) snprintf(km_why, sizeof km_why, __VA_ARGS__); else strcpy(km_why, "-"); } while (0)
 static int in_reserve(uint64_t g);
@@ -167,31 +224,18 @@ void km_region_report(void)
 		regions[best].n = -regions[best].n;
 	}
 }
-static int set_has(uint64_t a)
-{
-	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
-		if (set[h] == a) return 1;
-	return 0;
-}
-static int set_is_copy(uint64_t a)	/* a private copy of code (copy_code), not a view of RAM */
-{
-	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
-		if (set[h] == a) return sbase[h] == ~0ULL;
-	return 0;
-}
-static int set_del(uint64_t a)
-{
-	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
-		if (set[h] == a) { set[h] = 1; nset--; return 1; }
-	return 0;
-}
-
 static uint64_t ttbr_root(uint64_t va)
 {
 	uint64_t t = *ksys_reg(KSYS_ENC(3, 0, 2, 0, va >= KM_KSEG0_BASE ? 1 : 0));
 	return (t & KM_FRAME_MASK) >> 12;
 }
 
+static int is_ram(uint64_t page);
+static uint64_t *top_entry(uint64_t va)	/* in the table in use now */
+{
+	uint64_t t = ttbr_root(va);
+	return is_ram(t) ? &table(t)[top(va)] : NULL;
+}
 static int is_ram(uint64_t page) { return page >= ram_first && page < ram_first + ram_pages; }
 
 /* the leaf entry for va in the kernel's tables; NULL if there is none */
@@ -224,6 +268,9 @@ static int writable(uint64_t *e)
 	km_stats.dirtied++;
 	return 1;
 }
+
+/* read-only for good: not a clean page, whose first write is to be noticed, nor copy-on-write */
+static int is_constant(uint64_t e) { return (e & KM_READONLY) && !(e & (KM_SW_WRITE | KM_COW)); }
 
 uint8_t *km_xlate(uint64_t va, int write)
 {
@@ -267,14 +314,15 @@ uint64_t km_entry(uint64_t va);
 /* for finding bugs: is every mirror still what the kernel's tables say? */
 int km_check(const char **what, uint64_t *where)
 {
-	for (int h = 0; h < NSET; h++) {
-		if (set[h] <= 1 || sbase[h] == ~0ULL) continue;	/* (a copy of code has no one place) */
-		for (int i = 0; i < 4; i++) {
-			uint64_t pa, *e = walk(set[h] + i * 4096ULL, &pa);
-			if (!e) { *what = "a mirrored page is no longer present"; *where = set[h] + i * 4096ULL; return 0; }
-			if (pa != sbase[h] + i * 4096ULL) { *what = "a mirrored page now has another frame"; *where = set[h] + i * 4096ULL; return 0; }
+	for (int t = 0; t < 512; t++)
+		for (int32_t m = heads[t]; m; m = ms[m].next) {
+			if (ms[m].base == COPY) continue;	/* (a copy of code has no one place) */
+			for (int i = 0; i < 4; i++) {
+				uint64_t pa, *e = walk(ms[m].g + i * 4096ULL, &pa);
+				if (!e) { *what = "a mirrored page is no longer present"; *where = ms[m].g + i * 4096ULL; return 0; }
+				if (pa != ms[m].frames[i]) { *what = "a mirrored page now has another frame"; *where = ms[m].g + i * 4096ULL; return 0; }
+			}
 		}
-	}
 	return 1;
 }
 
@@ -314,10 +362,57 @@ static int copy_code(uint64_t g, uint64_t va)
 	if (at != (void *)g) return -1;
 	for (int i = 0; i < 4; i++) memcpy((uint8_t *)g + i * 4096, km_va(frames[i] >> 12), 4096);
 	if (mprotect((void *)g, G16, PROT_READ | PROT_EXEC)) { drop(g); set_del(g); return -1; }
-	set_add(g, ~0ULL);
+	set_add(g, COPY, frames, 0);
 	km_stats.mirrored++;
 	km_stats.copies++;
 	return 1;
+}
+
+/* where to write the kernel's address va; a private copy of code there is out of date afterwards */
+static uint8_t *xlate_write(uint64_t va)
+{
+	uint64_t g = va & ~(G16 - 1);
+	if (set_is_copy(g)) { drop(g); set_del(g); km_stats.unmirrored++; }
+	return km_xlate(va, 1);
+}
+
+uint64_t km_copy(uint64_t to, uint64_t from, uint64_t n, int back)
+{
+	uint64_t done = 0;
+	while (done < n) {
+		uint64_t c = n - done, a, b;
+		if (back) {	/* the part of each page below its cursor */
+			uint64_t t = ((to - done - 1) & 4095) + 1, f = ((from - done - 1) & 4095) + 1;
+			if (c > t) c = t;
+			if (c > f) c = f;
+			a = to - done - c; b = from - done - c;
+		} else {
+			a = to + done; b = from + done;
+			if (c > 4096 - (a & 4095)) c = 4096 - (a & 4095);
+			if (c > 4096 - (b & 4095)) c = 4096 - (b & 4095);
+		}
+		uint8_t *s = km_xlate(b, 0), *d = s ? xlate_write(a) : NULL;
+		if (!d) break;
+		memmove(d, s, c);
+		done += c;
+	}
+	km_stats.bulk++; km_stats.bulk_bytes += (long)done;
+	return done;
+}
+
+uint64_t km_fill(uint64_t to, uint64_t fill, uint64_t n)
+{
+	uint64_t done = 0;
+	while (done < n) {
+		uint64_t a = to + done, c = 4096 - (a & 4095);
+		if (c > n - done) c = n - done;
+		uint8_t *d = xlate_write(a);
+		if (!d) break;
+		memset(d, (int)(fill & 255), c);
+		done += c;
+	}
+	km_stats.bulk++; km_stats.bulk_bytes += (long)done;
+	return done;
 }
 
 int km_fault(uint64_t va, int write, int exec)
@@ -389,18 +484,25 @@ int km_fault(uint64_t va, int write, int exec)
 		}
 		return km_xlate(va, write) ? 2 : 0;
 	}
-	if (write && (*mine & KM_READONLY)) {
-		if (!(*mine & KM_SW_WRITE)) { WHY( "a write to read-only 0x%llx", (unsigned long long)va); return 0; }
-		/* hardware dirty tracking, as DBM would do it: the whole group, since macOS maps it as one */
+	if (write) {
+		if ((*mine & KM_READONLY) && !(*mine & KM_SW_WRITE)) { WHY( "a write to read-only 0x%llx", (unsigned long long)va); return 0; }
+		/* hardware dirty tracking, as DBM would do it: the whole group, since macOS maps it
+		 * as one (also when this page was dirty and a neighbour is still clean) */
 		for (int i = 0; i < 4; i++)
-			if (e[i] && (*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { *e[i] &= ~KM_READONLY; km_stats.dirtied++; }
+			if ((*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { *e[i] &= ~KM_READONLY; km_stats.dirtied++; }
 	}
-	/* macOS gives the 16 KiB one protection: writable only if all four pages are */
+	/* macOS gives the 16 KiB one protection: writable only if all four pages are. The
+	 * kernel's own constants do not count when the page beside them is written (an
+	 * image's last page of .rdata, then .data): only a bug would write to them */
+	int constants = write && g >= KM_KSEG0_BASE;
 	for (int i = 0; i < 4; i++)
-		if (e[i] && (*e[i] & KM_READONLY)) prot &= ~VM_PROT_WRITE;
+		if (e[i] && (*e[i] & KM_READONLY) && !(constants && is_constant(*e[i]))) prot &= ~VM_PROT_WRITE;
 	if (write && !(prot & VM_PROT_WRITE)) {
 		/* this page may be written but a neighbour may not: this access by hand */
-		km_stats.split++;
+		km_stats.split++; km_last_kind = 4;
+		if ((km_stats.split & 0x3FFFF) == 1 && getenv("LIBEROXS_SHOWMISSING"))
+			fprintf(stderr, "kmem: beside read-only 0x%llx: %llx %llx %llx %llx\n", (unsigned long long)va,
+				(unsigned long long)*e[0], (unsigned long long)*e[1], (unsigned long long)*e[2], (unsigned long long)*e[3]);
 		return km_xlate(va, write) ? 2 : 0;
 	}
 	/* replace only a mirror of ours: a program's addresses (and the system
@@ -417,7 +519,7 @@ int km_fault(uint64_t va, int write, int exec)
 		return km_xlate(va, write) ? 2 : 0;
 	}
 	if (kr != KERN_SUCCESS) { WHY( "mirroring 0x%llx: %s", (unsigned long long)g, mach_error_string(kr)); return 0; }
-	set_add(g, base);
+	set_add(g, base, frames, (prot & VM_PROT_WRITE) != 0);
 	km_stats.mirrored++;
 	return 1;
 }
@@ -474,58 +576,105 @@ static void unmirror(uint64_t g)
 {
 	if (set_del(g)) { drop(g); km_stats.unmirrored++; }
 }
-
 long km_drop_user, km_drop_kernel, km_sw0, km_sw1;	/* for the report */
-static void unmirror_all(void)
+static void drop_list(int t)
 {
-	if (!nset) return;
-	for (int h = 0; h < NSET; h++)
-		if (set[h] > 1) { if (set[h] >= KM_KSEG0_BASE) km_drop_kernel++; else km_drop_user++; drop(set[h]); km_stats.unmirrored++; }
-	memset(set, 0, sizeof set);
-	nset = 0;
+	while (heads[t]) {
+		if (t >= KTOP) km_drop_kernel++; else km_drop_user++;
+		unmirror(ms[heads[t]].g);
+	}
 }
+static void unmirror_all(void) { for (int t = 0; t < 512; t++) drop_list(t); }
 
 /*
- * A new root for one half (TTBR0: below KM_KSEG0_BASE, TTBR1: from it up).
- * Each process has its own roots, and most of what they map is shared: the
- * same top-level entry means the same tables under it, so the mirrors there
- * stay. Only mirrors under a top-level entry that differs are dropped (the
- * process's own memory, session space). Measured before: a Notepad run
- * dropped and rebuilt about 840,000 kernel mirrors on switches.
+ * A new root. Where its top-level entry is the one our mirrors were made from,
+ * they are right as they are. Where it has none (the empty root KiSwapProcess
+ * passes through; the System process, without programs or session space), they
+ * stay too: nothing may use those addresses now, and the next process is often
+ * the one before. If the kernel fills in such an entry of a table in use, it
+ * flushes (MiArchPteWrite), and km_flush looks at every mirror.
  */
-static void switch_root(int upper, uint64_t old, uint64_t value)
+static void switch_root(int upper, uint64_t value)
 {
-	uint64_t ro = (old & KM_FRAME_MASK) >> 12, rn = (value & KM_FRAME_MASK) >> 12;
-	uint8_t differs[512];
-	int lo = upper ? (int)(KM_KSEG0_BASE >> 39) : 0, hi = upper ? 512 : (int)(KM_KSEG0_BASE >> 39), any = 0;
-	if (!nset) return;
-	for (int i = lo; i < hi; i++) {
-		differs[i] = !is_ram(ro) || !is_ram(rn) || table(ro)[i] != table(rn)[i];
-		any |= differs[i];
-	}
-	if (!any) return;
-	for (int h = 0; h < NSET; h++) {
-		uint64_t g = set[h];
-		if (g <= 1) continue;
-		int i = (int)((g >> 39) & 511);
-		if (i < lo || i >= hi || !differs[i]) continue;
-		if (upper) km_drop_kernel++; else km_drop_user++;
-		drop(g);
-		km_stats.unmirrored++;
-		set[h] = 1;
-		nset--;
+	uint64_t rn = (value & KM_FRAME_MASK) >> 12;
+	for (int t = upper ? KTOP : 0; t < (upper ? 512 : KTOP); t++) {
+		if (!heads[t]) continue;
+		uint64_t e = is_ram(rn) ? table(rn)[t] : 0;
+		if ((e & 1) && e != held[t]) drop_list(t);
 	}
 }
+
+/* the four last-level entries of a group, side by side in one table; NULL if there is none */
+static uint64_t *leaves(uint64_t g)
+{
+	static uint64_t region = 1, *table_of;	/* groups near each other share a table; km_flush forgets it */
+	if (g == 1) { region = 1; return NULL; }
+	if (g >> 21 != region) {
+		uint64_t t = ttbr_root(g);
+		for (int l = 3; l > 0; l--) {
+			if (!is_ram(t)) return NULL;
+			uint64_t e = table(t)[(g >> (12 + 9 * l)) & 511];
+			if ((e & 3) != 3) return NULL;
+			t = (e & KM_FRAME_MASK) >> 12;
+		}
+		if (!is_ram(t)) return NULL;
+		region = g >> 21; table_of = table(t);
+	}
+	return &table_of[(g >> 12) & 511];
+}
+
+/* set by the kernel's IC IALLU (kpatch.c): some code changed since the last flush */
+uint32_t km_code_changed = 1;
+
+/* is this mirror still what the kernel's tables say? */
+static int still_right(mirror *m, int code_changed)
+{
+	uint64_t *e = leaves(m->g);
+	if (!e) return 0;
+	for (int i = 0; i < 4; i++) {
+		if ((e[i] & 3) != 3 || (e[i] & KM_FRAME_MASK) != m->frames[i]) return 0;
+		if (m->base == COPY) { if (code_changed && memcmp((void *)(m->g + i * 4096ULL), km_va(m->frames[i] >> 12), 4096)) return 0; }
+		else if (m->writable && (e[i] & KM_READONLY) && !(m->g >= KM_KSEG0_BASE && is_constant(e[i]))) return 0;
+	}
+	return 1;
+}
+
+/* a flush of everything, or of an address space: drop what is out of date */
+static void km_flush(void)
+{
+	/* for all processors, then for this one again (MiArchInvalidateTlbAll): once is enough */
+	static uint64_t last_pc;
+	static long last_traps;
+	long traps = ksys_stats.mrs + ksys_stats.msr + ksys_stats.msr_imm + ksys_stats.sys;
+	int again = ksys_pc > last_pc && ksys_pc - last_pc <= 16 && traps == last_traps + 1;
+	last_pc = ksys_pc; last_traps = traps;
+	if (again) return;
+	km_stats.flushes++;
+	int changed = km_code_changed != 0;
+	km_code_changed = 0;
+	leaves(1);
+	for (int t = 0; t < 512; t++)
+		for (int32_t i = heads[t], n; i; i = n) {
+			n = ms[i].next;
+			km_stats.rechecked++;
+			if (!still_right(&ms[i], changed)) unmirror(ms[i].g);
+		}
+}
+
+/* the kernel's KiLiberoxsRoots: where it sees the two root tables in use (MiArchPteWrite) */
+volatile uint64_t *km_roots;
 
 void km_msr(uint32_t enc, uint64_t old, uint64_t value)
 {
 	if ((enc == KSYS_ENC(3, 0, 2, 0, 0) || enc == KSYS_ENC(3, 0, 2, 0, 1)) && old != value) {
 		km_stats.switches++;
+		int upper = enc == KSYS_ENC(3, 0, 2, 0, 1);
+		if (km_roots) km_roots[upper] = KM_PHYS_MAP + (value & KM_FRAME_MASK);
 		if (enc == KSYS_ENC(3, 0, 2, 0, 0)) km_sw0++; else km_sw1++;
 		static int all = -1;
 		if (all < 0) all = getenv("LIBEROXS_DROP_ALL") != NULL;	/* (the old way, to compare) */
 		if (all) { unmirror_all(); return; }
-		switch_root(enc == KSYS_ENC(3, 0, 2, 0, 1), old, value);
+		switch_root(upper, value);
 	}
 }
 
@@ -538,11 +687,7 @@ void km_tlbi(uint32_t insn, uint64_t xt)
 		if (!in_fixed(va)) unmirror(va & ~(G16 - 1));
 		return;
 	}
-	if (!nset) return;
-	for (int h = 0; h < NSET; h++)	/* everything */
-		if (set[h] > 1) { munmap((void *)set[h], G16); set[h] = 1; km_stats.unmirrored++; }
-	memset(set, 0, sizeof set);
-	nset = 0;
+	km_flush();
 }
 
 uint64_t km_entry(uint64_t va)

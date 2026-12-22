@@ -8,7 +8,7 @@ fork of ReactOS, directly on your Mac, the way
 [linoxs](https://github.com/haydencheers/linoxs) runs the Linux kernel. Windows
 programs run inside a small Hypervisor.framework VM that the kernel controls.
 There is no virtual machine with its own firmware, no Windows licence and no
-installation: Windows starts in about 8 seconds.
+installation: Windows starts in about 3 seconds.
 
 **Status: research project.** Arm64 Windows programs only. Expect things to
 break; no support is promised.
@@ -27,11 +27,16 @@ system drive](docs/first-desktop.png)
 
 ## What works
 
-- Windows starts in about 8 s on Apple silicon (M4 Pro).
+- Windows starts and runs a command in about 3 s on Apple silicon (M4 Pro); the
+  desktop is up in under 10 s.
+- Programs compute and draw at about the speed of LiberNT in QEMU. System calls,
+  starting threads and reading files are slower, up to about 25 times
+  ([docs/performance.md](docs/performance.md)).
 - `cmd.exe` and command-line programs run in your Mac terminal, which is their
   console.
-- The desktop (Explorer) and programs such as Notepad run in a Mac window, with
-  the keyboard and mouse. A typed key typically shows on screen within 10 ms.
+- The desktop runs in a Mac window, with the keyboard and mouse: a real logon
+  with a user profile, wallpaper and theme. Programs such as Notepad and File
+  Explorer run in it, or one by itself (`--window`). A typed key typically shows on screen within 10 ms.
 - A Mac folder appears as a Windows drive (`--share DIR`, drive `M:`), read and
   written in place.
 - PowerShell 7 and .NET run (`--pwsh`), typed into in your terminal, line
@@ -39,17 +44,17 @@ system drive](docs/first-desktop.png)
 - Networking: Windows is a computer behind a router (libslirp), reaching
   the internet through the Mac's own connections, so the Mac's VPN and DNS
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
-  about 2–3 MB/s for now. Nothing can connect in to Windows.
-- Of the 330 `kernel32_apitest` tests that report a result, 307 pass with no
+  about 4 MB/s for now. Nothing can connect in to Windows.
+- Of the 330 `kernel32_apitest` tests that report a result, 308 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
-  to how liberoxs is set up (no `C:` drive, no logon, a RAM disk).
+  to how liberoxs is set up (no `C:` drive, programs run as SYSTEM, a RAM disk).
 
 ## What doesn't (yet)
 
 - x64 (Intel) Windows programs. The plan is FEX and ARM64EC as LiberNT
   builds them, inside the VM (plan R5).
-- A user logon and profile: everything runs as SYSTEM, without a wallpaper or
-  theme.
+- A user in the terminal: programs run there, and with `--window`, as SYSTEM.
+  Only `--desktop` logs a user on.
 - Each Windows program's windows as Mac windows of their own: the desktop is
   one Mac window.
 - More than one CPU: Windows sees one.
@@ -93,10 +98,9 @@ Ctrl+] stops liberoxs at any time. Windows' disk (`X:`) keeps its changes in
 
 - **One Mac process** (`build/kstart`) loads the LiberNT kernel, the HAL and the
   boot drivers into its own memory and runs them on a Mac thread.
-- **The kernel runs unprivileged.** The host emulates its privileged
-  instructions: system registers, the timer and TLB maintenance. The interrupt
-  mask is kept in memory, so that masking and unmasking interrupts doesn't
-  trap.
+- **The kernel runs unprivileged.** The host rewrites most of its privileged
+  instructions when it loads the kernel (system registers become memory) and
+  emulates the rest: the timer and TLB maintenance.
 - **Memory.** Windows' physical memory is a block of the process's memory.
   Kernel addresses are mirrored into the Mac's address space in 16 KiB groups
   (the Mac's page size; Windows uses 4 KiB pages). Accesses that can't be

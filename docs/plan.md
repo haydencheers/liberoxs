@@ -391,13 +391,29 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   changed); the one-page alias of the shared time page; font code
   (`ftfd.dll`) on a group with a page missing.
 
+- **A real logon (R7), and the speed of everyday tasks [V] (23 Dec 2026).**
+  - `--desktop` logs Administrator on through winlogon, with a profile,
+    wallpaper and theme. The SYSTEM hive now comes from Windows' own disk
+    (`host/kntfs.c`), so its changes stay. Windows gets 2 GB.
+  - A benchmark against LiberNT in QEMU (plan 7.5, `tools/bench.sh`; results in
+    `performance.md`). The large gaps were faults, now fixed: copies
+    (`lxcopy.S`), privileged instructions (`kpatch.c`), mirrors dropped on every
+    flush, half-filled groups in large pool blocks and bitmaps, groups with
+    mixed protection, and a signal on every return to a program.
+  - Start-up 8.0 → 3.2 s; PowerShell 26 → 8 s.
+  - A LiberNT bug found and worked around (patch 0027, `upstream-bugs.md`).
+  - kernel32 tests: 308 of 330 pass. `WorkingSetPressure` passed once before
+    and now fails (which pages go first when memory is short; timing on one
+    processor is the likely reason, not proven). `ProgramFilesShortName` fails
+    only on a disk Windows has not set up yet.
+  - Seen, to do next: the instruction-cache loop (`KeSweepICache`) faults on
+    memory without a mirror, about 2 million times in a PowerShell run.
+
 **Next session starts here.**
 
-0. R6's exit test passes headless (Notepad and File Explorer open, take
-   keys and the mouse, redraw) [V]; by hand in the window to confirm.
-   Then: a real logon (winlogon and a
-   user profile, R7) instead of explorer as SYSTEM, which should bring the
-   wallpaper and theme; the screen size following the window.
+0. Speed: `KeSweepICache`; cached file reads (26 times QEMU); starting a thread
+   (19 times); downloads (4 MB/s).
+   Then the screen size following the window; sound; the clipboard.
    Test driver: `LIBEROXS_SCRIPT="wait 35; dclick X Y; type text; drag X Y X2 Y2;
    shot name"` (pixels; `shot` saves build/NAME.bmp).
 
@@ -529,7 +545,7 @@ runs through FEX in the VM.
 | 7.2 | Sound to Core Audio (as linoxs) | Claude | R6 | to do |
 | 7.3 | Clipboard with macOS | Claude | R6 | to do |
 | 7.4 | Dock and menu bar for Windows programs | Claude | R6 | to do |
-| 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | to do |
+| 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | done [V] 23 Dec 2026: `tools/bench.sh`, `performance.md` |
 | 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | idea |
 
 ## F: keeping the fork

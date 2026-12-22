@@ -4,10 +4,12 @@
 #include "ksys.h"
 #include "pe.h"
 #include "kmem.h"
+#include "kpatch.h"
 #include "kemul.h"
 #include "kcon.h"
 #include "kshare.h"
 #include "knet.h"
+#include "kntfs.h"
 #include "kscreen.h"
 #include <sys/time.h>
 #include <time.h>
@@ -32,7 +34,10 @@
 
 #define SHARED_DATA	0x778000000000ULL	/* KI_USER_SHARED_DATA */
 #define IMPORT_TRAP	0x7E0000000000ULL	/* unmapped: calls to unbound imports land here */
-static uint64_t RAM_BYTES = 512ULL << 20;	/* more when there is a disk to hold */
+/* Windows' memory (LIBEROXS_RAM, in MiB), and more when there is a disk to hold. macOS provides
+ * it as it is used. With 512 MiB the desktop runs short: Windows then keeps taking pages back,
+ * and finds no four in a row to make a 16 KiB group from */
+static uint64_t RAM_BYTES = 2048ULL << 20;
 #define RAM_FIRST_PAGE	0x40000ULL	/* physical 1 GiB, as on QEMU's virt machine */
 
 /* keep in step with LIBEROXS_BOOT in overlay/libernt/ntos/ke/arm64/liberoxs.c */
@@ -282,7 +287,7 @@ static void report_fns(void)
 		if (!fs[i].n) continue;
 		uint64_t o, mo; const char *f = sym_at(fs[i].pc, &o), *m = module_at(fs[i].pc, &mo);
 		char key[160];
-		const char *kind = fs[i].kind == 1 ? "scattered" : fs[i].kind == 3 ? "cache op" : "missing";
+		const char *kind = fs[i].kind == 1 ? "scattered" : fs[i].kind == 3 ? "cache op" : fs[i].kind == 4 ? "beside read-only" : "missing";
 		if (strcmp(m, "?") && strcmp(m, "ntoskrnl.exe")) snprintf(key, sizeof key, "%s(%s)", m, kind); else snprintf(key, sizeof key, "%s(%s)", f, kind);
 		int k;
 		for (k = 0; k < nb && strcmp(by[k].name, key); k++) ;
@@ -304,7 +309,10 @@ static void report_fns(void)
 static void sample_slow(uint64_t va, uint64_t pc, uint64_t lr, uint64_t fp)
 {
 	sample_fn(pc);
-	if (km_last_kind != 2) return;	/* the examples: missing pages */
+	/* the examples: one kind only, scattered groups with LIBEROXS_SHOWSCATTERED, else missing pages */
+	static int want;
+	if (!want) want = getenv("LIBEROXS_SHOWSCATTERED") ? 1 : 2;
+	if (km_last_kind != want) return;
 	uint64_t r = va >> 30;
 	for (int i = 0; i < 512; i++) {
 		if (rs[i].n && rs[i].r != r) continue;
@@ -357,6 +365,38 @@ static void note_slow(uint64_t va, uint64_t pc, uint64_t lr, uint64_t fp)
 	slow[i].n++;
 }
 
+/* A trap in the kernel's memcpy, memmove or memset (overlay ntos/ke/arm64/lxcopy.S): the
+ * registers say what is left, and the host does it all at once, up to a page that is not
+ * there. 0 if not there, or nothing could be done: then the one access as any other. */
+static int copy_for_kernel(ucontext_t *uc)
+{
+	static uint64_t fwd, bwd, fill, end;
+	if (!end) {
+		fwd = sym("LxCopyForward"); bwd = sym("LxCopyBackward"); fill = sym("LxFill"); end = sym("LxFillEnd");
+		if (!fwd || !bwd || !fill || !end) { fwd = bwd = fill = ~0ULL; end = 1; }
+	}
+	uint64_t pc = uc->uc_mcontext->__ss.__pc;
+	if (pc < fwd || pc >= end) return 0;
+	__uint64_t *x = uc->uc_mcontext->__ss.__x;
+	uint64_t to = x[3], from = x[1], n = x[2], done;
+	if (pc >= fill) {
+		done = km_fill(to, x[4], n);
+		x[3] = to + done;
+	} else {
+		/* closer than one round of the loop, some of it may be overwritten already */
+		uint64_t apart = to > from ? to - from : from - to;
+		if (apart < 64) return 0;
+		int back = pc >= bwd;
+		done = km_copy(to, from, n, back);
+		x[3] = back ? to - done : to + done;
+		x[1] = back ? from - done : from + done;
+	}
+	if (!done) return 0;
+	x[2] = n - done;
+	uc->uc_mcontext->__ss.__pc = pc >= fill ? fill : pc >= bwd ? bwd : fwd;
+	return 1;
+}
+
 static void on_segv(int sig, siginfo_t *si, void *ctx)
 {
 	ucontext_t *uc = ctx;
@@ -373,6 +413,7 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		case 1: return;
 		case 2: if (cm) { slow_cm++; km_last_kind = 3; sample_fn(pc); uc->uc_mcontext->__ss.__pc = pc + 4; return; }
 			kemul_fault_va = 0;
+			if ((ec & ~1u) == 0x24 && copy_for_kernel(uc)) return;
 			if ((ec & ~1u) == 0x24 && kemul_access(uc, km_xlate)) { note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
 			slow_failed++;
 			/* an access that runs into a page that is not there: the kernel's to fix, at that page */
@@ -522,6 +563,8 @@ static void report(void)
 	}
 	for (int i = 0; i < 64; i++) if (slow[i].n < 0) slow[i].n = -slow[i].n;
 	fprintf(stderr, "memory: %ld groups done access by access where the host's own memory is\n", km_stats.taken);
+	fprintf(stderr, "memory: %ld flushes, %ld mirrors looked at\n", km_stats.flushes, km_stats.rechecked);
+	fprintf(stderr, "memory: %ld copies and fills finished by the host, %ld MB\n", km_stats.bulk, km_stats.bulk_bytes >> 20);
 	fprintf(stderr, "memory: accesses one by one: %ld in all, %ld where a group's pages are scattered, %ld where some are missing\n",
 		km_stats.split, km_stats.split_scattered, km_stats.split_missing);
 	km_region_report();
@@ -613,7 +656,9 @@ int main(int argc, char **argv)
 	/* LIBEROXS_DISK_KEEP=1: the volume in RAM is the file itself, so changes stay */
 	int keep = getenv("LIBEROXS_DISK_KEEP") && !strcmp(getenv("LIBEROXS_DISK_KEEP"), "1");
 	int disk_fd = strcmp(disk, "none") ? open(disk, keep ? O_RDWR : O_RDONLY) : -1;
-	uint64_t disk_off = 0, disk_len = 0;
+	if (getenv("LIBEROXS_RAM") && atoll(getenv("LIBEROXS_RAM")) >= 256)
+		RAM_BYTES = (uint64_t)atoll(getenv("LIBEROXS_RAM")) << 20;
+	uint64_t disk_off = 0, disk_len = 0, disk_page = 0;	/* its first page in RAM */
 	if (disk_fd >= 0) {
 		find_volume(disk_fd, &disk_off, &disk_len);
 		RAM_BYTES += (disk_len + (2 << 20) - 1) & ~((2ULL << 20) - 1);
@@ -621,7 +666,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "kstart: no disk (%s: %s)\n", disk, strerror(errno));
 	void *ram = km_init(RAM_FIRST_PAGE, RAM_BYTES / 4096);
 	if (disk_fd >= 0) {
-		uint64_t pg = km_take((disk_len + 4095) / 4096, 16, KM_DISK);
+		uint64_t pg = disk_page = km_take((disk_len + 4095) / 4096, 16, KM_DISK);
 		if (keep && ((disk_off | disk_len) & 4095)) { fprintf(stderr, "kstart: %s: the volume is not page-aligned; it cannot be kept\n", disk); keep = 0; }
 		if (keep) {
 			if (!km_back_with_file(pg, disk_len / 4096, disk_fd, disk_off)) { perror(disk); return 1; }
@@ -650,34 +695,48 @@ int main(int argc, char **argv)
 		}
 	}
 
-	/* the SYSTEM hive (LIBEROXS_HIVE, else the liberoxs build's preinstall hive,
-	 * which has liberoxs's own entries such as the network adapter; else the
-	 * stock build's) */
+	/* the SYSTEM hive, as a boot loader finds it: from Windows' own disk, so what
+	 * Windows writes there stays (LIBEROXS_HIVE: this file instead). A volume it
+	 * cannot be read from gets the build's */
 	{
 		const char *hive = getenv("LIBEROXS_HIVE");
-		if (!hive && access("libernt/output-Clang-arm64-debug-liberoxs/boot/bootdata/preinstall/system", R_OK) == 0)
-			hive = "libernt/output-Clang-arm64-debug-liberoxs/boot/bootdata/preinstall/system";
-		if (!hive) hive = "libernt/output-Clang-arm64-debug/boot/bootdata/preinstall/system";
-		FILE *f = fopen(hive, "rb");
-		if (!f) { perror(hive); return 1; }
-		fseek(f, 0, SEEK_END);
-		long n = ftell(f);
-		rewind(f);
+		uint8_t *h = NULL;
+		uint64_t n = 0;
+		if (!hive && disk_page && !(h = kntfs_system_hive(km_va(disk_page), disk_len, &n)))
+			fprintf(stderr, "registry: no SYSTEM hive on the disk; using the build's\n");
+		if (!h) {
+			char built[1100];
+			snprintf(built, sizeof built, "%s/boot/bootdata/preinstall/system", outdir);
+			if (!hive) hive = built;
+			FILE *f = fopen(hive, "rb");
+			if (!f) { perror(hive); return 1; }
+			fseek(f, 0, SEEK_END);
+			n = ftell(f);
+			rewind(f);
+			if (!(h = malloc(n)) || fread(h, 1, n, f) != n) { perror(hive); return 1; }
+			fclose(f);
+		}
 		uint64_t pg = km_take((n + 4095) / 4096, 1, KM_REGISTRY);
-		if (fread(km_va(pg), 1, n, f) != (size_t)n) { perror(hive); return 1; }
-		fclose(f);
+		memcpy(km_va(pg), h, n);
+		free(h);
 		boot.RegistryBase = km_va(pg);
 		boot.RegistryLength = n;
-		/* winlogon's first-boot command: lxcon.exe, which puts a program's console
-		 * on this terminal (kcon.c) */
-		if (getenv("LIBEROXS_GUI")) {
-			/* on the screen: winlogon starts LIBEROXS_RUN, else what the hive says */
-			const char *run = getenv("LIBEROXS_RUN");
-			if (run && !kcon_set_setup_cmdline(km_va(pg), n, run))
-				fprintf(stderr, "screen: Setup\\CmdLine is not in the hive, or has no room for %s\n", run);
-		} else if (kcon_wanted())
-			fprintf(stderr, kcon_set_setup_cmdline(km_va(pg), n, "lxcon") ? "console: winlogon will start lxcon\n"
-				: "console: Setup\\CmdLine is not in the hive, or has no room; no console\n");
+		/* what winlogon does: with SetupType 1 it runs Setup\CmdLine, before any
+		 * logon; with 0 it logs the user on. The hive keeps what an earlier run
+		 * was given, so each run says what it wants. */
+		const char *run = NULL;
+		uint32_t type = 1, unfinished = 1;
+		if (!getenv("LIBEROXS_GUI")) {
+			if (kcon_wanted()) run = "lxcon";	/* a program's console on this terminal (kcon.c) */
+		} else if (!(run = getenv("LIBEROXS_RUN"))) {
+			/* the desktop: Windows' own first-start setup once, then the user */
+			kcon_setup_dword(km_va(pg), n, "SystemSetupInProgress", &unfinished, 0);
+			run = "setup -mini";
+			type = unfinished ? 1 : 0;
+			fprintf(stderr, unfinished ? "logon: the first time: Windows sets itself up, then logs on\n" : "logon: the user of this disk\n");
+		}
+		if (run && (!kcon_set_setup_cmdline(km_va(pg), n, run) || !kcon_setup_dword(km_va(pg), n, "SetupType", &type, 1)))
+			fprintf(stderr, "registry: Setup in the SYSTEM hive has no room for %s\n", run);
 	}
 
 	/* KUSER_SHARED_DATA: one page in RAM, mapped in the boot tables like a loader
@@ -739,6 +798,20 @@ int main(int argc, char **argv)
 		}
 		for (int i = 0; i < kl_count; i++)	/* the kernel's imports too, before its code is read-only */
 			if (kload_bind(&kl_modules[i], import_trap)) return 1;
+		load_syms(argv[2]);
+		if (!getenv("LIBEROXS_NOPATCH")) {	/* (to compare) */
+			kpatch_vars v = { sym("KiLiberoxsDaif"), sym("KiLiberoxsIrqWaiting"), sym("KiArm64EmptyUserRootPhysical") };
+			long n = 0;
+			for (int i = 0; i < kl_count && v.daif && v.waiting && v.empty_root; i++) {
+				pe_image *m = &kl_modules[i].img;
+				for (uint32_t j = 0; j < m->nsections; j++)
+					if (m->sections[j].flags & 0x20000000)
+						n += kpatch_code((uint32_t *)(m->base + m->sections[j].va), m->sections[j].size, &v);
+			}
+			kpatch_done();
+			fprintf(stderr, "code: %ld privileged instructions need no trap\n", n);
+		}
+		km_roots = (volatile uint64_t *)sym("KiLiberoxsRoots");
 		for (int i = 1; i < kl_count; i++)
 			if (kload_protect(&kl_modules[i])) return 1;
 		for (int i = 1; i < kl_count && i - 1 < KL_MAX; i++) {
@@ -754,7 +827,6 @@ int main(int argc, char **argv)
 			printf("%s at %p\n", m->base_name, m->img.base);
 		}
 	}
-	load_syms(argv[2]);
 	*(uint32_t *)sym("KeBugCheckEx") = KSYS_BRK_BUGCHECK;	/* before the code goes read-only */
 	kx_targets.trap_return = sym("KiTrapReturn");	/* it reads x18: the host returns to user mode instead */
 	*(uint32_t *)kx_targets.trap_return = KTRAP_BRK_TRAP_RETURN;

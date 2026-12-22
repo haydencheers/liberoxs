@@ -272,6 +272,25 @@ static int resume_irq(ucontext_t *uc, uint64_t at)
 	return 1;
 }
 
+/* from ktrap_asm.S, on the host's stack and not in a signal handler: back to the
+ * program from the frame at `at` (irq: an interrupt's). A signal costs 2 to 3
+ * microseconds, and every system call came through here with one. */
+uint8_t kx_fp[144] __attribute__((aligned(16)));
+void ktrap_to_user(uint64_t at, int irq)
+{
+	static struct __darwin_mcontext64 mc;
+	static ucontext_t uc;
+	uc.uc_mcontext = &mc;
+	memcpy(&mc.__ns.__v[8], kx_fp, 128);
+	mc.__ns.__fpcr = (uint32_t)U64(kx_fp, 128);
+	mc.__ns.__fpsr = (uint32_t)U64(kx_fp, 136);
+	if (!(irq ? resume_irq(&uc, at) : resume(&uc, at))) {
+		fprintf(stderr, "ktrap: cannot return to the program from the kernel's frames\n");
+		exit(70);
+	}
+	kuser_run();
+}
+
 /* the CPU taking an exception from EL0: the vector's frames on SP_EL1 */
 void ktrap_user_sync(const kuser_regs *r, uint64_t kernel_sp, uint32_t esr, uint64_t far)
 {

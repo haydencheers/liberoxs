@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 05:44:17 +1100
+Subject: [PATCH] liberoxs: a process that fails half made leaves its session's
+ list
+
+HasAddressSpace was set only after the address space was laid out, so a failure there freed the process while it was still linked in its session.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ntos/ps/psprocess.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/ntos/ps/psprocess.c b/ntos/ps/psprocess.c
+index 7784ec05..218826eb 100644
+--- a/ntos/ps/psprocess.c
++++ b/ntos/ps/psprocess.c
+@@ -246,6 +246,10 @@ PspAllocateProcess(
+         return STATUS_INSUFFICIENT_RESOURCES;
+     }
+ 
++    /* liberoxs: from here on, not only once it is laid out: if that fails, deleting
++     * the process must also take it off its session's list */
++    Process->HasAddressSpace = TRUE;
++
+     if (Parent != NULL)
+         KiAndProcessorSets(Affinity, KiProcessAffinity(&Parent->Pcb), KeActiveProcessors.Bitmap);
+     else

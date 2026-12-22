@@ -242,39 +242,57 @@ static uint32_t subkey(uint8_t *h, uint64_t n, uint32_t nk, const char *name)
 	return cnt ? subkey_in(h, n, list, name) : 0;
 }
 
-int kcon_set_setup_cmdline(void *hive, uint64_t n, const char *value)
+/* the value cell ("vk") called name in the hive's key Setup; NULL if none */
+static uint8_t *setup_value(uint8_t *h, uint64_t n, const char *name)
 {
-	uint8_t *h = hive;
-	uint32_t root, setup;
-	if (n < 4096 || memcmp(h, "regf", 4)) return 0;
+	uint32_t root, setup, nval, vlist, cap;
+	if (n < 4096 || memcmp(h, "regf", 4)) return NULL;
 	memcpy(&root, h + 0x24, 4);
-	if (!(setup = subkey(h, n, root, "Setup"))) return 0;
+	if (!(setup = subkey(h, n, root, "Setup"))) return NULL;
 	uint8_t *k = hcell(h, n, setup, NULL);
-	uint32_t nval, vlist;
 	memcpy(&nval, k + 0x24, 4);
 	memcpy(&vlist, k + 0x28, 4);
-	uint8_t *vl = hcell(h, n, vlist, NULL);
-	if (!vl) return 0;
-	for (unsigned i = 0; i < nval; i++) {
+	uint8_t *vl = hcell(h, n, vlist, &cap);
+	for (unsigned i = 0; vl && i < nval && 4 * i + 4 <= cap; i++) {
 		uint32_t vo;
+		uint16_t nl, fl;
 		memcpy(&vo, vl + 4 * i, 4);
 		uint8_t *v = hcell(h, n, vo, NULL);
 		if (!v || v[0] != 'v' || v[1] != 'k') continue;
-		uint16_t nl, fl;
-		uint32_t dl, doff, type, cap;
 		memcpy(&nl, v + 2, 2);
-		memcpy(&dl, v + 4, 4);
-		memcpy(&doff, v + 8, 4);
-		memcpy(&type, v + 12, 4);
 		memcpy(&fl, v + 16, 2);
-		if (!name_is(v + 0x14, nl, fl & 1, "CmdLine") || (type != 1 && type != 2) || (dl & 0x80000000)) continue;	/* REG_SZ or REG_EXPAND_SZ */
-		uint8_t *d = hcell(h, n, doff, &cap);
-		size_t len = strlen(value);
-		if (!d || (len + 1) * 2 > cap) return 0;	/* no room in its cell */
-		for (size_t j = 0; j <= len; j++) { d[2 * j] = (uint8_t)value[j]; d[2 * j + 1] = 0; }
-		dl = (uint32_t)((len + 1) * 2);
-		memcpy(v + 4, &dl, 4);
-		return 1;
+		if (name_is(v + 0x14, nl, fl & 1, name)) return v;
 	}
-	return 0;
+	return NULL;
+}
+
+int kcon_set_setup_cmdline(void *hive, uint64_t n, const char *value)
+{
+	uint8_t *h = hive, *v = setup_value(h, n, "CmdLine");
+	uint32_t dl, doff, type, cap;
+	if (!v) return 0;
+	memcpy(&dl, v + 4, 4);
+	memcpy(&doff, v + 8, 4);
+	memcpy(&type, v + 12, 4);
+	if ((type != 1 && type != 2) || (dl & 0x80000000)) return 0;	/* REG_SZ or REG_EXPAND_SZ */
+	uint8_t *d = hcell(h, n, doff, &cap);
+	size_t len = strlen(value);
+	if (!d || (len + 1) * 2 > cap) return 0;	/* no room in its cell */
+	for (size_t j = 0; j <= len; j++) { d[2 * j] = (uint8_t)value[j]; d[2 * j + 1] = 0; }
+	dl = (uint32_t)((len + 1) * 2);
+	memcpy(v + 4, &dl, 4);
+	return 1;
+}
+
+int kcon_setup_dword(void *hive, uint64_t n, const char *name, uint32_t *value, int set)
+{
+	uint8_t *v = setup_value(hive, n, name);
+	uint32_t dl, type;
+	if (!v) return 0;
+	memcpy(&dl, v + 4, 4);
+	memcpy(&type, v + 12, 4);
+	if (type != 4 || dl != (0x80000000 | 4)) return 0;	/* REG_DWORD, kept in the value itself */
+	if (set) memcpy(v + 8, value, 4);
+	else memcpy(value, v + 8, 4);
+	return 1;
 }

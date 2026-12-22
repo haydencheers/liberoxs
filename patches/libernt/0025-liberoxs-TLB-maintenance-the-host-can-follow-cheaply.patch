@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 05:25:56 +1100
+Subject: [PATCH] liberoxs: TLB maintenance the host can follow cheaply
+
+A flush when a root entry in use is filled in; ranges page by page up to 4096 pages, which the host mostly skips, instead of a full flush.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ntos/mm/arch/arm64/cpu.c | 13 +++++++++++++
+ ntos/mm/arch/arm64/tlb.c | 10 +++++++++-
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/ntos/mm/arch/arm64/cpu.c b/ntos/mm/arch/arm64/cpu.c
+index c3ca321c..3762b707 100644
+--- a/ntos/mm/arch/arm64/cpu.c
++++ b/ntos/mm/arch/arm64/cpu.c
+@@ -102,6 +102,10 @@ MiArchDebugMapFrame(_In_ ULONG64 Frame)
+     return MiArchMapFrame(Frame);
+ }
+ 
++#if defined(LIBEROXS)
++extern volatile ULONG64 KiLiberoxsRoots[2];
++#endif
++
+ MI_PTE
+ MiArchPteRead(
+     _In_ PMI_PTE Slot)
+@@ -151,6 +155,15 @@ MiArchPteWrite(
+     __atomic_store_n((volatile ULONG64 *)Slot, Value, __ATOMIC_RELEASE);
+ #endif
+ 
++#if defined(LIBEROXS)
++    /* liberoxs: the host keeps what it mapped for an entry the table in use lacks; now it has one */
++    if (!(Old & 1ULL) && (((ULONG_PTR)Slot & ~(ULONG_PTR)(PAGE_SIZE - 1)) == KiLiberoxsRoots[0] ||
++                          ((ULONG_PTR)Slot & ~(ULONG_PTR)(PAGE_SIZE - 1)) == KiLiberoxsRoots[1]))
++    {
++        __asm__ __volatile__("dsb ish\n\ttlbi vmalle1\n\tdsb ish\n\tisb" ::: "memory");
++    }
++#endif
++
+     if (!MiArchPteIsUser(Value))
+     {
+         MiArm64Dsb(ISHST);
+diff --git a/ntos/mm/arch/arm64/tlb.c b/ntos/mm/arch/arm64/tlb.c
+index 517d1f73..e9606f8e 100644
+--- a/ntos/mm/arch/arm64/tlb.c
++++ b/ntos/mm/arch/arm64/tlb.c
+@@ -10,6 +10,14 @@
+ #include <mm/include/mienv.h>
+ #include "tlbops.h"
+ 
++/* liberoxs: a page the host has not mapped costs a few instructions, and a flush
++ * of everything a look at all it has mapped (host/kpatch.c, kmem.c) */
++#if defined(LIBEROXS)
++#define MI_ARM64_TLB_RANGE_PAGES 4096
++#else
++#define MI_ARM64_TLB_RANGE_PAGES 64
++#endif
++
+ VOID
+ MiArchInvalidateTlbSingle(PVOID VirtualAddress, MI_TLB_SCOPE Scope)
+ {
+@@ -30,7 +38,7 @@ MiArchInvalidateTlbRange(PVOID BaseAddress, SIZE_T Size, MI_TLB_SCOPE Scope)
+     if (Size == 0)
+         return;
+ 
+-    if (Size >= (SIZE_T)PAGE_SIZE * 64 || Size > ~(ULONG_PTR)BaseAddress)
++    if (Size >= (SIZE_T)PAGE_SIZE * MI_ARM64_TLB_RANGE_PAGES || Size > ~(ULONG_PTR)BaseAddress)
+     {
+         MiArchInvalidateTlbAll(Scope);
+         return;

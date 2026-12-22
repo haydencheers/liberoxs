@@ -26,6 +26,8 @@ int kirq_poll(void);
 /* set while the thread is inside the VM; kirq stops the VM with kuser_kick */
 extern volatile int kuser_in_guest;
 void kuser_kick(void);
+/* what kuser_go set up, now, when already on the host's stack */
+__attribute__((noreturn)) void kuser_run(void);
 
 extern struct kuser_stats { long entries, svc, aborts, other, irqs, kicks, host_calls; } kuser_stats;
 

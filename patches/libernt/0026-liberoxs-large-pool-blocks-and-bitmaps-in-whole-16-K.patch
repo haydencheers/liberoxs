@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 05:25:56 +1100
+Subject: [PATCH] liberoxs: large pool blocks and bitmaps in whole 16 KiB
+ groups
+
+The host can map only complete groups; drawing went one access at a time.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ntos/mm/pool/heap/heaplarge.c           | 12 ++++++++++--
+ subsystems/win/win32k/gdi/eng/mapping.c | 18 ++++++++++++++++++
+ 2 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/ntos/mm/pool/heap/heaplarge.c b/ntos/mm/pool/heap/heaplarge.c
+index df46b48a..37353842 100644
+--- a/ntos/mm/pool/heap/heaplarge.c
++++ b/ntos/mm/pool/heap/heaplarge.c
+@@ -10,6 +10,14 @@
+ #include "../include/poolenv.h"
+ #include "../include/poolheap.h"
+ 
++/* liberoxs: the host maps 16 KiB at a time, and only a group of four pages all
++ * mapped, so the last group of an allocation is committed whole (as in heapseg.c) */
++#if defined(LIBEROXS)
++#define POOL_LARGE_COMMIT(Bytes) (((Bytes) + 4 * PAGE_SIZE - 1) & ~((SIZE_T)4 * PAGE_SIZE - 1))
++#else
++#define POOL_LARGE_COMMIT(Bytes) (Bytes)
++#endif
++
+ #if DBG || defined(POOL_HOST_TEST)
+ static
+ VOID
+@@ -71,7 +79,7 @@ PoolLargeAllocate(
+             continue;
+ 
+         PoolLargeAssertRun(Region, Base, Units, 0);
+-        if (!NT_SUCCESS(PoolVaCommit(Region, Base, CommitBytes)))
++        if (!NT_SUCCESS(PoolVaCommit(Region, Base, POOL_LARGE_COMMIT(CommitBytes))))
+         {
+             PoolVaRelease(Region, Base, Units);
+             continue;
+@@ -120,7 +128,7 @@ PoolLargeFree(
+     PoolCaptureTrailer(Block, Info);
+ 
+     Unit->PageCount = 0;
+-    PoolVaDecommit(Region, Block, Bytes);
++    PoolVaDecommit(Region, Block, POOL_LARGE_COMMIT(Bytes));
+     PoolVaRelease(Region, Block, Units);
+     Previous = POOL_ATOMIC_ADD32(&Heap->LargeCount, -1);
+     POOL_ASSERT(Previous > 0);
+diff --git a/subsystems/win/win32k/gdi/eng/mapping.c b/subsystems/win/win32k/gdi/eng/mapping.c
+index 032f5fe9..e8a876bf 100644
+--- a/subsystems/win/win32k/gdi/eng/mapping.c
++++ b/subsystems/win/win32k/gdi/eng/mapping.c
+@@ -293,6 +293,13 @@ EngAllocSectionMem(
+     /* Check parameter */
+     if (cjSize == 0) return NULL;
+ 
++#ifdef LIBEROXS
++    /* whole 16 KiB groups: the liberoxs host can map a group into the kernel's
++     * view only when all four of its pages are there (see also below) */
++    if (cjSize <= MAXULONG - 4 * PAGE_SIZE)
++        cjSize = (cjSize + 4 * PAGE_SIZE - 1) & ~((SIZE_T)4 * PAGE_SIZE - 1);
++#endif
++
+     /* Allocate a section object */
+     pSection = EngCreateSectionHack(fl, cjSize, ulTag);
+     if (!pSection)
+@@ -313,6 +320,17 @@ EngAllocSectionMem(
+         return NULL;
+     }
+ 
++#ifdef LIBEROXS
++    /* have every page now: drawing would find them one at a time, and the host
++     * does each access to a group by itself until its last page is there */
++    {
++        SIZE_T cjOffset;
++
++        for (cjOffset = 0; cjOffset < cjSize; cjOffset += PAGE_SIZE)
++            *((volatile UCHAR *)pSection->pvMappedBase + cjOffset) = 0;
++    }
++#endif
++
+     /* Set section pointer and return base address */
+     *ppvSection = pSection;
+     return pSection->pvMappedBase;

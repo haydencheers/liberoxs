@@ -9,7 +9,7 @@
 #                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
 #   tools/liberoxs --pwsh [args]    PowerShell 7 (unpacked in build/pwsh; copied
 #                                   onto X: the first time)
-#   tools/liberoxs --desktop        the Windows desktop (explorer) in a Mac window;
+#   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
 #                                   --window [program] for one program in it.
 #                                   Closing the window ends the run.
 # Windows's disk (X:) keeps its changes in build/disk.img, a copy of the built
@@ -23,7 +23,7 @@ while :; do
 	case $1 in
 	--fresh) shift; rm -f "$disk" "$disk.pwsh" ;;
 	--pwsh) shift; pwsh=1 ;;
-	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; set -- explorer.exe "$@" ;;
+	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; desktop=1 ;;
 	--window) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI ;;
 	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }
 		LIBEROXS_SHARE=$2; export LIBEROXS_SHARE; shift 2 ;;
@@ -47,7 +47,8 @@ if [ -n "$pwsh" ]; then
 	fi
 	set -- "\"$pwshdir\\pwsh.exe\"" -NoLogo "$@"
 fi
-if [ $# -gt 0 ]; then LIBEROXS_RUN="$*"; export LIBEROXS_RUN; fi
+if [ $# -gt 0 ]; then LIBEROXS_RUN="$*"; export LIBEROXS_RUN
+elif [ -n "$desktop" ]; then unset LIBEROXS_RUN; fi
 : "${LIBEROXS_TIMEOUT:=0}"
 : "${LIBEROXS_LOG:=0}"
 LIBEROXS_DISK=$disk

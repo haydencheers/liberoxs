@@ -65,9 +65,32 @@ and carries on (`host/kemul.c`). This is correct but slow, so the aim is for
 nearly everything to be mirrored. A run prints how many accesses were done this
 way, and where.
 
+A group gets one protection from macOS, though its four pages may differ:
+
+- **A page still clean** (writable, but its first write is to be noticed) makes
+  its group read-only. The first write to the group marks all of its clean
+  pages written, so the group can be writable. At worst Windows writes back a
+  page that had not changed.
+- **A page of kernel constants** beside data (an image's last read-only page):
+  the group is mirrored writable once the data is written. A stray write by
+  the kernel to those constants would then not be caught.
+
+Copies are a special case. The kernel's `memcpy`, `memmove` and `memset`
+(`lxcopy.S`) always hold in their registers what is left to do, so when one
+faults the host finishes it in one go (`km_copy`, `km_fill`), not a word at a
+time.
+
 When the kernel switches address space (a new page-table root), the host keeps
-the mirrors under the top-level entries the two roots share (kernel memory) and
-drops only those that differ.
+the mirrors under the top-level entries the two roots share (kernel memory),
+and those the new root has no entry for. It drops only those that differ. A
+flush of the whole TLB makes the host compare each mirror with the page tables
+and drop only the ones that are no longer right.
+
+**Privileged instructions are rewritten at load** (`host/kpatch.c`). Each would
+trap, at a few microseconds. Reads and writes of most system registers become
+loads and stores in memory the host shares; invalidating a page first looks in
+a table of what is mirrored, and calls the host only if that page might be.
+What needs the host still traps. `LIBEROXS_NOPATCH=1` turns this off.
 
 **Code is never run from a mirror.** macOS keeps one type per physical page,
 and a page used as code in the Mac process must not also be RAM the VM uses
@@ -111,6 +134,13 @@ More than one CPU would need either one Mac process per Windows process, or
 mirrors shared between threads; that's plan 7.6.
 
 ## Devices
+
+**The registry's SYSTEM hive** must be in memory before the kernel starts, as a
+boot loader would put it. The host reads it from Windows' own disk, with a
+small read-only NTFS reader (`host/kntfs.c`), and applies the hive's log, so
+changes Windows made last time are there. It also sets how Windows starts:
+`--desktop` lets winlogon log Administrator on (the first time, Windows sets
+itself up first); the terminal and `--window` start one program as SYSTEM.
 
 Each device is a small driver in `overlay/libernt/` that talks to the host
 through a `brk` instruction (a call the host answers itself).
