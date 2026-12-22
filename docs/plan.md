@@ -302,10 +302,29 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   does. `msr #imm` traps 1.68 million to 84,000, `mrs` 618,000 to 164,000.
   Typing: first change median 15 ms (worst 22), settled median 26 ms (worst
   51). Start-up 9.2 s to 8.1 s. kernel32 tests: all 330 as before.
+- **Idle, and keys by interrupt [V] (22 Dec 2026).** `wfi` used to wait
+  100 us and return, so an idle Windows went round its idle loop about
+  3,000 times a second. Now (`host/kirq.c`) it waits as before for the
+  first 2 ms of an idle stretch, then sleeps until the timer's deadline (at
+  most 10 ms), woken early by the timer thread or a device. Sleeping at
+  once cost about 7 ms a key (work comes back within a few ms while
+  something is drawn). The input driver took the window's events every
+  8 ms; now the host raises interrupt line 48 (level-triggered: raised again
+  while events wait) and the driver's ISR queues a DPC that takes them.
+  That found a fault in our interrupt controller (liberoxs.c): it delivered
+  sources the priority mask blocks, which the HAL then drops (halext.h says
+  a backend must hold them); now it holds them and gives them back when the
+  mask rises. An idle desktop, 40 s: 15.7 s of CPU in the process's own
+  code before, 6.9 s now. Typing: first change median 15 to 8 ms, settled
+  median 26 to 17-23 ms (worst 82-87 ms, a few keys). Start-up 8.0 s.
+  kernel32 tests as before (WorkingSetPressure fails about half the time
+  with the old idle too: timing).
+  To compare: `LIBEROXS_WFI_SPIN=1` (the old 100 us wait),
+  `LIBEROXS_WFI_NOSPIN=1` (sleep at once), `LIBEROXS_DROP_ALL=1` (drop every
+  mirror on a switch); `LIBEROXS_KEYTIMES=1` prints each typed key's times.
 - Left in the GUI path: session space (win32k) is dropped on switches to a
   process without one (the System process) and back, about two thirds of
-  its drops; the idle loop's `wfi` traps about 3,000 times a second (it
-  wakes often); TLB invalidations trap (needed: they tell the host what
+  its drops; TLB invalidations trap (needed: they tell the host what
   changed); the one-page alias of the shared time page; font code
   (`ftfd.dll`) on a group with a page missing.
 

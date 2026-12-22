@@ -9,6 +9,7 @@
  * ends the run. LIBEROXS_GUI=headless: no window. At the end of a run the
  * host also saves it as a picture.
  */
+#include "kirq.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,12 +67,15 @@ int kscreen_input(uint64_t buffer, uint32_t room)
 	return n;
 }
 
+static int input_waiting(void) { return __atomic_load_n(&count, __ATOMIC_RELAXED) != 0; }
+
 static void queue_event(input_event e)
 {
 	pthread_mutex_lock(&queue_lock);
 	if (count == QUEUE) { head = (head + 1) % QUEUE; count--; }
 	queue[(head + count++) % QUEUE] = e;
 	pthread_mutex_unlock(&queue_lock);
+	kirq_raise(KIRQ_INPUT_LINE);
 }
 
 /* LIBEROXS_TYPE=text: typed into Windows LIBEROXS_TYPE_AFTER seconds (default 40)
@@ -164,6 +168,7 @@ static void *typist(void *arg)
 				if (now - last > 100 || now > 3000) break;
 			}
 			if (nset < 256) settled[nset++] = last;
+			if (getenv("LIBEROXS_KEYTIMES")) fprintf(stderr, "typing: %c %.0f %.0f\n", *text, ms, last);
 		}
 		usleep(30000);
 	}
@@ -307,6 +312,7 @@ static void *scripter(void *arg)
 
 void kscreen_init(void *pixels, uint32_t width, uint32_t height)
 {
+	kirq_level(KIRQ_INPUT_LINE, input_waiting);
 	const char *g = getenv("LIBEROXS_GUI");
 	screen = pixels;
 	screen_w = width;

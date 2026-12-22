@@ -15,6 +15,7 @@ int (*ksys_on_brk)(void *uc, uint32_t imm);
 void (*ksys_on_msr)(uint32_t enc, uint64_t old, uint64_t value);
 uint64_t ksys_pc;
 void (*ksys_after)(void *uc);
+void (*ksys_on_wfi)(void);
 
 uint64_t ksys_counter(void)
 {
@@ -133,7 +134,8 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 		return;
 	} else if (insn == 0xD503207F || insn == 0xD503205F) {	/* WFI, WFE */
 		ksys_stats.wfi++;
-		usleep(100);
+		if (ksys_on_wfi) ksys_on_wfi();
+		else usleep(100);
 	} else {
 		die(uc, "unemulated privileged instruction", insn);
 	}

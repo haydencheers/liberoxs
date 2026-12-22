@@ -161,15 +161,44 @@ static LONG LiberoxsEnabled[LIBEROXS_INTIDS / 32];
 static UCHAR LiberoxsPriority[LIBEROXS_INTIDS];
 static KIRQL LiberoxsMaskIrql;
 
+/*
+ * As a GIC: only a source whose priority is numerically below the mask is
+ * delivered (halext.h). A blocked one moves from the pending bits, which the
+ * host watches, to the held bits, and back when the mask rises above it; the
+ * HAL would otherwise drop it (it re-raises only SGIs on a backend like this).
+ */
+static const UCHAR LiberoxsIrqlToPmr[HIGH_LEVEL + 1] =
+{
+    0xFF, 0xE0, 0xD0, 0xC0, 0xB0, 0xA0, 0x90, 0x80,
+    0x70, 0x60, 0x50, 0x40, 0x30, 0x20, 0x10, 0x00
+};
+static volatile LONG LiberoxsHeld[LIBEROXS_INTIDS / 32];
+static LONG LiberoxsHeldAny;
+
 static ULONG LiberoxsIcAcknowledge(VOID)
 {
-    ULONG Best = LIBEROXS_SPURIOUS, i;
+    ULONG Best = LIBEROXS_SPURIOUS, i, Word;
+    UCHAR Pmr = LiberoxsIrqlToPmr[LiberoxsMaskIrql > HIGH_LEVEL ? HIGH_LEVEL : LiberoxsMaskIrql];
+    LONG Bits;
 
-    for (i = 0; i < LIBEROXS_INTIDS; i++)
+    for (Word = 0; Word < LIBEROXS_INTIDS / 32; Word++)
     {
-        if ((LiberoxsPending[i / 32] & LiberoxsEnabled[i / 32] & (LONG)(1UL << (i % 32))) &&
-            (Best == LIBEROXS_SPURIOUS || LiberoxsPriority[i] < LiberoxsPriority[Best]))
-            Best = i;
+        Bits = LiberoxsPending[Word] & LiberoxsEnabled[Word];
+        while (Bits)
+        {
+            i = Word * 32 + (ULONG)__builtin_ctz((unsigned)Bits);
+            Bits &= Bits - 1;
+            if (LiberoxsPriority[i] >= Pmr)
+            {
+                /* blocked: hold it until the mask rises */
+                InterlockedAnd(&LiberoxsPending[Word], ~(LONG)(1UL << (i % 32)));
+                InterlockedOr(&LiberoxsHeld[Word], (LONG)(1UL << (i % 32)));
+                LiberoxsHeldAny = 1;
+                continue;
+            }
+            if (Best == LIBEROXS_SPURIOUS || LiberoxsPriority[i] < LiberoxsPriority[Best])
+                Best = i;
+        }
     }
     if (Best != LIBEROXS_SPURIOUS)
         InterlockedAnd(&LiberoxsPending[Best / 32], ~(LONG)(1UL << (Best % 32)));
@@ -180,7 +209,35 @@ static VOID LiberoxsIcEnable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) Li
 static VOID LiberoxsIcDisable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) LiberoxsEnabled[IntId / 32] &= ~(LONG)(1UL << (IntId % 32)); }
 static VOID LiberoxsIcSetPriority(_In_ ULONG IntId, _In_ ULONG Priority) { if (IntId < LIBEROXS_INTIDS) LiberoxsPriority[IntId] = (UCHAR)Priority; }
 static VOID LiberoxsIcSetTrigger(_In_ ULONG IntId, _In_ BOOLEAN Edge) { UNREFERENCED_PARAMETER(IntId); UNREFERENCED_PARAMETER(Edge); }
-static VOID LiberoxsIcSetMask(_In_ KIRQL Irql) { LiberoxsMaskIrql = Irql; }
+static VOID LiberoxsIcSetMask(_In_ KIRQL Irql)
+{
+    ULONG Word, i;
+    UCHAR Pmr;
+    LONG Bits, Back;
+
+    LiberoxsMaskIrql = Irql;
+    if (!LiberoxsHeldAny) return;
+    Pmr = LiberoxsIrqlToPmr[Irql > HIGH_LEVEL ? HIGH_LEVEL : Irql];
+    LiberoxsHeldAny = 0;
+    for (Word = 0; Word < LIBEROXS_INTIDS / 32; Word++)
+    {
+        Bits = LiberoxsHeld[Word];
+        Back = 0;
+        while (Bits)
+        {
+            i = Word * 32 + (ULONG)__builtin_ctz((unsigned)Bits);
+            Bits &= Bits - 1;
+            if (LiberoxsPriority[i] < Pmr) Back |= (LONG)(1UL << (i % 32));
+        }
+        if (Back)
+        {
+            InterlockedAnd(&LiberoxsHeld[Word], ~Back);
+            InterlockedOr(&LiberoxsPending[Word], Back);
+            KiLiberoxsIrqWaiting = 1;    /* the host delivers it at the next unmask */
+        }
+        if (LiberoxsHeld[Word]) LiberoxsHeldAny = 1;
+    }
+}
 static ULONG LiberoxsIcGetMask(VOID) { return LiberoxsMaskIrql; }
 static VOID LiberoxsIcSendSgi(_In_ KAFFINITY Targets, _In_ ULONG SgiId)
 {

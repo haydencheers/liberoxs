@@ -21,6 +21,7 @@ extern void (*ksys_on_bugcheck)(void *uc);
 extern int (*ksys_on_brk)(void *uc, uint32_t imm);
 /* the virtual counter (the real one) */
 uint64_t ksys_counter(void);
+extern void (*ksys_on_wfi)(void);	/* WFI/WFE: wait for an interrupt (kirq.c) */
 /* called after each emulated instruction, with the context to resume */
 extern void (*ksys_after)(void *uc);
 /* the instruction being emulated */

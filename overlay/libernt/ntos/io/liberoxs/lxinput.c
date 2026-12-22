@@ -135,27 +135,91 @@ LxiPush(PLXI_DEVICE Device, PLXINPUT_EVENT Event)
     if (Done) IoCompleteRequest(Done, IO_KEYBOARD_INCREMENT);
 }
 
+/* take what the host has queued (at or below DISPATCH_LEVEL) */
+static LXINPUT_EVENT LxiEvents[64];
+static
+VOID
+LxiDrain(VOID)
+{
+    LONG N, Index;
+
+    do
+    {
+        N = LxiHost(LxiEvents, 64);
+        for (Index = 0; Index < N; Index++)
+        {
+            if (LxiEvents[Index].Kind == 1 && LxiKeyboard) LxiPush(LxiKeyboard, &LxiEvents[Index]);
+            if (LxiEvents[Index].Kind == 2 && LxiMouse) LxiPush(LxiMouse, &LxiEvents[Index]);
+        }
+    } while (N == 64);
+}
+
+/*
+ * The host raises line LXI_LINE when it queues an event, and again while
+ * events wait (level-triggered: the HAL may hold or drop one that comes at a
+ * higher IRQL); the ISR queues the DPC that takes them. Without the line, a
+ * thread asks every 8 ms.
+ */
+#define LXI_LINE 48
+static PKINTERRUPT LxiInterrupt;
+static KDPC LxiDpc;
+
+static
+VOID
+NTAPI
+LxiDpcRoutine(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
+{
+    UNREFERENCED_PARAMETER(Dpc); UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Arg1); UNREFERENCED_PARAMETER(Arg2);
+    LxiDrain();
+}
+
+static
+BOOLEAN
+NTAPI
+LxiIsr(PKINTERRUPT Interrupt, PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Interrupt); UNREFERENCED_PARAMETER(Context);
+    KeInsertQueueDpc(&LxiDpc, NULL, NULL);
+    return TRUE;
+}
+
+static
+BOOLEAN
+LxiConnect(VOID)
+{
+    KIRQL Irql;
+    KAFFINITY Affinity;
+    ULONG Vector;
+    NTSTATUS Status;
+
+    KeInitializeDpc(&LxiDpc, LxiDpcRoutine, NULL);
+    Vector = HalGetInterruptVector(Internal, 0, LXI_LINE, LXI_LINE, &Irql, &Affinity);
+    if (!Vector || !Affinity) return FALSE;
+    Status = IoConnectInterrupt(&LxiInterrupt, LxiIsr, NULL, NULL, Vector, Irql, Irql,
+                                LevelSensitive, FALSE, Affinity, FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("liberoxs: input interrupt %lu not connected (%lx); polling\n", Vector, Status);
+        return FALSE;
+    }
+    KeInsertQueueDpc(&LxiDpc, NULL, NULL);    /* anything queued before */
+    return TRUE;
+}
+
 static
 VOID
 NTAPI
 LxiPoll(PVOID Context)
 {
-    PLXINPUT_EVENT Events = ExAllocatePoolWithTag(NonPagedPool, 64 * sizeof(LXINPUT_EVENT), LXI_TAG);
     LARGE_INTEGER Interval;
-    LONG N, Index;
 
     UNREFERENCED_PARAMETER(Context);
-    if (!Events) return;
     Interval.QuadPart = -80000;    /* 8 ms */
     for (;;)
     {
         KeDelayExecutionThread(KernelMode, FALSE, &Interval);
-        N = LxiHost(Events, 64);
-        for (Index = 0; Index < N; Index++)
-        {
-            if (Events[Index].Kind == 1 && LxiKeyboard) LxiPush(LxiKeyboard, &Events[Index]);
-            if (Events[Index].Kind == 2 && LxiMouse) LxiPush(LxiMouse, &Events[Index]);
-        }
+        LxiDrain();
     }
 }
 
@@ -364,7 +428,8 @@ LxiDriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
         DriverObject->MajorFunction[Index] = LxiDispatch;
     LxiKeyboard = LxiCreate(DriverObject, TRUE);
     LxiMouse = LxiCreate(DriverObject, FALSE);
-    if (NT_SUCCESS(PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, LxiPoll, NULL)))
+    if (!LxiConnect() &&
+        NT_SUCCESS(PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, LxiPoll, NULL)))
         ZwClose(Thread);
     return STATUS_SUCCESS;
 }

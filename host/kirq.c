@@ -14,8 +14,11 @@
 #include "ksys.h"
 #include "kuser.h"
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <sys/ucontext.h>
+#include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 #define TIMER_PPI 27
@@ -83,18 +86,86 @@ static void on_signal(int sig, siginfo_t *si, void *ctx)
 
 static void after(void *uc) { take(uc); }
 
+/*
+ * WFI: sleep until the timer's deadline, or until an interrupt waits. The
+ * timer thread's signal, or a device's (kirq_raise), ends the sleep early. At most 10 ms at a time, to be safe. (It used to sleep
+ * 100 us and return: an idle Windows went round its idle loop about 3,000
+ * times a second, each time with traps.)
+ */
+static int getenv_spin_off(void)
+{
+	static int v = -1;
+	if (v < 0) v = getenv("LIBEROXS_WFI_NOSPIN") != NULL;	/* (to compare) */
+	return v;
+}
+
+static void wfi(void)
+{
+	static uint64_t freq;
+	if (!freq) __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+	latch_timer();
+	if (pending()) return;
+	/* the first 2 ms of an idle stretch: wait as before (work comes back
+	 * soon while something is being drawn), then sleep */
+	static uint64_t idle_since, last;
+	uint64_t now0 = ksys_counter();
+	if (now0 - last > freq / 5000) idle_since = now0;	/* the kernel worked since the last WFI (>200 us) */
+	if (now0 - idle_since < freq / 500 && !getenv_spin_off()) {
+		usleep(100);
+		last = ksys_counter();
+		return;
+	}
+	uint64_t ctl = *ksys_reg(CNTV_CTL), now = ksys_counter(), ns = 10000000;
+	if ((ctl & 1) && !(ctl & 2)) {
+		uint64_t cval = *ksys_reg(CNTV_CVAL);
+		if (cval <= now) return;
+		uint64_t until = (cval - now) * 1000000000ULL / freq;
+		if (until < ns) ns = until;
+	}
+	/* macOS may wake a sleep late (timer coalescing): sleep to 0.3 ms before
+	 * the deadline, then the old short waits until it */
+	if (ns > 300000) {
+		uint64_t first = ns - 300000;
+		struct timespec ts = { (time_t)(first / 1000000000ULL), (long)(first % 1000000000ULL) };
+		nanosleep(&ts, NULL);
+		kirq_stats.slept_ns += first;
+	} else {
+		usleep(50);
+	}
+	last = ksys_counter();
+}
+
+static void wake(void)
+{
+	if (kuser_in_guest) kuser_kick();	/* a signal cannot stop the VM */
+	else pthread_kill(kernel_thread, SIGUSR2);
+}
+
+/* a device line, from any host thread (input: lxinput.c's line) */
+void kirq_raise(unsigned line)
+{
+	if (!t.pending || line >= KIRQ_LINES) return;
+	__atomic_fetch_or(&t.pending[line / 32], 1u << (line % 32), __ATOMIC_SEQ_CST);
+	if (t.enabled[line / 32] & (1u << (line % 32))) wake();
+}
+
+/* a level-triggered line: raised again while its device has work */
+static unsigned level_line;
+static int (*level_asserted)(void);
+void kirq_level(unsigned line, int (*asserted)(void)) { level_line = line; level_asserted = asserted; }
+
 /* the timer: wake the kernel's thread when the deadline passes */
 static void *timer_thread(void *arg)
 {
 	(void)arg;
 	for (;;) {
 		usleep(500);
+		if (level_asserted && level_asserted() && !(t.pending[level_line / 32] & (1u << (level_line % 32))))
+			kirq_raise(level_line);
 		/* a new timer interrupt, or one still waiting: the kernel may have
 		 * unmasked without a trap (lxdaif.h) */
-		if ((timer_asserted() && !(t.pending[0] & (1u << TIMER_PPI))) || (t.waiting && *t.waiting && pending())) {
-			if (kuser_in_guest) kuser_kick();	/* a signal cannot stop the VM */
-			else pthread_kill(kernel_thread, SIGUSR2);
-		}
+		if ((timer_asserted() && !(t.pending[0] & (1u << TIMER_PPI))) || (t.waiting && *t.waiting && pending()))
+			wake();
 	}
 	return NULL;
 }
@@ -103,7 +174,12 @@ void kirq_start(const kirq_targets *targets)
 {
 	t = *targets;
 	kernel_thread = pthread_self();
+	/* the kernel's thread is the machine's CPU: keep it on the fast cores even
+	 * though it now sleeps when Windows is idle (macOS moves threads that
+	 * sleep often to the efficiency cores) */
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 	ksys_after = after;
+	if (!getenv("LIBEROXS_WFI_SPIN")) ksys_on_wfi = wfi;	/* (LIBEROXS_WFI_SPIN=1: the old 100 us, to compare) */
 	struct sigaction sa = { .sa_sigaction = on_signal, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART };
 	sigaction(SIGUSR2, &sa, NULL);
 	pthread_t th;
