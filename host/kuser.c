@@ -50,8 +50,38 @@ static uint64_t kreg(uint32_t op1, uint32_t crn, uint32_t crm, uint32_t op2)
 	return *ksys_reg(KSYS_ENC(3, op1, crn, crm, op2));
 }
 
+static long svc_count[4096];	/* system calls by service number */
+/* for one service (LIBEROXS_SYSCALL_WATCH=number): its first argument and the caller's return address */
+static int svc_watch = -1;
+static struct { uint64_t v; long n; } svc_args[64], svc_lrs[64], svc_lrs2[64], svc_lrs3[64];
+static void svc_note(typeof(svc_args[0]) *t, uint64_t v)
+{
+	for (int i = 0; i < 64; i++) {
+		if (t[i].n && t[i].v != v) continue;
+		t[i].v = v; t[i].n++;
+		return;
+	}
+}
+static void svc_arg_note(uint64_t v) { svc_note(svc_args, v); }
+static void svc_lr_note(uint64_t v) { svc_note(svc_lrs, v); }
+static void svc_lr2_note(uint64_t v) { svc_note(svc_lrs2, v); }
+static void svc_lr3_note(uint64_t v) { svc_note(svc_lrs3, v); }
+static void svc_show(const char *what, typeof(svc_args[0]) *t)
+{
+	fprintf(stderr, "user mode: service 0x%x by %s:", svc_watch, what);
+	for (int k = 0; k < 8; k++) {
+		int best = -1;
+		for (int i = 0; i < 64; i++) if (t[i].n > 0 && (best < 0 || t[i].n > t[best].n)) best = i;
+		if (best < 0) break;
+		fprintf(stderr, " 0x%llx:%ld", (unsigned long long)t[best].v, t[best].n);
+		t[best].n = -t[best].n;
+	}
+	fprintf(stderr, "\n");
+}
+
 int kuser_init(void *ram, uint64_t ram_phys, uint64_t ram_bytes)
 {
+	if (getenv("LIBEROXS_SYSCALL_WATCH")) svc_watch = (int)strtol(getenv("LIBEROXS_SYSCALL_WATCH"), NULL, 0);
 	hv_vm_config_t cfg = hv_vm_config_create();
 	uint32_t max_ipa = 0;
 	hv_vm_config_get_max_ipa_size(&max_ipa);
@@ -125,8 +155,6 @@ static void load_system(void)
 
 static volatile uint64_t *tpidr;	/* the kernel's KiLiberoxsTpidr */
 void kuser_use_tpidr(volatile uint64_t *where) { tpidr = where; }
-
-static long svc_count[4096];	/* system calls by service number */
 
 static void put_regs(const kuser_regs *r)
 {
@@ -222,7 +250,14 @@ static __attribute__((noreturn)) void run(void)
 				put_regs(&cur);
 				continue;
 			}
-			if (ec == 0x15) { kuser_stats.svc++; svc_count[esr & 0xFFF]++; }	/* svc #imm: the service number */
+			if (ec == 0x15) {	/* svc #imm: the service number */
+				kuser_stats.svc++; svc_count[esr & 0xFFF]++;
+				if ((esr & 0xFFF) == svc_watch) {	/* the caller, and two frames above it (x29 chain) */
+					uint64_t fr[2] = { 0, 0 }, fr2[2] = { 0, 0 };
+					svc_arg_note(cur.x[0]); svc_lr_note(cur.x[30]);
+					if (km_rw(cur.x[29], fr, 16, 0)) { svc_lr2_note(fr[1]); if (km_rw(fr[0], fr2, 16, 0)) svc_lr3_note(fr2[1]); }
+				}
+			}
 			else if (ec == 0x20 || ec == 0x24) kuser_stats.aborts++;
 			else kuser_stats.other++;
 			if (kuser_verbose) {
@@ -275,6 +310,7 @@ void kuser_report(void)
 			svc_count[best] = -svc_count[best];
 		}
 		fprintf(stderr, "\n");
+		if (svc_watch >= 0) { svc_show("first argument", svc_args); svc_show("caller", svc_lrs); svc_show("caller's caller", svc_lrs2); svc_show("third frame", svc_lrs3); }
 	}
 	fprintf(stderr, "user mode: the thread last at pc %#llx, pstate %#llx, sp %#llx%s; timer pending %d\n",
 		(unsigned long long)cur.pc, (unsigned long long)cur.pstate, (unsigned long long)cur.sp,

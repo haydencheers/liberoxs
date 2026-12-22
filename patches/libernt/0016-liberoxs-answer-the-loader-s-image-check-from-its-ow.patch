@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 16:32:52 +1100
+Subject: [PATCH] liberoxs: answer the loader's image check from its own table
+
+ChpepGetImageNtHeader asked the kernel (NtQueryVirtualMemory) whether an
+address is a mapped image, about three times per import the loader snaps:
+some 140,000 system calls at start-up, each of which leaves the VM under
+liberoxs. An image in the loader's table is mapped at its base; only other
+addresses still ask the kernel.
+---
+ dll/ntdll/chpe.c | 35 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
+index 0723bf8b..4a9ad96c 100644
+--- a/dll/ntdll/chpe.c
++++ b/dll/ntdll/chpe.c
+@@ -196,6 +196,36 @@ static
+ PIMAGE_ARM64EC_METADATA
+ ChpepGetArm64EcMetadata(PVOID ImageBase);
+ 
++#ifdef LIBEROXS
++/*
++ * liberoxs: a system call leaves the VM, so the loader's three per import
++ * (ChpeGetImageMachine, ChpeGetArm64EcNativeFunction) were about 140,000 of
++ * them at start-up. An image in the loader's table is mapped at its base, as
++ * the query below would find; anything else still asks the kernel.
++ */
++static
++BOOLEAN
++ChpepIsLoadedImageBase(PVOID ImageBase)
++{
++    PPEB_LDR_DATA Ldr = NtCurrentPeb()->Ldr;
++    PLDR_DATA_TABLE_ENTRY Found;
++    BOOLEAN Shared;
++
++    if (!Ldr)
++        return FALSE;
++    if (Ldr->EntryInProgress && ((PLDR_DATA_TABLE_ENTRY)Ldr->EntryInProgress)->DllBase == ImageBase)
++        return TRUE;
++
++    Shared = !LdrpOwnsLoaderLock();
++    if (Shared)
++        RtlAcquireSRWLockShared(&LdrpModuleDatatableLock);
++    Found = LdrpFindImageByAddress(ImageBase);
++    if (Shared)
++        RtlReleaseSRWLockShared(&LdrpModuleDatatableLock);
++    return Found != NULL && Found->DllBase == ImageBase;
++}
++#endif
++
+ static
+ PIMAGE_NT_HEADERS
+ ChpepGetImageNtHeader(PVOID ImageBase)
+@@ -207,6 +237,11 @@ ChpepGetImageNtHeader(PVOID ImageBase)
+     if (!ImageBase)
+         return NULL;
+ 
++#ifdef LIBEROXS
++    if (ChpepIsLoadedImageBase(ImageBase))
++        return RtlImageNtHeader(ImageBase);
++#endif
++
+     Status = ZwQueryVirtualMemory(NtCurrentProcess(), ImageBase, MemoryBasicInformation, &MemoryInfo, sizeof(MemoryInfo), &ReturnLength);
+     if (!NT_SUCCESS(Status) ||
+         MemoryInfo.AllocationBase != ImageBase ||

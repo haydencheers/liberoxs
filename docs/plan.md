@@ -212,15 +212,28 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   (`ntos/rtl/arm64/ehandler.c`) sets the target in the unwind copy of the
   context, not the one the dispatcher resumes from, so a failed unwind
   becomes an endless retry rather than a stop.
-- Seen on the way: every run makes about 213,000 `NtQuerySystemInformation`
-  calls, even a test that finishes at once; likely a poller at start-up,
-  and perhaps seconds of start-up time. `LIBEROXS_SYSCALLS=1` lists the
-  busiest system calls at the end of a run (numbers; names from `ntdll`'s
-  stubs).
+- **Start-up 18.4 s → 15.0 s [V]: 140,000 system calls gone (patch 0016).**
+  Every run made about 140,000 calls of service `0xbd`, which is
+  `NtQueryVirtualMemory` (first taken for `NtQuerySystemInformation`: read
+  a stub's number from the `svc` inside it, not from the name after it).
+  The loader asks, for each import it resolves, what machine the DLL is
+  for and whether the function has an ARM64EC version; each asks the
+  kernel whether the address is a mapped image (`ChpepGetImageNtHeader` in
+  `dll/ntdll/chpe.c`), about three system calls per import in every
+  process. Each one leaves the VM here. Now, under LIBEROXS, an address
+  that is the base of an image in the loader's own table is answered from
+  the table; anything else still asks the kernel. The loader tests
+  (`LoaderForwards`, `LoadLibraryExW`, `LoaderLock`, `KnownDlls`, ...)
+  give the same results as before. Tools: `LIBEROXS_SYSCALLS=1` lists the
+  busiest system calls at the end of a run; with
+  `LIBEROXS_SYSCALL_WATCH=0xbd` also that call's first argument and its
+  callers three frames up (resolve with `llvm-symbolizer --pdb`, from the
+  DLL's base: its addresses are 64 KiB aligned).
 
 **Next session starts here.**
 
-1. The 213,000 `NtQuerySystemInformation` calls: who, and can they go.
+1. More start-up time: with the system calls gone, the remaining costs are
+   the one-by-one memory accesses and the traps (see above).
 2. Compare the failing tests with LiberNT in QEMU to split ours from
    upstream's; `ProcessAddressSpaceIsolation`'s error code.
 3. `ConsoleVirtualTerminal`'s paste: compare with LiberNT in QEMU.
