@@ -9,6 +9,10 @@
  * read and write that directly. An interrupt the host could not deliver
  * because IRQs were masked sets KiLiberoxsIrqWaiting; unmasking then uses the
  * real instruction, whose trap lets the host deliver it.
+ *
+ * The kernel's internal arm64 ke.h makes _disable, _enable, ARM64_DAIFSET and
+ * ARM64_DAIFCLR these too, for all of the kernel (measured before: the idle
+ * loop and KeIsExecutingDpc alone trapped about 1.7 million times a minute).
  * Elsewhere these are the instructions themselves.
  */
 
@@ -52,10 +56,25 @@ LxWriteDaif(_In_ unsigned __int64 Daif)
 /* DAIFSet #Imm: masking needs no trap */
 #define LxDaifSet(Imm) do { LX_BARRIER(); KiLiberoxsDaif |= ((unsigned __int64)(Imm) << 6); LX_BARRIER(); } while (0)
 
+/* DAIFClr #Imm: unmasking traps only when an interrupt waits for it (the host
+ * also looks again every half millisecond while one waits) */
+#define LxDaifClr(Imm) \
+    do \
+    { \
+        LX_BARRIER(); \
+        if (((Imm) & 2) && KiLiberoxsIrqWaiting) \
+            __asm__ __volatile__("msr daifclr, #" #Imm ::: "memory"); \
+        else \
+            KiLiberoxsDaif &= ~((unsigned __int64)(Imm) << 6); \
+        LX_BARRIER(); \
+    } while (0)
+
 #else
 
 #define LxReadDaif() ARM64_READ_SYSREG(DAIF)
 #define LxWriteDaif(Daif) ARM64_WRITE_SYSREG(DAIF, (Daif))
 #define LxDaifSet(Imm) ARM64_DAIFSET(Imm)
+#define LxDaifClr(Imm) ARM64_DAIFCLR(Imm)
 
 #endif
+

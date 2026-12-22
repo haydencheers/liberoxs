@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 18:53:31 +1100
+Subject: [PATCH] liberoxs: the interrupt mask in memory for the whole kernel
+
+Under LIBEROXS the kernel runs at EL0, where every DAIF access traps to
+the host. ke.h makes _disable, _enable, ARM64_DAIFSET/DAIFCLR,
+KeDisableInterrupts and DAIF reads and writes use the host's in-memory
+copy (lxdaif.h); unmasking still traps when an interrupt waits. The
+exported _disable/_enable (rtlshim.c) keep the instruction.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ntos/include/internal/arm64/ke.h | 42 ++++++++++++++++++++++++++++++++
+ ntos/ke/arm64/rtlshim.c          |  4 +--
+ 2 files changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
+index 758f53ce..ae999a4e 100644
+--- a/ntos/include/internal/arm64/ke.h
++++ b/ntos/include/internal/arm64/ke.h
+@@ -561,13 +561,55 @@ NTAPI
+ KeGetCurrentProcessorNumberEx(
+     _Out_opt_ PPROCESSOR_NUMBER ProcNumber);
+ 
++#if defined(LIBEROXS)
++/*
++ * liberoxs: the kernel runs at EL0 in a macOS process, where every access to
++ * the interrupt mask traps to the host. The host keeps the mask in memory
++ * (lxdaif.h), so the whole kernel masks and unmasks there; unmasking traps
++ * only when an interrupt waits for it.
++ */
++#include <libernt/arm64/lxdaif.h>
++#define _disable() LxDaifSet(3)
++#define _enable() LxDaifClr(3)
++#undef ARM64_DAIFSET
++#undef ARM64_DAIFCLR
++#define ARM64_DAIFSET(Imm) LxDaifSet(Imm)
++#define ARM64_DAIFCLR(Imm) LxDaifClr(Imm)
++/* reads and writes of DAIF itself too (the name is known when compiling) */
++#define LX_REG_IS_DAIF(Reg) \
++    (sizeof(#Reg) == 5 && #Reg[0] == 'D' && #Reg[1] == 'A' && #Reg[2] == 'I' && #Reg[3] == 'F')
++#undef ARM64_READ_SYSREG
++#undef ARM64_WRITE_SYSREG
++#define ARM64_READ_SYSREG(Reg) \
++    __extension__({ \
++        unsigned long long _Arm64Value; \
++        if (LX_REG_IS_DAIF(Reg)) \
++            _Arm64Value = LxReadDaif(); \
++        else \
++            __asm__ __volatile__("mrs %0, " #Reg : "=r"(_Arm64Value) :: "memory"); \
++        _Arm64Value; \
++    })
++#define ARM64_WRITE_SYSREG(Reg, Value) \
++    do \
++    { \
++        if (LX_REG_IS_DAIF(Reg)) \
++            LxWriteDaif((unsigned long long)(Value)); \
++        else \
++            __asm__ __volatile__("msr " #Reg ", %0" :: "r"((unsigned long long)(Value)) : "memory"); \
++    } while (0)
++#endif
++
+ FORCEINLINE
+ BOOLEAN
+ KeDisableInterrupts(VOID)
+ {
+     ULONG_PTR Flags;
+ 
++#if defined(LIBEROXS)
++    Flags = LxReadDaif();
++#else
+     Flags = ARM64_READ_SYSREG(DAIF);
++#endif
+     ARM64_DAIFSET(2);
+ 
+     return ((Flags & ARM64_PSTATE_IRQ_MASK) == 0);
+diff --git a/ntos/ke/arm64/rtlshim.c b/ntos/ke/arm64/rtlshim.c
+index a60dc002..657edb65 100644
+--- a/ntos/ke/arm64/rtlshim.c
++++ b/ntos/ke/arm64/rtlshim.c
+@@ -251,14 +251,14 @@ __debugbreak(VOID) __attribute__((alias("__reactos_debugbreak_impl")));
+  */
+ VOID
+ __cdecl
+-_disable(VOID)
++(_disable)(VOID)	/* in parentheses: liberoxs has a _disable() macro (ke.h) */
+ {
+     __asm__ __volatile__("msr daifset, #0x3\n\tisb" ::: "memory");
+ }
+ 
+ VOID
+ __cdecl
+-_enable(VOID)
++(_enable)(VOID)
+ {
+     __asm__ __volatile__("msr daifclr, #0x3\n\tisb" ::: "memory");
+ }

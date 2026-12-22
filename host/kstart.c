@@ -524,6 +524,8 @@ static void report(void)
 		uint64_t h = sym("MiUmGroupHits"), m = sym("MiUmGroupMisses");
 		if (h && m) fprintf(stderr, "memory: the kernel's frame choice: %lld pages next to their group, %lld not\n",
 				    (long long)*(int64_t *)h, (long long)*(int64_t *)m);
+		extern long km_drop_user, km_drop_kernel, km_sw0, km_sw1;
+		fprintf(stderr, "memory: switches: %ld of TTBR0, %ld of TTBR1; mirrors dropped by them: %ld user, %ld kernel\n", km_sw0, km_sw1, km_drop_user, km_drop_kernel);
 		const char *names[] = { "MmNonPagedPoolStart", "MmPagedPoolStart" };
 		for (int i = 0; i < 2; i++) {
 			uint64_t a = sym(names[i]);

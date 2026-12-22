@@ -284,9 +284,29 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   services are still allocating), and passes on every later run in the
   same boot. The typing test reports both times
   (`typing: key to screen ...`).
-- Left in the GUI path: about 2,600 groups mirrored and removed again per
-  key (address-space switches between programs drop the user mirrors), the
-  one-page writable alias of the shared time page (clock ticks), font code
+- **Mirrors across address-space switches, and the interrupt mask without
+  traps [V] (22 Dec 2026).** A switch dropped every mirror; nearly all were
+  kernel memory (a Notepad run: 837,000 kernel, 6,600 user), because the
+  kernel's half also gets a new root per process. Now `host/kmem.c` compares
+  the old and new top-level tables and drops only mirrors under entries that
+  differ (the process's own memory; session space). `LIBEROXS_CHECK=1`
+  finds no stale mirror after a switch (its messages after TLBIs are the
+  same with the old way: the kernel clears several entries, then
+  invalidates them one by one). Mirrors made while typing: 117,000 to
+  43,000. A profile (`sample`) then showed the kernel's thread about 70% in
+  signal delivery for trapped instructions, mostly the interrupt mask
+  (`msr daifset/daifclr`, `mrs daif`: 1.7 million a minute, the idle loop
+  and `KeIsExecutingDpc` first). Patch 0020 makes the whole kernel use the
+  host's in-memory mask (lxdaif.h, from patch 0014); unmasking traps only
+  when an interrupt waits, and the host looks again every 0.5 ms while one
+  does. `msr #imm` traps 1.68 million to 84,000, `mrs` 618,000 to 164,000.
+  Typing: first change median 15 ms (worst 22), settled median 26 ms (worst
+  51). Start-up 9.2 s to 8.1 s. kernel32 tests: all 330 as before.
+- Left in the GUI path: session space (win32k) is dropped on switches to a
+  process without one (the System process) and back, about two thirds of
+  its drops; the idle loop's `wfi` traps about 3,000 times a second (it
+  wakes often); TLB invalidations trap (needed: they tell the host what
+  changed); the one-page alias of the shared time page; font code
   (`ftfd.dll`) on a group with a page missing.
 
 **Next session starts here.**

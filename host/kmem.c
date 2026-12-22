@@ -475,20 +475,57 @@ static void unmirror(uint64_t g)
 	if (set_del(g)) { drop(g); km_stats.unmirrored++; }
 }
 
+long km_drop_user, km_drop_kernel, km_sw0, km_sw1;	/* for the report */
 static void unmirror_all(void)
 {
 	if (!nset) return;
 	for (int h = 0; h < NSET; h++)
-		if (set[h] > 1) { drop(set[h]); km_stats.unmirrored++; }
+		if (set[h] > 1) { if (set[h] >= KM_KSEG0_BASE) km_drop_kernel++; else km_drop_user++; drop(set[h]); km_stats.unmirrored++; }
 	memset(set, 0, sizeof set);
 	nset = 0;
+}
+
+/*
+ * A new root for one half (TTBR0: below KM_KSEG0_BASE, TTBR1: from it up).
+ * Each process has its own roots, and most of what they map is shared: the
+ * same top-level entry means the same tables under it, so the mirrors there
+ * stay. Only mirrors under a top-level entry that differs are dropped (the
+ * process's own memory, session space). Measured before: a Notepad run
+ * dropped and rebuilt about 840,000 kernel mirrors on switches.
+ */
+static void switch_root(int upper, uint64_t old, uint64_t value)
+{
+	uint64_t ro = (old & KM_FRAME_MASK) >> 12, rn = (value & KM_FRAME_MASK) >> 12;
+	uint8_t differs[512];
+	int lo = upper ? (int)(KM_KSEG0_BASE >> 39) : 0, hi = upper ? 512 : (int)(KM_KSEG0_BASE >> 39), any = 0;
+	if (!nset) return;
+	for (int i = lo; i < hi; i++) {
+		differs[i] = !is_ram(ro) || !is_ram(rn) || table(ro)[i] != table(rn)[i];
+		any |= differs[i];
+	}
+	if (!any) return;
+	for (int h = 0; h < NSET; h++) {
+		uint64_t g = set[h];
+		if (g <= 1) continue;
+		int i = (int)((g >> 39) & 511);
+		if (i < lo || i >= hi || !differs[i]) continue;
+		if (upper) km_drop_kernel++; else km_drop_user++;
+		drop(g);
+		km_stats.unmirrored++;
+		set[h] = 1;
+		nset--;
+	}
 }
 
 void km_msr(uint32_t enc, uint64_t old, uint64_t value)
 {
 	if ((enc == KSYS_ENC(3, 0, 2, 0, 0) || enc == KSYS_ENC(3, 0, 2, 0, 1)) && old != value) {
 		km_stats.switches++;
-		unmirror_all();
+		if (enc == KSYS_ENC(3, 0, 2, 0, 0)) km_sw0++; else km_sw1++;
+		static int all = -1;
+		if (all < 0) all = getenv("LIBEROXS_DROP_ALL") != NULL;	/* (the old way, to compare) */
+		if (all) { unmirror_all(); return; }
+		switch_root(enc == KSYS_ENC(3, 0, 2, 0, 1), old, value);
 	}
 }
 
