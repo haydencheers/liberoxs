@@ -7,6 +7,7 @@
 #include "kemul.h"
 #include "kcon.h"
 #include "kshare.h"
+#include "kscreen.h"
 #include <sys/time.h>
 #include <time.h>
 #include "ktrap.h"
@@ -53,6 +54,8 @@ typedef struct {
 	uint64_t LocalTime;	/* the Mac's local time at start, in 100 ns units since 1601 */
 	uint64_t CounterAtTime;	/* CNTVCT_EL0 at that moment */
 	uint64_t CounterFrequency;	/* its ticks per second (CNTFRQ_EL0 traps in the kernel) */
+	uint64_t ScreenPage;	/* the framebuffer's first physical page; 0 for none (LIBEROXS_GUI) */
+	uint32_t ScreenWidth, ScreenHeight;	/* 32-bit pixels, rows of ScreenWidth */
 } liberoxs_boot;
 
 /* an import no module has: a trap that names it when called (only the kernel's, by index) */
@@ -469,6 +472,7 @@ static void show_log(void)
 
 static void report(void)
 {
+	kscreen_save();
 	show_log();
 	for (int k = 0; k < 6; k++) {	/* the busiest groups */
 		int best = -1;
@@ -511,7 +515,7 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IONBF, 0);
 	/* the terminal's standard output is the Windows console's alone (kcon.c);
 	 * the host's own messages go to standard error */
-	if (kcon_wanted()) kcon_init();
+	if (kcon_wanted() && !getenv("LIBEROXS_GUI")) kcon_init();
 	if (kshare_init() < 0) return 1;	/* LIBEROXS_SHARE: a Mac folder as a drive */
 	/* program addresses above the host's own memory: kept free of it (km_fault) */
 	km_reserve_programs(0x0000008000000000ULL, 0x0000400000000000ULL);
@@ -535,7 +539,7 @@ int main(int argc, char **argv)
 	*ksys_reg(KSYS_ENC(3, 0, 0, 6, 0)) = (2ULL << 20) | (1ULL << 16) | (1ULL << 12) | (1ULL << 8) | (2ULL << 4);	/* ID_AA64ISAR0_EL1 */
 	*ksys_reg(KSYS_ENC(3, 0, 0, 7, 0)) = 5 | (2ULL << 4) | (1ULL << 20) | (0xFULL << 24);	/* ID_AA64MMFR0_EL1 */
 	static liberoxs_boot boot;
-	boot.Version = 6;
+	boot.Version = 7;
 	{	/* the clock: the Mac's local time, as a PC's clock holds it for Windows */
 		struct timeval tv;
 		struct tm tm;
@@ -609,7 +613,12 @@ int main(int argc, char **argv)
 		boot.RegistryLength = n;
 		/* winlogon's first-boot command: lxcon.exe, which puts a program's console
 		 * on this terminal (kcon.c) */
-		if (kcon_wanted())
+		if (getenv("LIBEROXS_GUI")) {
+			/* on the screen: winlogon starts LIBEROXS_RUN, else what the hive says */
+			const char *run = getenv("LIBEROXS_RUN");
+			if (run && !kcon_set_setup_cmdline(km_va(pg), n, run))
+				fprintf(stderr, "screen: Setup\\CmdLine is not in the hive, or has no room for %s\n", run);
+		} else if (kcon_wanted())
 			fprintf(stderr, kcon_set_setup_cmdline(km_va(pg), n, "lxcon") ? "console: winlogon will start lxcon\n"
 				: "console: Setup\\CmdLine is not in the hive, or has no room; no console\n");
 	}
@@ -617,6 +626,19 @@ int main(int argc, char **argv)
 	/* KUSER_SHARED_DATA: one page in RAM, mapped in the boot tables like a loader
 	 * would; with the three pages after it, so that macOS can mirror the 16 KiB */
 	uint64_t shared = km_take(4, 4, KM_DATA);
+
+	/* LIBEROXS_GUI: a framebuffer in RAM, described to the kernel as the
+	 * firmware's (UEFI GOP); LiberNT's Basic Display driver draws into it
+	 * and the host shows it (kscreen.c) */
+	if (getenv("LIBEROXS_GUI")) {
+		uint32_t w = 1024, h = 768;
+		uint64_t pg = km_take(((uint64_t)w * h * 4 + 4095) / 4096, 4, KM_SCREEN);
+		memset(km_va(pg), 0, (size_t)w * h * 4);
+		boot.ScreenPage = pg;
+		boot.ScreenWidth = w;
+		boot.ScreenHeight = h;
+		kscreen_init(km_va(pg), w, h);
+	}
 
 	/* the boot page tables */
 	km_build_tables();
@@ -703,7 +725,7 @@ int main(int argc, char **argv)
 	for (uint32_t i = 0; i < boot.RunCount; i++)
 		printf("  RAM 0x%09llx-0x%09llx %s\n", (unsigned long long)boot.Runs[i].base_page << 12,
 		       (unsigned long long)(boot.Runs[i].base_page + boot.Runs[i].page_count) << 12,
-		       (const char *[]){ "free", "kernel code", "loader data", "NLS", "registry", "HAL", "boot driver", "disk" }[boot.Runs[i].type]);
+		       (const char *[]){ "free", "kernel code", "loader data", "NLS", "registry", "HAL", "boot driver", "disk", "screen" }[boot.Runs[i].type]);
 	kirq_start(&(kirq_targets){
 		.pending = (volatile uint32_t *)sym("LiberoxsPending"),
 		.enabled = (volatile uint32_t *)sym("LiberoxsEnabled"),

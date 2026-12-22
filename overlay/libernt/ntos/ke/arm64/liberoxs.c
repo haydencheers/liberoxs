@@ -66,10 +66,13 @@ typedef struct _LIBEROXS_BOOT
     ULONG64 LocalTime;      /* the Mac's local time at start, in 100 ns units since 1601 */
     ULONG64 CounterAtTime;  /* CNTVCT_EL0 at that moment */
     ULONG64 CounterFrequency; /* its ticks per second (CNTFRQ_EL0 traps here) */
+    ULONG64 ScreenPage;     /* a framebuffer in RAM (LIBEROXS_RAM_SCREEN), shown by the host; 0: none */
+    ULONG ScreenWidth;      /* 32-bit pixels, B G R x in memory, rows of ScreenWidth */
+    ULONG ScreenHeight;
 } LIBEROXS_BOOT, *PLIBEROXS_BOOT;
 
 enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS, LIBEROXS_RAM_REGISTRY,
-       LIBEROXS_RAM_HAL, LIBEROXS_RAM_DRIVER, LIBEROXS_RAM_DISK };
+       LIBEROXS_RAM_HAL, LIBEROXS_RAM_DRIVER, LIBEROXS_RAM_DISK, LIBEROXS_RAM_SCREEN };
 
 /*
  * The way into KiArm64HandleSynchronousException for an exception the host
@@ -360,7 +363,7 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
     {
         static const TYPE_OF_MEMORY Types[] = { LoaderFree, LoaderSystemCode, LoaderMemoryData, LoaderNlsData,
                                                 LoaderRegistryData, LoaderHalCode, LoaderBootDriver,
-                                                LoaderXIPRom };
+                                                LoaderXIPRom, LoaderFirmwarePermanent };
 
         if (Boot->Runs[i].Type < RTL_NUMBER_OF(Types))
             LiberoxsAddMemory(&Count, Types[Boot->Runs[i].Type], (PFN_NUMBER)Boot->Runs[i].BasePage,
@@ -384,16 +387,31 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         LiberoxsLoadOptions[i] = Boot->LoadOptions[i];
     Lpb->LoadOptions = LiberoxsLoadOptions;
 
-    if (Boot->Version != 6)
+    if (Boot->Version != 7)
     {
-        DbgPrint("liberoxs: the host speaks version %lu, the kernel 6\n", Boot->Version);
-        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 6, 0);
+        DbgPrint("liberoxs: the host speaks version %lu, the kernel 7\n", Boot->Version);
+        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 7, 0);
     }
     LiberoxsLocalTime = Boot->LocalTime;
     LiberoxsCounterAtTime = Boot->CounterAtTime;
     LiberoxsCounterFrequency = Boot->CounterFrequency;
     LiberoxsAddModules(Lpb, Boot);
     LiberoxsLoaderExtension.Size = sizeof(LiberoxsLoaderExtension);
+    if (Boot->ScreenPage)
+    {
+        /* the host's framebuffer, as a firmware (GOP) one: Basic Display uses it */
+        PLOADER_PARAMETER_FRAMEBUFFER Fb = &LiberoxsLoaderExtension.GopFramebuffer;
+        Fb->FrameBufferBase.QuadPart = (LONGLONG)Boot->ScreenPage * PAGE_SIZE;
+        Fb->FrameBufferSize = Boot->ScreenWidth * Boot->ScreenHeight * 4;
+        Fb->HorizontalResolution = Boot->ScreenWidth;
+        Fb->VerticalResolution = Boot->ScreenHeight;
+        Fb->PixelsPerScanLine = Boot->ScreenWidth;
+        Fb->PixelFormat = 32;
+        Fb->RedMask = 0x00FF0000;
+        Fb->GreenMask = 0x0000FF00;
+        Fb->BlueMask = 0x000000FF;
+        Fb->Dpi = LOADER_PARAMETER_FRAMEBUFFER_DPI_DEFAULT;
+    }
     Lpb->Extension = &LiberoxsLoaderExtension;
 
     Lpb->u.Arm64.PcrPage = (ULONG_PTR)LiberoxsPcrPage;

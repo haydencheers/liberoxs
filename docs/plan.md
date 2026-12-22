@@ -346,7 +346,22 @@ LiberNT's own console tests pass.
 | 4.8 | Environment variables and the current folder from the Mac: `tools/liberoxs <command>` in a Mac folder runs in that folder (as a drive from 4.4) with the Mac's variables passed in | Claude | 4.4 | to do |
 | 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | doing: console 31/32; kernel32 275 of ~301 clean, none hang |
 
-## R5: x64 programs
+## R6: windows on the Mac screen (before R5)
+
+Order (owner, 22 Dec 2026): graphical programs come before x64 support, so
+R6 is done before R5. Needs R4 only.
+
+Exit test: Notepad and the file explorer open in a macOS window, take keyboard
+and mouse input, and redraw correctly.
+
+| # | Task | Who | Needs | Status |
+|---|---|---|---|---|
+| 6.1 | A display driver that draws to a shared buffer shown in a macOS window (Metal), like linoxs's Wayland proxy | Claude | R4 | started 22 Dec 2026: no new driver needed. The host puts a 1024x768 framebuffer in RAM and the kernel describes it as the firmware's (UEFI GOP); LiberNT's own Basic Display driver and win32k draw into it. `LIBEROXS_GUI=1 tools/liberoxs notepad.exe` draws Notepad, saved as a picture at the end of the run (`docs/first-screen.png`) [V]; the Mac window next |
+| 6.2 | Keyboard and mouse from macOS into the Windows input queue | Claude | 6.1 | to do |
+| 6.3 | One window first; each Windows top-level window as its own macOS window later | Claude, owner decides | 6.2 | to do |
+| 6.4 | GPU acceleration (LiberNT's D3D path to Metal) | Claude | 6.3 | idea |
+
+## R5: x64 programs (after R6)
 
 Exit test: an x64 console program (for example a common command-line tool)
 runs through FEX in the VM.
@@ -356,18 +371,6 @@ runs through FEX in the VM.
 | 5.1 | FEX and ARM64EC as LiberNT builds them, inside the VM | Claude | R4 | to do |
 | 5.2 | x64 programs that ask for a fixed address inside macOS's ranges are moved at load | Claude | 5.1 | to do |
 | 5.3 | A set of x64 console programs as tests | Claude, owner picks | 5.1 | to do |
-
-## R6: windows on the Mac screen
-
-Exit test: Notepad and the file explorer open in a macOS window, take keyboard
-and mouse input, and redraw correctly.
-
-| # | Task | Who | Needs | Status |
-|---|---|---|---|---|
-| 6.1 | A display driver that draws to a shared buffer shown in a macOS window (Metal), like linoxs's Wayland proxy | Claude | R4 | to do |
-| 6.2 | Keyboard and mouse from macOS into the Windows input queue | Claude | 6.1 | to do |
-| 6.3 | One window first; each Windows top-level window as its own macOS window later | Claude, owner decides | 6.2 | to do |
-| 6.4 | GPU acceleration (LiberNT's D3D path to Metal) | Claude | 6.3 | idea |
 
 ## R7: the rest of the desktop
 

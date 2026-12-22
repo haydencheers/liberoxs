@@ -15,7 +15,7 @@
 #define KM_SELF_MAP_L0	237			/* PXE_SELFMAP's slot */
 
 /* memory types for the boot descriptors; keep in step with liberoxs.c */
-enum { KM_FREE, KM_CODE, KM_DATA, KM_NLS, KM_REGISTRY, KM_HAL, KM_DRIVER, KM_DISK };
+enum { KM_FREE, KM_CODE, KM_DATA, KM_NLS, KM_REGISTRY, KM_HAL, KM_DRIVER, KM_DISK, KM_SCREEN };
 
 /* page-table entry bits (ntos/mm/arch/arm64/pte.c) */
 #define KM_VALID	(1ULL << 0)
