@@ -149,10 +149,13 @@ void kirq_raise(unsigned line)
 	if (t.enabled[line / 32] & (1u << (line % 32))) wake();
 }
 
-/* a level-triggered line: raised again while its device has work */
-static unsigned level_line;
-static int (*level_asserted)(void);
-void kirq_level(unsigned line, int (*asserted)(void)) { level_line = line; level_asserted = asserted; }
+/* level-triggered lines: each raised again while its device has work */
+static struct { unsigned line; int (*asserted)(void); } levels[4];
+static int nlevels;
+void kirq_level(unsigned line, int (*asserted)(void))
+{
+	if (nlevels < 4) { levels[nlevels].line = line; levels[nlevels].asserted = asserted; __atomic_store_n(&nlevels, nlevels + 1, __ATOMIC_RELEASE); }
+}
 
 /* the timer: wake the kernel's thread when the deadline passes */
 static void *timer_thread(void *arg)
@@ -160,8 +163,9 @@ static void *timer_thread(void *arg)
 	(void)arg;
 	for (;;) {
 		usleep(500);
-		if (level_asserted && level_asserted() && !(t.pending[level_line / 32] & (1u << (level_line % 32))))
-			kirq_raise(level_line);
+		for (int i = 0, n = __atomic_load_n(&nlevels, __ATOMIC_ACQUIRE); i < n; i++)
+			if (levels[i].asserted() && !(t.pending[levels[i].line / 32] & (1u << (levels[i].line % 32))))
+				kirq_raise(levels[i].line);
 		/* a new timer interrupt, or one still waiting: the kernel may have
 		 * unmasked without a trap (lxdaif.h) */
 		if ((timer_asserted() && !(t.pending[0] & (1u << TIMER_PPI))) || (t.waiting && *t.waiting && pending()))

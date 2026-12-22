@@ -1,0 +1,51 @@
+; PROJECT:     liberoxs (LiberNT's kernel in a macOS process)
+; LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+; PURPOSE:     The liberoxs network adapter, installed in the image's registry
+;
+; What Windows' network setup would write when the adapter is installed: the
+; root device, its entry in the Net class (with a fixed GUID), the driver,
+; and TCP/IP bound to it. The host (host/knet.c, libslirp) is a router at
+; 10.0.2.2 with DNS at 10.0.2.3; Windows is 10.0.2.15. There is no DHCP
+; service in the image, so the address is set here.
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXNET\0000","HardwareID",0x00010000,"ROOT\LXNET"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXNET\0000","Service",0x00000000,"lxnet"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXNET\0000","Class",0x00000000,"Net"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXNET\0000","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXNET\0000","Driver",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}\0090"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXNET\0000","DeviceDesc",0x00000000,"liberoxs network adapter"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXNET\0000","Mfg",0x00000000,"liberoxs"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXNET\0000","ConfigFlags",0x00010001,0x00000000
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090","DriverDesc",0x00000000,"liberoxs network adapter"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090","ProviderName",0x00000000,"liberoxs"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090","MatchingDeviceId",0x00000000,"root\lxnet"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090","NetCfgInstanceId",0x00000000,"{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090","Characteristics",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090","*IfType",0x00010001,0x00000006
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090","*MediaType",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090","*PhysicalMediaType",0x00010001,0x0000000E
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090\Ndi","Service",0x00000000,"lxnet"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090\Ndi\Interfaces","UpperRange",0x00000000,"ndis5"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090\Ndi\Interfaces","LowerRange",0x00000000,"ethernet"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090\Linkage","Export",0x00010000,"\Device\{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090\Linkage","RootDevice",0x00010000,"{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\0090\Linkage","UpperBind",0x00010000,"Tcpip"
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}\{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}\Connection","Name",0x00000000,"Ethernet"
+HKLM,"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}\{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}\Connection","PnpInstanceID",0x00000000,"ROOT\LXNET\0000"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\lxnet","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\lxnet","Group",0x00000000,"NDIS"
+HKLM,"SYSTEM\CurrentControlSet\Services\lxnet","ImagePath",0x00020000,"system32\drivers\lxnet.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\lxnet","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\lxnet","Type",0x00010001,0x00000001
+
+HKLM,"SYSTEM\CurrentControlSet\Services\Tcpip\Linkage","Bind",0x00010000,"\Device\{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}"
+HKLM,"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}","EnableDHCP",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}","IPAddress",0x00010000,"10.0.2.15"
+HKLM,"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}","SubnetMask",0x00010000,"255.255.255.0"
+HKLM,"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}","DefaultGateway",0x00010000,"10.0.2.2"
+HKLM,"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{7A3C1E52-9B4D-4F6A-8E21-3D5B6C7F8A90}","NameServer",0x00000000,"10.0.2.3"
+HKLM,"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters","NameServer",0x00000000,"10.0.2.3"

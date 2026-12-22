@@ -7,6 +7,7 @@
 #include "kemul.h"
 #include "kcon.h"
 #include "kshare.h"
+#include "knet.h"
 #include "kscreen.h"
 #include <sys/time.h>
 #include <time.h>
@@ -545,6 +546,10 @@ static void report(void)
 	fprintf(stderr, "memory: %ld mirrored (%ld write/execute flips, %ld copies of code), %ld removed (%ld address-space switches), %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
 		km_stats.mirrored, km_stats.flips, km_stats.copies, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
 		ktrap_stats.delivered, ktrap_stats.resumed);
+	if (knet_stats.sent || knet_stats.received)
+		fprintf(stderr, "net: %llu frames sent, %llu received, %llu dropped (queue full), %llu empty polls\n",
+			(unsigned long long)knet_stats.sent, (unsigned long long)knet_stats.received,
+			(unsigned long long)knet_stats.dropped, (unsigned long long)knet_stats.empty);
 	{ extern long kcon_reads, kcon_read_bytes; fprintf(stderr, "console: %ld reads of the keyboard, %ld bytes\n", kcon_reads, kcon_read_bytes); }
 	fprintf(stderr, "interrupts: %ld timer, %ld taken, %ld waited for the kernel's code; %.1f s asleep in WFI\nemulated: mrs %ld, msr %ld, msr #imm %ld, sys %ld, wfi %ld, eret %ld; debug prints %ld\n",
 		kirq_stats.timer, kirq_stats.taken, kirq_stats.deferred, kirq_stats.slept_ns / 1e9,
@@ -563,6 +568,7 @@ int main(int argc, char **argv)
 	/* the terminal's standard output is the Windows console's alone (kcon.c);
 	 * the host's own messages go to standard error */
 	if (kcon_wanted() && !getenv("LIBEROXS_GUI")) kcon_init();
+	if (knet_init() < 0) return 1;	/* the network: libslirp behind Windows' adapter */
 	if (kshare_init() < 0) return 1;	/* LIBEROXS_SHARE: a Mac folder as a drive */
 	/* program addresses above the host's own memory: kept free of it (km_fault) */
 	km_reserve_programs(0x0000008000000000ULL, 0x0000400000000000ULL);
@@ -644,9 +650,13 @@ int main(int argc, char **argv)
 		}
 	}
 
-	/* the SYSTEM hive (LIBEROXS_HIVE, else the stock build's preinstall hive) */
+	/* the SYSTEM hive (LIBEROXS_HIVE, else the liberoxs build's preinstall hive,
+	 * which has liberoxs's own entries such as the network adapter; else the
+	 * stock build's) */
 	{
 		const char *hive = getenv("LIBEROXS_HIVE");
+		if (!hive && access("libernt/output-Clang-arm64-debug-liberoxs/boot/bootdata/preinstall/system", R_OK) == 0)
+			hive = "libernt/output-Clang-arm64-debug-liberoxs/boot/bootdata/preinstall/system";
 		if (!hive) hive = "libernt/output-Clang-arm64-debug/boot/bootdata/preinstall/system";
 		FILE *f = fopen(hive, "rb");
 		if (!f) { perror(hive); return 1; }

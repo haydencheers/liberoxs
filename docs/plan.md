@@ -347,6 +347,30 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   the HAL defers the timer and SGIs itself. Only a few boots since, and it
   was rare before. The host's timeout report now also prints where the last
   interrupt came in and the timer's state.
+- **Networking [V] (22 Dec 2026, plan 7.1).** Windows is 10.0.2.15 behind
+  libslirp (4.9.8, Homebrew) as the router (10.0.2.2, DNS 10.0.2.3).
+  `ping`, `nslookup` and HTTP/HTTPS from PowerShell work; the desktop shows
+  the network. Pieces:
+  - `lxnet.sys`: LiberNT's basicnet miniport with a liberoxs backend
+    (overlay `lxnet.c`), the third beside its hardware and kdnic backends.
+    `brk #0x5ecb`: the MAC, send a frame, take a received frame. The host
+    raises interrupt 49 when the first frame waits, and the interrupt starts
+    basicnet's poll; while quiet it polls once a second (patch 0022 lets a
+    driver set that), not every 4 ms, which had halved the time asleep.
+  - `lxnet_reg.inf`: the registry an installed adapter would have (ROOT\LXNET,
+    its Net class entry and NetCfgInstanceId, the Linkage NDIS reads for the
+    adapter's name, TCP/IP's Linkage\Bind and a fixed address: no DHCP
+    service in the image).
+  - The host had been loading the SYSTEM hive of the stock build, so none of
+    the liberoxs build's registry changes reached Windows. It now prefers the
+    liberoxs build's hive (`LIBEROXS_HIVE` still chooses).
+  - `host/knet.c`: written from libslirp's header (linoxs's is GPL-2.0-only,
+    not copied). libslirp's config version must be 6 for its socket
+    callbacks; version 1 calls the old `register_poll_fd`, which is not
+    there, and the host crashed on the first UDP packet.
+  - Speed: 2.2–2.9 MB/s, CPU-bound in one-by-one memory accesses (network
+    buffers in scattered 16 KiB groups), not in the network. To do: that, and
+    forwarding ports in to Windows.
 - **Console input that came late was lost [V, fixed].** Keys sent while
   Windows started, or all at once, reached `cmd`; keys sent 15 s after the
   start never did. The host writes keys straight into `lxcon`'s buffer, and
@@ -371,8 +395,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 0. R6's exit test passes headless (Notepad and File Explorer open, take
    keys and the mouse, redraw) [V]; by hand in the window to confirm.
-   Then: networking (7.1: an NDIS adapter
-   driver talking to the host, libslirp as the router, as linoxs); a real logon (winlogon and a
+   Then: a real logon (winlogon and a
    user profile, R7) instead of explorer as SYSTEM, which should bring the
    wallpaper and theme; the screen size following the window.
    Test driver: `LIBEROXS_SCRIPT="wait 35; dclick X Y; type text; drag X Y X2 Y2;
@@ -502,7 +525,7 @@ runs through FEX in the VM.
 
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
-| 7.1 | Network through the host (as linoxs) | Claude | R4 | to do |
+| 7.1 | Network through the host (as linoxs) | Claude | R4 | done [V]: lxnet + libslirp; faster downloads (one-by-one accesses) and port forwarding to do |
 | 7.2 | Sound to Core Audio (as linoxs) | Claude | R6 | to do |
 | 7.3 | Clipboard with macOS | Claude | R6 | to do |
 | 7.4 | Dock and menu bar for Windows programs | Claude | R6 | to do |

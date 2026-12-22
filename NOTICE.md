@@ -20,6 +20,9 @@ Used, not included:
 - **ICU 72.1**: the full `icu.dll` that LiberNT's build downloads (its
   `icu-payload` release) goes into the liberoxs disk image in place of
   LiberNT's small stand-in. Unicode licence, as ICU.
+- **libslirp** (BSD-3-Clause) and **GLib**, which it needs (LGPL-2.1-or-later),
+  from Homebrew, linked by the host as shared libraries: the router behind
+  Windows' network adapter.
 - **Apple's frameworks** (Hypervisor, Cocoa, QuartzCore), linked by the host.
 
 Anyone who distributes built programs or disk images, rather than this source,

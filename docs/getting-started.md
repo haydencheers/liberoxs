@@ -10,7 +10,7 @@ kernel is built for Arm64 and runs directly on the CPU).
 |---|---|
 | Mac | Apple silicon, macOS 26 |
 | Xcode command-line tools | `xcode-select --install`: the host is built with the Mac's `cc` |
-| Homebrew packages | `brew install cmake ninja bison flex python` (LiberNT's build needs newer bison and flex than macOS has) |
+| Homebrew packages | `brew install cmake ninja bison flex python libslirp` (LiberNT's build needs newer bison and flex than macOS has; libslirp is the network's router) |
 | RosBE | LiberNT's toolchain (Clang for Windows targets), installed in `~/.local/opt/rosbe`: see step 2 |
 | Disk | About 17 GB: LiberNT's sources (about 2 GB), the liberoxs build (12 GB), RosBE (2.3 GB) |
 
@@ -121,5 +121,6 @@ prompt in your terminal.
 | `LIBEROXS_SCRIPT="wait 30; click X Y; shot NAME"` | Drive the mouse and keyboard; `shot` saves `build/NAME.bmp` |
 | `LIBEROXS_TYPE=text` | Type text into the window (with `LIBEROXS_TYPE_AFTER=seconds`); prints how long each key took to show |
 | `LIBEROXS_SHARE_DRIVE=letter` | The drive letter for `--share` (default `M`) |
+| `LIBEROXS_NET=none` | No network: Windows' adapter does not start |
 
 More, for comparing and debugging, are listed in [performance.md](performance.md).

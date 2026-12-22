@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 22:26:12 +1100
+Subject: [PATCH] liberoxs: the network adapter (lxnet), built from basicnet
+
+lxnet.c and lxnet_reg.inf come from the overlay. basicnet.h lets a
+driver set its own quiet-time poll interval.
+---
+ drivers/network/dd/basicnet/CMakeLists.txt | 12 ++++++++++++
+ drivers/network/dd/basicnet/basicnet.h     |  2 ++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/drivers/network/dd/basicnet/CMakeLists.txt b/drivers/network/dd/basicnet/CMakeLists.txt
+index 2eb1dc28..d168915d 100644
+--- a/drivers/network/dd/basicnet/CMakeLists.txt
++++ b/drivers/network/dd/basicnet/CMakeLists.txt
+@@ -17,3 +17,15 @@ add_importlibs(kdnic ndis ntoskrnl hal)
+ add_dependencies(kdnic psdk xdk)
+ add_cd_file(TARGET kdnic DESTINATION reactos/system32/drivers NO_CAB FOR all)
+ add_driver_inf(kdnic kdnic.inf)
++
++if(LIBEROXS)
++    # liberoxs: the adapter whose frames the host routes (lxnet.c, overlay)
++    add_library(lxnet MODULE basicnet.c lxnet.c basicnet.h kdnic.rc)
++    set_module_type(lxnet kernelmodedriver)
++    add_importlibs(lxnet ndis ntoskrnl hal)
++    add_dependencies(lxnet psdk xdk)
++    # the host interrupts when frames come: when quiet, a poll a second is enough
++    target_compile_definitions(lxnet PRIVATE BASICNET_IDLE_INTERVAL=10000000)
++    add_cd_file(TARGET lxnet DESTINATION reactos/system32/drivers NO_CAB FOR all)
++    add_registry_inf(lxnet_reg.inf)
++endif()
+diff --git a/drivers/network/dd/basicnet/basicnet.h b/drivers/network/dd/basicnet/basicnet.h
+index 0e73bf4e..ff436e9e 100644
+--- a/drivers/network/dd/basicnet/basicnet.h
++++ b/drivers/network/dd/basicnet/basicnet.h
+@@ -30,7 +30,9 @@
+ 
+ /* Poll intervals in 100 ns units; the long one follows a run of polls without traffic. */
+ #define BASICNET_BUSY_INTERVAL 2500
++#ifndef BASICNET_IDLE_INTERVAL
+ #define BASICNET_IDLE_INTERVAL 40000
++#endif
+ #define BASICNET_IDLE_POLLS 128
+ 
+ #define BASICNET_MAC_OPTIONS (NDIS_MAC_OPTION_TRANSFERS_NOT_PEND | \

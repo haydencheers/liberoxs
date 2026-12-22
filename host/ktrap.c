@@ -10,6 +10,7 @@
 // (ktrap_asm.S) traps back with brk #0x5ec1.
 #include "ktrap.h"
 #include "kshare.h"
+#include "knet.h"
 #include "kscreen.h"
 #include "kmem.h"
 #include "ksys.h"
@@ -380,6 +381,11 @@ int ktrap_brk(void *ctx, uint32_t imm)
 	}
 	if (imm == 0x5eca) {	/* the input driver: up to x2 window events into x1 (kscreen.c) */
 		uc->uc_mcontext->__ss.__x[0] = (uint64_t)(int64_t)kscreen_input(uc->uc_mcontext->__ss.__x[1], (uint32_t)uc->uc_mcontext->__ss.__x[2]);
+		uc->uc_mcontext->__ss.__pc += 4;
+		return 1;
+	}
+	if (imm == 0x5ecb) {	/* the network adapter: x0 = operation, x1 = buffer, x2 = size (knet.c) */
+		uc->uc_mcontext->__ss.__x[0] = (uint64_t)knet_call(uc->uc_mcontext->__ss.__x[0], uc->uc_mcontext->__ss.__x[1], uc->uc_mcontext->__ss.__x[2]);
 		uc->uc_mcontext->__ss.__pc += 4;
 		return 1;
 	}

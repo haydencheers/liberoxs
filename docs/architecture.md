@@ -97,6 +97,7 @@ helpers that never run Windows code:
 - with a window, the screen copier, which copies the frame buffer to `lxview`
   about 60 times a second, and the watcher, which takes the keyboard and
   mouse events `lxview` sends;
+- the network's, which waits on libslirp's Mac sockets;
 - in tests, the typist and the scripter (`LIBEROXS_TYPE`, `LIBEROXS_SCRIPT`).
 
 The console needs no thread of its own: `lxcon` asks the host for keys, and
@@ -122,6 +123,15 @@ through a `brk` instruction (a call the host answers itself).
 | Keyboard and mouse | `lxinput.c`: a keyboard and a mouse as win32k finds them; the host raises interrupt 48 while events wait | `lxview` sends events to `kstart` |
 | Mac folder (`--share`) | `lxshare.c`: a file system driver for drive `M:` | `host/kshare.c`: the Mac folder, read and written in place |
 | Random numbers | LiberNT's `ksecdd.sys` | (seeded from the kernel's own entropy sources) |
+| Network | `lxnet.sys`: LiberNT's simple Ethernet adapter (`basicnet`) with a liberoxs backend, set up in the registry as an installed adapter with TCP/IP bound to it; the host raises interrupt 49 when frames arrive for a quiet adapter | `host/knet.c`: libslirp as the router |
+
+The network is the usual one for a virtual machine: Windows is 10.0.2.15 on
+its own small network, the router is 10.0.2.2 and DNS is 10.0.2.3. libslirp
+makes Windows' connections with the Mac's own sockets, so they go wherever
+the Mac's would (VPN included), and answers DNS with the Mac's resolver. Nothing
+connects in to Windows, and Windows can't reach services on the Mac's
+loopback address. The address is fixed in the registry, since the image has
+no DHCP service.
 
 ## The fork
 

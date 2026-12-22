@@ -56,6 +56,21 @@ A PowerShell loop of `[Threading.Thread]::Sleep(10)`: each takes about 19 ms
 (1,500 in 27.4 s), close to Windows' usual timer granularity.
 `Start-Sleep -Milliseconds 500` takes 515–1,070 ms.
 
+## Network
+
+A 64 MB file from a web server on the Mac's own network address, read by
+PowerShell's `HttpClient` and thrown away (`CopyTo([IO.Stream]::Null)`): 2.2–2.9
+MB/s over six runs. Saved to `X:` with `Invoke-WebRequest -OutFile`: 1.2 MB/s.
+Windows is busy the whole time, and the cost is the one in the next section:
+about 23 million memory accesses done one by one, here in network buffers and
+the disk driver's copies. Ping to the router: under 1–2 ms; to example.com:
+10–12 ms. A second HTTPS fetch of example.com: about 0.25 s.
+
+Idle (`cmd /c "ping -n 31 127.0.0.1 > nul"`, about 40 s in all): with the
+network, 18.4 s asleep in `wfi`, user 6.9 s; with `LIBEROXS_NET=none`, 17.5 s
+and 6.2 s. Before the adapter had its interrupt it polled every 4 ms, and slept
+only 9.7 s.
+
 ## Where the time goes
 
 At the end of each run the host prints counts to its log

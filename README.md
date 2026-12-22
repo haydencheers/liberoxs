@@ -36,7 +36,11 @@ system drive](docs/first-desktop.png)
   written in place.
 - PowerShell 7 and .NET run (`--pwsh`), typed into in your terminal, line
   editor included. PowerShell is downloaded separately.
-- Of the 330 `kernel32_apitest` tests that report a result, 306 pass with no
+- Networking: Windows is a computer behind a router (libslirp), reaching
+  the internet through the Mac's own connections, so the Mac's VPN and DNS
+  apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
+  about 2–3 MB/s for now. Nothing can connect in to Windows.
+- Of the 330 `kernel32_apitest` tests that report a result, 307 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
   to how liberoxs is set up (no `C:` drive, no logon, a RAM disk).
 
@@ -44,8 +48,6 @@ system drive](docs/first-desktop.png)
 
 - x64 (Intel) Windows programs. The plan is FEX and ARM64EC as LiberNT
   builds them, inside the VM (plan R5).
-- Networking. Planned: Windows as a computer behind a router, with libslirp
-  (plan 7.1).
 - A user logon and profile: everything runs as SYSTEM, without a wallpaper or
   theme.
 - Each Windows program's windows as Mac windows of their own: the desktop is
