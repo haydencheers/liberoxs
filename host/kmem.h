@@ -57,6 +57,9 @@ int km_runs(km_run *out, int max);
 int km_fault(uint64_t va, int write, int exec);
 /* the host address of the kernel's address va (through KSEG0), or NULL */
 uint8_t *km_xlate(uint64_t va, int write);
+/* keep the free parts of lo..hi (program addresses) for the kernel's mirrors,
+ * no access until then; returns the number of free ranges taken */
+int km_reserve_programs(uint64_t lo, uint64_t hi);
 /* copy n bytes between the kernel's address va and buf through its tables; 0 if not allowed */
 int km_rw(uint64_t va, void *buf, uint64_t n, int write);
 /* what km_fault found for va: 0 no valid entry, 1 valid */

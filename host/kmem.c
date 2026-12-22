@@ -131,6 +131,7 @@ static void set_add(uint64_t a, uint64_t base)
 	if (set[h] != a) { set[h] = a; nset++; }
 	sbase[h] = base;
 }
+static int in_reserve(uint64_t g);
 static int set_has(uint64_t a)
 {
 	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
@@ -342,7 +343,7 @@ int km_fault(uint64_t va, int write, int exec)
 	 * space) can be where macOS put the host's own memory, which stays */
 	mach_vm_address_t at = g;
 	vm_prot_t cur, max;
-	int ours = set_has(g);
+	int ours = set_has(g) || in_reserve(g);
 	kern_return_t kr = mach_vm_remap(mach_task_self(), &at, G16, 0, VM_FLAGS_FIXED | (ours ? VM_FLAGS_OVERWRITE : 0), mach_task_self(),
 					 (mach_vm_address_t)km_va(base >> 12), FALSE, &cur, &max, VM_INHERIT_NONE);
 	if (kr == KERN_SUCCESS) kr = mach_vm_protect(mach_task_self(), g, G16, FALSE, prot);
@@ -357,16 +358,64 @@ int km_fault(uint64_t va, int write, int exec)
 	return 1;
 }
 
+/* program address space the host keeps for itself, no access, so that macOS
+ * puts none of the host's own memory there (km_reserve_programs) */
+#define NRES 64
+static struct { uint64_t lo, hi; } res[NRES];
+static int nres;
+
+static int in_reserve(uint64_t g)
+{
+	for (int i = 0; i < nres; i++) if (g >= res[i].lo && g + G16 <= res[i].hi) return 1;
+	return 0;
+}
+
+int km_reserve_programs(uint64_t lo, uint64_t hi)
+{
+	mach_vm_address_t a = lo;
+	int gaps = 0;
+	while (a < hi && nres < NRES) {
+		mach_vm_address_t r = a;
+		mach_vm_size_t size = 0;
+		vm_region_basic_info_data_64_t info;
+		mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64;
+		mach_port_t o;
+		uint64_t next = hi, gap_end = hi;
+		if (mach_vm_region(mach_task_self(), &r, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &c, &o) == KERN_SUCCESS && r < hi) {
+			gap_end = r;
+			next = r + size;
+		}
+		if (gap_end > a) {
+			mach_vm_address_t at = a;
+			if (mach_vm_allocate(mach_task_self(), &at, gap_end - a, VM_FLAGS_FIXED) == KERN_SUCCESS &&
+			    mach_vm_protect(mach_task_self(), at, gap_end - a, TRUE, VM_PROT_NONE) == KERN_SUCCESS) {
+				res[nres].lo = a; res[nres].hi = gap_end; nres++;
+				gaps++;
+			}
+		}
+		if (next <= a) break;
+		a = next;
+	}
+	return gaps;
+}
+
+/* take a mirror away: a reserved group goes back to no access, anything else is freed */
+static void drop(uint64_t g)
+{
+	if (in_reserve(g)) mmap((void *)g, G16, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+	else munmap((void *)g, G16);
+}
+
 static void unmirror(uint64_t g)
 {
-	if (set_del(g)) { munmap((void *)g, G16); km_stats.unmirrored++; }
+	if (set_del(g)) { drop(g); km_stats.unmirrored++; }
 }
 
 static void unmirror_all(void)
 {
 	if (!nset) return;
 	for (int h = 0; h < NSET; h++)
-		if (set[h] > 1) { munmap((void *)set[h], G16); km_stats.unmirrored++; }
+		if (set[h] > 1) { drop(set[h]); km_stats.unmirrored++; }
 	memset(set, 0, sizeof set);
 	nset = 0;
 }

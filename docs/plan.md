@@ -10,60 +10,52 @@ VM, the same hybrid as linoxs.
 
 ## Where things stand
 
-**22 Dec 2026, late.** R3 works in practice: Windows programs run in a
-Hypervisor.framework VM, and their system calls, page faults and interrupts
-go back to the kernel in the macOS process. Start-up runs on its own through
-the session manager, the Windows subsystem, logon and the services until the
-kernel sits in its idle loop.
+**22 Dec 2026, night.** R4's command line works: `tools/liberoxs` starts
+Windows in this macOS process and puts `cmd.exe` in the terminal. `dir`,
+`type`, `echo`, `mkdir`, redirection to a file, Backspace and the command
+history work; the program's exit code becomes the host's [V]. LiberNT's own
+console tests (4.5) have not been run yet, so the exit test is not fully met.
 
-- One 200 s run (`LIBEROXS_TIMEOUT=200 tools/run-kstart.sh`, Apple M4 Pro,
-  macOS 26.7.3) [V]: 17 programs start: `smss`, `autochk`, `csrss` (twice),
-  `wininit`, `winlogon`, `services`, `lsass`, `svchost` (several), `rpcss`,
-  `spoolsv`, `wlansvc`, `nlasvc`, `bfe`, `mpssvc`, `setup`, `rundll32`, and
-  LiberNT's `kdlogwatchdog`. About 338,000 system calls, 20,500 page faults and 13,700 interrupts come back from the VM in that time. No program hit an exception the
-  kernel had to dispatch, and the kernel did not crash.
-- How it works (`host/kuser.c`): the VM's memory is the kernel's RAM at the
-  same physical addresses, so the VM uses each process's own page tables
-  directly. A 32 KiB shim holds the exception vectors; every exception from
-  the program leaves the VM (`hvc`), and the host builds the frame the
-  kernel's own exception code expects. Returns to user mode are taken over
-  from the kernel (`KiTrapReturn` and friends need x18, which macOS clears).
-- Fixed on the way: address translation (`AT`) now walks the kernel's tables
-  (the `KiArm64EmptyUserRootPhysical` assertions are gone); the memory-type
-  register (MAIR) the kernel never sets; program addresses that collide with
-  the host's own memory fall back to access-by-access; win32k moving a
-  thread's kernel stack; the 32-bit SPSR in the trap frame; the kernel's
-  floating-point registers were zeroed after each kernel exception; the
-  emulator learned `LD1`-`LD4`/`ST1`-`ST4`; `ndis.sys` and `netio.sys` now
-  load as boot drivers (`ndis.sys` loaded later as a mere import never ran
-  its `DriverEntry`, and crashed).
-- LiberNT patches: 9 (0009: the highest user address below 64 TiB in the NDK
-  header too; with the old value, every process put `ntdll` somewhere else).
-  Only `ntoskrnl` was rebuilt with it; rebuild the whole image
-  (`ninja liberntimg`) before trusting drivers or `ntdll` built from that
-  header.
-- Not yet solid:
-  - in one run of four with the same code, a kernel worker looped on a bad image pointer in
-    `RtlImageNtHeaderEx` (address made of instruction bytes); not seen again
-    in three runs since. Possibly a race; not understood.
-  - the VM is stopped by the timer only rarely (0-14 times per run), so a
-    program that spins without system calls is not yet proven to be
-    preempted.
-  - speed: 1.3 to 2 million 16 KiB groups per run go access-by-access because the
-    host's own memory sits at those addresses, and the kernel spends much of
-    its time there.
-  - `tcpip.sys` and `nwifi.sys` do not load: they import BCrypt functions
-    `cng.sys` does not export (an upstream gap; documented, not reported).
+```
+tools/liberoxs                       cmd.exe in this terminal
+tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
+```
+
+- From start to the `cmd.exe` prompt: about 90 s (one run, M4 Pro) [V].
+  Keys typed meanwhile are kept. Ctrl+] stops liberoxs at any time; Ctrl+C
+  goes to Windows once the console is there. The host's own messages go to
+  `build/liberoxs.log` when the output is a terminal.
+- How (`host/kcon.c`, `overlay/libernt/base/system/lxcon/lxcon.c`): winlogon
+  runs its first-boot command (`Setup\CmdLine`, which the host points at
+  `lxcon` in the hive it loads). `lxcon.exe` creates a Windows pseudo-console,
+  starts the command in it (`LIBEROXS_RUN`, else `cmd.exe`), and passes the
+  console's text, with terminal escape codes, to and from the host through
+  `brk #0x5ec8`, which the host answers itself without the kernel.
+- Fixed: the kernel could silently read the host's own memory instead of a
+  program's, wherever the two shared an address (the host has readable memory
+  from 4 GiB up to about 64 GiB; macOS reserves up to 448 GiB). LiberNT
+  patch 0011 keeps 4-512 GiB reserved, no access, in every process; the host
+  reserves the free parts of 512 GiB-64 TiB for its mirrors. The likely cause
+  of R3's rare bad image pointer; accesses done one by one because of the
+  host's memory went from 1.3-2 million groups per run to 0 [V].
+- The timer stops the VM for a program that computes without system calls:
+  3,930 stops during a busy `cmd` loop, which finished [V].
+- LiberNT patches: 11 (0010 builds `lxcon.exe`; 0011 the reservation). The
+  branch rebuilds from the pin, the patches and the overlay [V].
+- Not yet:
+  - the user environment is empty (`%COMPUTERNAME%` is not set): winlogon's
+    first-boot command runs before any logon;
+  - with a pipe for output, the text still has the console's escape codes;
+  - the system drive is the RAM disk `X:`, and what is written is lost at exit;
+  - LiberNT ships `lxrun.exe`, `lxterm.exe` and other `lx*` programs of its
+    own; `lxcon.exe` does not clash with them, but a more distinct name may be
+    wiser later.
 
 **Next session starts here.**
 
-1. R4: a console. Find how `cmd.exe` would start (winlogon, a shell) and
-   connect the Windows console to the macOS terminal.
-2. A spin-loop test program to prove the timer stops the VM.
-3. Speed: fewer access-by-access groups (move the host's own memory out of
-   the way, e.g. reserve the program address range at start-up).
-4. Load every Start 0 service from the hive as a boot loader does, not a
-   fixed list.
+1. Run LiberNT's console and kernel32 user-mode tests in liberoxs (4.5).
+2. A disk that keeps its changes (2.4), and a Mac folder as a drive (4.4).
+3. Start-up time: 90 s to the prompt, much of it in the host.
 
 ## R1: the kernel starts in a macOS process
 
@@ -133,8 +125,8 @@ LiberNT's own console tests pass.
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
 | 4.1 | `smss`, `csrss`, `services`, `lsass` starting; fix what breaks | Claude | R3 | they start and run to idle [V] |
-| 4.2 | Console: the Windows console connected to the macOS terminal (keys in, text out, window size) | Claude | 4.1 | to do |
-| 4.3 | A command `liberoxs run <program>` that starts one program and returns its exit code | Claude | 4.2 | to do |
+| 4.2 | Console: the Windows console connected to the macOS terminal (keys in, text out, window size) | Claude | 4.1 | done: keys, text, size at start [V]; resizing later not followed |
+| 4.3 | A command `liberoxs run <program>` that starts one program and returns its exit code | Claude | 4.2 | done as `tools/liberoxs <command line>` [V] |
 | 4.4 | Sharing a Mac folder as a drive | Claude | 4.1 | to do |
 | 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | to do |
 

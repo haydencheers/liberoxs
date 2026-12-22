@@ -5,6 +5,7 @@
 #include "pe.h"
 #include "kmem.h"
 #include "kemul.h"
+#include "kcon.h"
 #include "ktrap.h"
 #include "kirq.h"
 #include "kuser.h"
@@ -391,6 +392,7 @@ static void report(void)
 	fprintf(stderr, "user mode: %ld entries to the VM, %ld returns from the kernel; %ld system calls, %ld page faults, %ld other exceptions, "
 		"%ld interrupts (%ld stops of the VM)\n", kuser_stats.entries, ktrap_stats.to_user, kuser_stats.svc, kuser_stats.aborts,
 		kuser_stats.other, kuser_stats.irqs, kuser_stats.kicks);
+	if (kuser_stats.host_calls) fprintf(stderr, "user mode: %ld calls to the host (console)\n", kuser_stats.host_calls);
 	kuser_report();
 }
 
@@ -398,6 +400,11 @@ int main(int argc, char **argv)
 {
 	if (argc < 3) { fprintf(stderr, "usage: kstart ntoskrnl.exe ntoskrnl.syms [step]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
+	/* the terminal's standard output is the Windows console's alone (kcon.c);
+	 * the host's own messages go to standard error */
+	if (kcon_wanted()) kcon_init();
+	/* program addresses above the host's own memory: kept free of it (km_fault) */
+	km_reserve_programs(0x0000008000000000ULL, 0x0000400000000000ULL);
 	ksys_install();
 	struct sigaction sa = { .sa_sigaction = on_segv, .sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK };
 	sigaction(SIGSEGV, &sa, NULL);
@@ -475,6 +482,11 @@ int main(int argc, char **argv)
 		fclose(f);
 		boot.RegistryBase = km_va(pg);
 		boot.RegistryLength = n;
+		/* winlogon's first-boot command: lxcon.exe, which puts a program's console
+		 * on this terminal (kcon.c) */
+		if (kcon_wanted())
+			fprintf(stderr, kcon_set_setup_cmdline(km_va(pg), n, "lxcon") ? "console: winlogon will start lxcon\n"
+				: "console: Setup\\CmdLine is not in the hive, or has no room; no console\n");
 	}
 
 	/* KUSER_SHARED_DATA: one page in RAM, mapped in the boot tables like a loader

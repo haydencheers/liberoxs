@@ -27,6 +27,7 @@ int kirq_poll(void);
 extern volatile int kuser_in_guest;
 void kuser_kick(void);
 
-extern struct kuser_stats { long entries, svc, aborts, other, irqs, kicks; } kuser_stats;
+extern struct kuser_stats { long entries, svc, aborts, other, irqs, kicks, host_calls; } kuser_stats;
+
 extern int kuser_verbose;
 void kuser_report(void);

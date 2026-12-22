@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 11:01:29 +1100
+Subject: [PATCH] liberoxs: keep 4-512 GiB of every process reserved (where the
+ macOS host keeps its own memory)
+
+---
+ ntos/mm/include/miproc.h |  5 +++++
+ ntos/mm/proc/process.c   | 19 +++++++++++++++++++
+ 2 files changed, 24 insertions(+)
+
+diff --git a/ntos/mm/include/miproc.h b/ntos/mm/include/miproc.h
+index d13171a9..2545fba1 100644
+--- a/ntos/mm/include/miproc.h
++++ b/ntos/mm/include/miproc.h
+@@ -12,6 +12,11 @@
+ #include <mm/include/misys.h>
+ 
+ #define MI_SHARED_USER_DATA_VA    0x7FFE0000ULL
++#if defined(LIBEROXS)
++/* where the macOS process that hosts the kernel keeps its own memory: never a program's */
++#define MI_LIBEROXS_HOST_START    0x0000000100000000ULL
++#define MI_LIBEROXS_HOST_END      0x0000008000000000ULL
++#endif
+ #define MI_DEFAULT_WS_MINIMUM     50
+ #define MI_DEFAULT_WS_MAXIMUM     345
+ 
+diff --git a/ntos/mm/proc/process.c b/ntos/mm/proc/process.c
+index 249223fb..72b64e51 100644
+--- a/ntos/mm/proc/process.c
++++ b/ntos/mm/proc/process.c
+@@ -169,6 +169,25 @@ MiProcessCreate(
+             MiAddressSpaceDestroy(&Process->Space);
+             return Status;
+         }
++#if defined(LIBEROXS)
++        {
++            /* Under liberoxs the kernel touches a program's memory at the
++             * program's own addresses inside a macOS process, whose own code,
++             * stacks and heaps sit from 4 GiB to below 512 GiB. A program given
++             * memory there would have the kernel read the host's bytes instead
++             * of its own, so that range stays reserved, no access, for good. */
++            ULONG64 HostBase = MI_LIBEROXS_HOST_START;
++            ULONG64 HostSize = MI_LIBEROXS_HOST_END - MI_LIBEROXS_HOST_START;
++
++            Status = MiAllocateVirtualMemory(&Process->Space, &HostBase, &HostSize, MI_MEM_RESERVE, MI_PROT_NOACCESS);
++            if (!NT_SUCCESS(Status))
++            {
++                MiAddressSpaceDestroy(&Process->Space);
++                return Status;
++            }
++            MiSetVadNoChange(&Process->Space, HostBase, TRUE);
++        }
++#endif
+     }
+ 
+     MI_MUTEX_ACQUIRE(&Manager->Lock);

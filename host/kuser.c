@@ -14,6 +14,7 @@
 // and I-cache (the kernel changed the tables or code from outside the VM) and
 // ERETs to the thread. The timer stops the VM with hv_vcpus_exit.
 #include "kuser.h"
+#include "kcon.h"
 #include "ksys.h"
 #include "kmem.h"
 #include <Hypervisor/Hypervisor.h>
@@ -204,6 +205,14 @@ static __attribute__((noreturn)) void run(void)
 		HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_FAR_EL1, &far));
 		if (vec == 8) {	/* synchronous, from EL0 */
 			uint32_t ec = (uint32_t)(esr >> 26);
+			/* a liberoxs program calling the host (kcon.c): done here, the kernel never sees it */
+			if (ec == 0x3C && (esr & 0xFFFF) == KCON_BRK) {
+				kuser_stats.host_calls++;
+				if (!kcon_call(cur.x)) exit(kcon_exit_code);	/* the report comes from atexit */
+				cur.pc += 4;
+				put_regs(&cur);
+				continue;
+			}
 			if (ec == 0x15) kuser_stats.svc++;
 			else if (ec == 0x20 || ec == 0x24) kuser_stats.aborts++;
 			else kuser_stats.other++;

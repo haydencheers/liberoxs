@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 10:08:09 +1100
+Subject: [PATCH] liberoxs: build lxcon.exe (the Mac terminal as a console) in
+ the LIBEROXS variant
+
+---
+ base/system/CMakeLists.txt | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/base/system/CMakeLists.txt b/base/system/CMakeLists.txt
+index d7468cf3..e7349b00 100644
+--- a/base/system/CMakeLists.txt
++++ b/base/system/CMakeLists.txt
+@@ -9,6 +9,9 @@ add_subdirectory(dwm)
+ add_subdirectory(expand)
+ add_subdirectory(format)
+ add_subdirectory(logonui)
++if(LIBEROXS)
++    add_subdirectory(lxcon)
++endif()
+ add_subdirectory(lsass)
+ add_subdirectory(msiexec)
+ add_subdirectory(regsvr32)

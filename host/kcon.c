@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* liberoxs: the Mac terminal as the Windows console.
+ *
+ * A liberoxs program in the VM (lxcon.exe, overlay/libernt/base/system/lxcon)
+ * runs cmd.exe in a Windows pseudo-console and passes its text through here:
+ * it executes `brk #0x5ec8` with an operation in x0, and the host does it
+ * without the kernel (kuser.c calls kcon_call). The host reads and writes the
+ * program's buffers through the program's own page tables.
+ *
+ *   x0 = 1  write x2 bytes at x1 to the terminal; x0 = bytes written or -1
+ *   x0 = 2  read up to x2 bytes of keys into x1 without waiting; x0 = count
+ *           (0: none yet), or -1 at the end of the input
+ *   x0 = 3  the terminal's size: x0 = columns, x1 = rows
+ *   x0 = 4  the command to run (LIBEROXS_RUN, else "cmd.exe") into x1, at most
+ *           x2 bytes of UTF-16 with a terminating 0; x0 = its length in characters
+ *   x0 = 5  the program is done: exit code x1; the host stops
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include "kcon.h"
+#include "kmem.h"
+
+static struct termios saved;
+static int out_fd = 1;	/* the terminal, for the console's text */
+static int raw;		/* 1: raw with Ctrl+C still the host's; 2: every key Windows's */
+
+static void restore(void)
+{
+	if (raw) tcsetattr(0, TCSANOW, &saved);
+	raw = 0;
+}
+
+/* the terminal raw from the start, so that keys typed while Windows starts
+ * reach it as typed (a cooked terminal would turn Enter into a line feed);
+ * Ctrl+C still stops the host until the console is there (kcon_call 2).
+ * Only when the input is a terminal: a pipe or file is passed as it is. */
+void kcon_init(void)
+{
+	int fd = dup(1);
+	if (fd < 0) return;
+	out_fd = fd;
+	/* at a terminal, the host's own messages go to a file, not into the console */
+	if (isatty(out_fd)) {
+		const char *log = getenv("LIBEROXS_HOSTLOG") ? getenv("LIBEROXS_HOSTLOG") : "build/liberoxs.log";
+		int lf = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (lf >= 0) {
+			dprintf(out_fd, "liberoxs: starting Windows (about a minute and a half); the host's messages go to %s\r\n", log);
+			dup2(lf, 2);
+			close(lf);
+		}
+	}
+	dup2(2, 1);
+	if (!isatty(0) || tcgetattr(0, &saved)) return;
+	struct termios t = saved;
+	cfmakeraw(&t);
+	t.c_oflag |= OPOST | ONLCR;	/* the host's own messages still end lines */
+	t.c_lflag |= ISIG;
+	if (tcsetattr(0, TCSANOW, &t)) return;
+	raw = 1;
+	atexit(restore);
+}
+
+/* from the console's first read on, Ctrl+C is Windows's; Ctrl+] stops the host */
+static void make_raw(void)
+{
+	if (raw != 1) return;
+	struct termios t;
+	if (tcgetattr(0, &t)) return;
+	t.c_lflag &= ~ISIG;
+	if (!tcsetattr(0, TCSANOW, &t)) raw = 2;
+	dprintf(out_fd, "liberoxs: the console is ready; Ctrl+] stops liberoxs\r\n");
+}
+
+static const char *command(void)
+{
+	const char *c = getenv("LIBEROXS_RUN");
+	return c && *c ? c : "cmd.exe";
+}
+
+int kcon_wanted(void)
+{
+	const char *c = getenv("LIBEROXS_CONSOLE");
+	return !(c && !strcmp(c, "none"));
+}
+
+int kcon_call(uint64_t *x)
+{
+	static char buf[65536];
+	uint64_t op = x[0], va = x[1], n = x[2];
+	switch (op) {
+	case 1: {	/* write */
+		if (n > sizeof buf) n = sizeof buf;
+		if (!km_rw(va, buf, n, 0)) { x[0] = (uint64_t)-1; return 1; }
+		uint64_t done = 0;
+		while (done < n) {
+			ssize_t w = write(out_fd, buf + done, n - done);
+			if (w < 0) { if (errno == EINTR) continue; break; }
+			done += (uint64_t)w;
+		}
+		x[0] = done;
+		return 1;
+	}
+	case 2: {	/* read, without waiting */
+		static int eof, quit;
+		make_raw();
+		if (quit) {
+			restore();
+			dprintf(out_fd, "\r\nliberoxs: stopped with Ctrl+]\r\n");
+			kcon_exit_code = 130;
+			return 0;
+		}
+		if (eof) { x[0] = (uint64_t)-1; return 1; }
+		if (n > sizeof buf) n = sizeof buf;
+		int fl = fcntl(0, F_GETFL);
+		fcntl(0, F_SETFL, fl | O_NONBLOCK);
+		ssize_t r = read(0, buf, n);
+		fcntl(0, F_SETFL, fl);
+		if (r == 0) { eof = 1; x[0] = (uint64_t)-1; return 1; }
+		if (r < 0) { x[0] = 0; return 1; }
+		char *q = raw ? memchr(buf, 0x1D, (size_t)r) : NULL;	/* Ctrl+] */
+		if (q) {
+			quit = 1;
+			if (q == buf) return kcon_call(x);	/* stop now */
+			r = q - buf;	/* the keys before it first; stop at the next read */
+		}
+		if (!km_rw(va, buf, (uint64_t)r, 1)) { x[0] = (uint64_t)-1; return 1; }	/* the keys are lost: rare */
+		x[0] = (uint64_t)r;
+		return 1;
+	}
+	case 3: {	/* size */
+		struct winsize ws;
+		if (ioctl(out_fd, TIOCGWINSZ, &ws) || !ws.ws_col) { ws.ws_col = 80; ws.ws_row = 25; }
+		x[0] = ws.ws_col;
+		x[1] = ws.ws_row;
+		return 1;
+	}
+	case 4: {	/* the command, in UTF-16 (ASCII only for now) */
+		const char *c = command();
+		uint64_t len = strlen(c), max = n / 2;
+		if (!max) { x[0] = len; return 1; }
+		if (len > max - 1) len = max - 1;
+		uint16_t w[1024];
+		if (len > 1023) len = 1023;
+		for (uint64_t i = 0; i < len; i++) w[i] = (uint8_t)c[i];
+		w[len] = 0;
+		x[0] = km_rw(va, w, (len + 1) * 2, 1) ? len : (uint64_t)-1;
+		return 1;
+	}
+	case 5:	/* done */
+		restore();
+		fflush(stdout);
+		dprintf(isatty(out_fd) ? out_fd : 2, "\r\nliberoxs: %s exited with code %llu\r\n", command(), (unsigned long long)(uint32_t)va);
+		kcon_exit_code = (int)(uint32_t)va;
+		return 0;
+	}
+	x[0] = (uint64_t)-1;
+	return 1;
+}
+
+int kcon_exit_code = -1;
+
+/* ---- the hive: winlogon's first-boot command (SYSTEM\Setup\CmdLine) ---- */
+
+static uint8_t *hcell(uint8_t *h, uint64_t n, uint32_t off, uint32_t *size)
+{
+	uint64_t o = 4096ULL + off;
+	if (o + 4 > n) return NULL;
+	int32_t s;
+	memcpy(&s, h + o, 4);
+	if (s >= 0 || o + (uint64_t)(-s) > n) return NULL;	/* free, or past the end */
+	if (size) *size = (uint32_t)(-s) - 4;
+	return h + o + 4;
+}
+
+static int name_is(const uint8_t *p, unsigned len, int ascii, const char *want)
+{
+	size_t wl = strlen(want);
+	if (ascii) {
+		if (len != wl) return 0;
+		for (unsigned i = 0; i < len; i++) if ((p[i] | 0x20) != (want[i] | 0x20)) return 0;
+	} else {
+		if (len != wl * 2) return 0;
+		for (unsigned i = 0; i < wl; i++) if (p[2 * i + 1] || (p[2 * i] | 0x20) != (want[i] | 0x20)) return 0;
+	}
+	return 1;
+}
+
+/* the subkey of the key cell nk called name; 0 if none (lf/lh/li/ri lists) */
+static uint32_t subkey_in(uint8_t *h, uint64_t n, uint32_t list, const char *name)
+{
+	uint8_t *l = hcell(h, n, list, NULL);
+	if (!l) return 0;
+	uint16_t cnt;
+	memcpy(&cnt, l + 2, 2);
+	for (unsigned i = 0; i < cnt; i++) {
+		uint32_t o;
+		if (l[0] == 'l' && (l[1] == 'f' || l[1] == 'h')) memcpy(&o, l + 4 + 8 * i, 4);
+		else if (l[0] == 'l' || l[0] == 'r') memcpy(&o, l + 4 + 4 * i, 4);
+		else return 0;
+		if (l[0] == 'r') { uint32_t r = subkey_in(h, n, o, name); if (r) return r; continue; }
+		uint8_t *k = hcell(h, n, o, NULL);
+		if (!k || k[0] != 'n' || k[1] != 'k') continue;
+		uint16_t fl, nl;
+		memcpy(&fl, k + 2, 2);
+		memcpy(&nl, k + 0x48, 2);
+		if (name_is(k + 0x4c, nl, fl & 0x20, name)) return o;
+	}
+	return 0;
+}
+
+static uint32_t subkey(uint8_t *h, uint64_t n, uint32_t nk, const char *name)
+{
+	uint8_t *k = hcell(h, n, nk, NULL);
+	if (!k) return 0;
+	uint32_t cnt, list;
+	memcpy(&cnt, k + 0x14, 4);
+	memcpy(&list, k + 0x1c, 4);
+	return cnt ? subkey_in(h, n, list, name) : 0;
+}
+
+int kcon_set_setup_cmdline(void *hive, uint64_t n, const char *value)
+{
+	uint8_t *h = hive;
+	uint32_t root, setup;
+	if (n < 4096 || memcmp(h, "regf", 4)) return 0;
+	memcpy(&root, h + 0x24, 4);
+	if (!(setup = subkey(h, n, root, "Setup"))) return 0;
+	uint8_t *k = hcell(h, n, setup, NULL);
+	uint32_t nval, vlist;
+	memcpy(&nval, k + 0x24, 4);
+	memcpy(&vlist, k + 0x28, 4);
+	uint8_t *vl = hcell(h, n, vlist, NULL);
+	if (!vl) return 0;
+	for (unsigned i = 0; i < nval; i++) {
+		uint32_t vo;
+		memcpy(&vo, vl + 4 * i, 4);
+		uint8_t *v = hcell(h, n, vo, NULL);
+		if (!v || v[0] != 'v' || v[1] != 'k') continue;
+		uint16_t nl, fl;
+		uint32_t dl, doff, type, cap;
+		memcpy(&nl, v + 2, 2);
+		memcpy(&dl, v + 4, 4);
+		memcpy(&doff, v + 8, 4);
+		memcpy(&type, v + 12, 4);
+		memcpy(&fl, v + 16, 2);
+		if (!name_is(v + 0x14, nl, fl & 1, "CmdLine") || (type != 1 && type != 2) || (dl & 0x80000000)) continue;	/* REG_SZ or REG_EXPAND_SZ */
+		uint8_t *d = hcell(h, n, doff, &cap);
+		size_t len = strlen(value);
+		if (!d || (len + 1) * 2 > cap) return 0;	/* no room in its cell */
+		for (size_t j = 0; j <= len; j++) { d[2 * j] = (uint8_t)value[j]; d[2 * j + 1] = 0; }
+		dl = (uint32_t)((len + 1) * 2);
+		memcpy(v + 4, &dl, 4);
+		return 1;
+	}
+	return 0;
+}
