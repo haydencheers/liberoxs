@@ -6,6 +6,8 @@
 #include "kmem.h"
 #include "kemul.h"
 #include "kcon.h"
+#include <sys/time.h>
+#include <time.h>
 #include "ktrap.h"
 #include "kirq.h"
 #include "kuser.h"
@@ -47,6 +49,9 @@ typedef struct {
 		uint64_t Base, Size, Entry;
 		char BaseName[32], FilePath[96], Service[32], Group[48];
 	} Modules[KL_MAX];
+	uint64_t LocalTime;	/* the Mac's local time at start, in 100 ns units since 1601 */
+	uint64_t CounterAtTime;	/* CNTVCT_EL0 at that moment */
+	uint64_t CounterFrequency;	/* its ticks per second (CNTFRQ_EL0 traps in the kernel) */
 } liberoxs_boot;
 
 /* an import no module has: a trap that names it when called (only the kernel's, by index) */
@@ -528,7 +533,16 @@ int main(int argc, char **argv)
 	*ksys_reg(KSYS_ENC(3, 0, 0, 6, 0)) = (2ULL << 20) | (1ULL << 16) | (1ULL << 12) | (1ULL << 8) | (2ULL << 4);	/* ID_AA64ISAR0_EL1 */
 	*ksys_reg(KSYS_ENC(3, 0, 0, 7, 0)) = 5 | (2ULL << 4) | (1ULL << 20) | (0xFULL << 24);	/* ID_AA64MMFR0_EL1 */
 	static liberoxs_boot boot;
-	boot.Version = 5;
+	boot.Version = 6;
+	{	/* the clock: the Mac's local time, as a PC's clock holds it for Windows */
+		struct timeval tv;
+		struct tm tm;
+		gettimeofday(&tv, NULL);
+		__asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(boot.CounterAtTime));
+		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(boot.CounterFrequency));
+		localtime_r(&tv.tv_sec, &tm);
+		boot.LocalTime = ((uint64_t)(tv.tv_sec + tm.tm_gmtoff) + 11644473600ULL) * 10000000ULL + (uint64_t)tv.tv_usec * 10;
+	}
 	/* the boot disk (LIBEROXS_DISK, else the stock build's image; LIBEROXS_DISK=none for none),
 	 * whose Windows volume goes into RAM as a boot loader's RAM disk does */
 	char outdir[1024], default_disk[1100];

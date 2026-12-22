@@ -7,6 +7,7 @@
 
 #include <ntoskrnl.h>
 #include <libernt/hal/halext.h>
+#include <libernt/hal/halrtc.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -14,7 +15,7 @@
 volatile ULONG64 KiLiberoxsDaif = 0x3C0;
 volatile LONG KiLiberoxsIrqWaiting;
 
-/* What the host tells the kernel. Version 5. Keep in step with host/kstart.c and host/kmem.h. */
+/* What the host tells the kernel. Version 6. Keep in step with host/kstart.c and host/kmem.h. */
 #define LIBEROXS_MAX_MODULES 16
 #define LIBEROXS_NAME_CHARS 160
 
@@ -59,6 +60,9 @@ typedef struct _LIBEROXS_BOOT
         CHAR Service[32];   /* the key under Services; empty for the HAL */
         CHAR Group[48];
     } Modules[LIBEROXS_MAX_MODULES];
+    ULONG64 LocalTime;      /* the Mac's local time at start, in 100 ns units since 1601 */
+    ULONG64 CounterAtTime;  /* CNTVCT_EL0 at that moment */
+    ULONG64 CounterFrequency; /* its ticks per second (CNTFRQ_EL0 traps here) */
 } LIBEROXS_BOOT, *PLIBEROXS_BOOT;
 
 enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS, LIBEROXS_RAM_REGISTRY,
@@ -137,7 +141,43 @@ static VOID LiberoxsIcSendSgi(_In_ KAFFINITY Targets, _In_ ULONG SgiId)
 }
 static VOID LiberoxsIcInitializeProcessor(_In_ ULONG ProcessorNumber) { UNREFERENCED_PARAMETER(ProcessorNumber); }
 static BOOLEAN LiberoxsIcPhase0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock) { UNREFERENCED_PARAMETER(LoaderBlock); return TRUE; }
-static BOOLEAN LiberoxsIcPhase1Mmio(VOID) { return TRUE; }
+/*
+ * The real-time clock: the Mac's local time at start (as a PC's clock holds
+ * local time for Windows), moved on by the CPU's counter, which runs here.
+ * Setting it is not supported: the Mac's clock is the Mac's.
+ */
+static ULONG64 LiberoxsLocalTime;
+static ULONG64 LiberoxsCounterAtTime;
+static ULONG64 LiberoxsCounterFrequency;
+
+static
+NTSTATUS
+NTAPI
+LiberoxsClockQuery(_Out_ PTIME_FIELDS TimeFields)
+{
+    ULONG64 Frequency = LiberoxsCounterFrequency;
+    ULONG64 Elapsed = ARM64_READ_SYSREG(CNTVCT_EL0) - LiberoxsCounterAtTime;
+    LARGE_INTEGER Now;
+
+    if (LiberoxsLocalTime == 0 || Frequency == 0)
+        return STATUS_UNSUCCESSFUL;
+    Now.QuadPart = (LONGLONG)(LiberoxsLocalTime + (Elapsed / Frequency) * 10000000ULL +
+                              (Elapsed % Frequency) * 10000000ULL / Frequency);
+    RtlTimeToTimeFields(&Now, TimeFields);
+    return STATUS_SUCCESS;
+}
+
+static const HAL_ARM64_REAL_TIME_CLOCK LiberoxsClock = { "liberoxs host (the Mac's local time)", LiberoxsClockQuery, NULL };
+
+/* phase 1, at PASSIVE_LEVEL: a good time to give the HAL its clock too */
+static BOOLEAN LiberoxsIcPhase1Mmio(VOID)
+{
+    NTSTATUS Status = HalArm64RegisterRealTimeClock(&LiberoxsClock);
+
+    if (!NT_SUCCESS(Status))
+        DbgPrint("liberoxs: the clock was not registered (0x%08lx)\n", Status);
+    return TRUE;
+}
 
 static const HAL_ARM64_INTERRUPT_CONTROLLER LiberoxsInterruptController =
 {
@@ -299,11 +339,14 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         LiberoxsLoadOptions[i] = Boot->LoadOptions[i];
     Lpb->LoadOptions = LiberoxsLoadOptions;
 
-    if (Boot->Version != 5)
+    if (Boot->Version != 6)
     {
-        DbgPrint("liberoxs: the host speaks version %lu, the kernel 5\n", Boot->Version);
-        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 5, 0);
+        DbgPrint("liberoxs: the host speaks version %lu, the kernel 6\n", Boot->Version);
+        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 6, 0);
     }
+    LiberoxsLocalTime = Boot->LocalTime;
+    LiberoxsCounterAtTime = Boot->CounterAtTime;
+    LiberoxsCounterFrequency = Boot->CounterFrequency;
     LiberoxsAddModules(Lpb, Boot);
     LiberoxsLoaderExtension.Size = sizeof(LiberoxsLoaderExtension);
     Lpb->Extension = &LiberoxsLoaderExtension;

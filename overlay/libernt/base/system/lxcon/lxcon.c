@@ -72,7 +72,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
 {
     typedef HRESULT (WINAPI *CreateFn)(COORD, HANDLE, HANDLE, DWORD, HPCON *);
     typedef void (WINAPI *CloseFn)(HPCON);
-    static WCHAR command[1024];
+    static WCHAR command[32768];    /* Windows' longest command line, and its 0 */
     static char keys[4096];
     HANDLE inputRead = NULL, inputWrite = NULL, outputWrite = NULL, reader;
     STARTUPINFOEXW startup = { { sizeof(startup) } };
@@ -87,13 +87,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
     CreateFn create = (CreateFn)(PVOID)GetProcAddress(kernel32, "CreatePseudoConsole");
     CloseFn close = (CloseFn)(PVOID)GetProcAddress(kernel32, "ClosePseudoConsole");
 
-    /* the host writes these buffers through the page tables: touch them first */
-    command[0] = 0;
+    /* the host writes these buffers through the page tables: touch every page first */
+    for (length = 0; length < ARRAYSIZE(command); length += 2048)
+        command[length] = 0;
+    length = 0;
     keys[0] = 0;
     size.X = (SHORT)host(HOST_SIZE, 0, 0, &rows);
     size.Y = (SHORT)rows;
-    if (host(HOST_COMMAND, (ULONG64)command, sizeof(command), NULL) <= 0)
+    switch ((LONG64)host(HOST_COMMAND, (ULONG64)command, sizeof(command), NULL))
+    {
+    case 0:
         lstrcpyW(command, L"cmd.exe");
+        break;
+    case -1:
+        say("lxcon: the host could not give the command\r\n");
+        goto done;
+    }
 
     if (!create || !close)
     {

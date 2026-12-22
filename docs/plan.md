@@ -8,6 +8,27 @@ Background: `brainstorm.md` (how it works), `foundation.md` (why LiberNT),
 Apple Silicon, Windows programs running in a kernel-less Hypervisor.framework
 VM, the same hybrid as linoxs.
 
+## Goals
+
+- **Aim for closer macOS integration than linoxs** (owner, 22 Dec 2026).
+  What that could mean, roughly from easiest to hardest (estimates):
+  1. Terminal: Windows command-line programs run in the Mac terminal. Done (R4).
+  2. Files: Mac folders as Windows drives (4.4), so Windows tools work on
+     the real files without copying.
+  3. Clipboard, environment variables and the current folder shared both
+     ways, so `tools/liberoxs dir` in a Mac folder lists that folder (4.8, 7.3).
+  4. Networking: the Mac's own connections, VPN and DNS (7.1).
+  5. Each Windows program's windows as real Mac windows, each in the Dock,
+     like Parallels' Coherence or CrossOver (6.3, 7.4). By far the biggest job.
+- **Preserve Windows behaviour as much as possible** (owner, earlier). This
+  pulls against integration in places; networking is the clearest case: a
+  separate computer behind a router keeps Windows' behaviour, while using the
+  Mac's connections directly is integrated but less like real Windows.
+- **The rule between the two** (owner, 22 Dec 2026): keep Windows'
+  behaviour inside the system and integrate at the edges (files, terminal,
+  clipboard, later windows). Networking stays a separate computer behind a
+  router for now, revisited later.
+
 ## Where things stand
 
 **22 Dec 2026, night.** R4's command line works: `tools/liberoxs` starts
@@ -75,14 +96,112 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   next start is not yet checked. The SYSTEM hive still comes from the build
   each start, so registry changes there do not stay.
 
+**22 Dec 2026, later still: start-up time.**
+
+- `cmd /c exit 0` from start to exit: 94 s → about 17 s (M4 Pro, one run
+  each step) [V]. A session with three commands: about 23 s [V]. The 32
+  console tests: 15 min → 3.4 min [V].
+- Where the time went [V]: about 80% was macOS delivering signals. The host
+  mirrors the kernel's memory 16 KiB at a time (four 4 KiB pages), and only a
+  group whose four pages are all mapped, in four contiguous, aligned frames;
+  every other access is done one by one through a signal (36 million per
+  start). The rest was the interrupt mask: every DAIF access traps at EL0
+  (3.6 million per start).
+- LiberNT patch 0013 (memory manager, all under `LIBEROXS`): section pages go
+  next to their group's other pages; a group's committed zero pages are made
+  and mapped together; I/O, MDL and contiguous mappings start at the same
+  place in a group as their first frame; large system PTE ranges start on a
+  group; pool page runs and kernel heap commits cover whole groups. One-by-one
+  accesses: 36 million → 5 million.
+- LiberNT patch 0014: where IRQL changes (`HalSetGicPriorityMask`,
+  `KiShouldDeliverApcOnLower`, the HAL's interrupt-state lock), DAIF is read
+  and written in kernel memory (`KiLiberoxsDaif`, overlay `lxdaif.h`), which
+  is also where the host keeps it; while an interrupt waits, the kernel's next
+  unmask uses the real instruction, so the host gets to deliver it. The
+  instruction-cache loop after a program's instruction fault is dropped: every
+  VM entry invalidates the whole I-cache. Traps: 3.6 million → 0.55 million.
+- What is left: 5 million one-by-one accesses (half `memcpy` into session and
+  image memory), about 0.55 million traps, about 290,000 mirror changes.
+  `LIBEROXS_SHOWMISSING=1` and the end-of-run report say where.
+- The kept disk works: a file written in one run is there in the next [V].
+- Console tests again (4.5): 31 of 32 pass [V]. The earlier failures in
+  `ConsoleCtrlCRead`, `ConsoleInsertMode` and `PseudoConsoleCtrlC` are gone;
+  they were probably timing (the system was 5 times slower). Four tests
+  (`ConsoleCP`, `ConsoleCommandHistory`, `GetNumberOfConsoleMouseButtons`,
+  `PseudoConsoleDuplexPipe`) print nothing to our console because they call
+  `FreeConsole`/`AllocConsole`; with output to a file they pass. Left:
+  `ConsoleVirtualTerminal`, 2 failures, both bracketed paste through the
+  console window and the clipboard, a ReactOS-only GUI path; not compared
+  with QEMU yet.
+- Noticed: Windows' clock starts at 3 Jan 2026, not the Mac's date.
+
+**22 Dec 2026, evening: the clock, kernel32 tests, and a Mac crash.**
+
+- **The Mac crashed (a kernel panic, 15:12) while liberoxs ran tests [V].**
+  The report names `kstart`; macOS's page-table monitor (SPTM) refused to
+  map a page into the VM (`VIOLATION_ILLEGAL_MAPPING_TYPE`, address
+  `0xa8774000`, inside the VM's RAM). An ordinary program should never be
+  able to do this, so it is also a macOS bug: documented here, not reported.
+  The likely cause [I]: the host showed some RAM pages to itself as code
+  (mirrors of kernel memory could be executable, and they were shared views
+  of the same RAM the VM uses); macOS keeps one type per physical page and
+  stops the Mac when a page typed as code is mapped into a VM.
+  **The guard (host/kmem.c):** a view of RAM is never executable. Kernel
+  code outside the boot images runs from a private copy (`copy_code`), which
+  the VM cannot reach; a write through the copy's address removes it, as
+  does a TLBI. The boot images still run from RAM, but LiberNT never frees
+  them (`MiMemoryTypeIsFree` in `ntos/mm/nt/ntinit.c`), so no program gets
+  their pages. Checked: `cmd /c "echo ok & exit 5"` gives exit 5 in 18.4 s,
+  as fast as before, with 26,124 copies and no executable views [V]. Not
+  proved: the crash was rare (once in many hours), so one clean run shows
+  the guard works, not that the cause is gone.
+- **The clock [V]:** the host passes the Mac's local time and the CPU
+  counter at start (boot block version 6); `liberoxs.c` registers them as
+  the HAL's real-time clock. Windows showed 14:22:42 when the Mac said
+  14:22:43. On the way: `;` starts a comment in the Mac's assembler, so
+  `"isb; mrs ..."` silently dropped the `mrs`; and only `DPRINT1` reaches the
+  log the host shows, not plain `DbgPrint`.
+- **Long commands:** `tools/liberoxs` took 1,023 characters and cut the
+  rest; now up to Windows' 32,767, and longer is an error, not a cut.
+- **`TPIDR_EL0` [V, fix not yet tested]:** `Arm64ThreadIdRegister` failed 16
+  of 44: a thread's `TPIDR_EL0` leaked into the next. The kernel's context
+  switch saves it with ordinary instructions, which here act on the Mac
+  thread's register, and the VM has its own; the host copied neither way.
+  Now `host/kuser.c` copies it into the VM on entry and back on every exit.
+- **The rest of `kernel32_apitest` (4.5), 302 tests [V]:** 252 ran; 223
+  clean; 26 with some failures; 4 hang (`JobObjectUI`,
+  `ProcessMitigationPolicy`, `ThreadPowerThrottling`, `ReadFile`); about 50
+  after `ReadFile` in its group not run yet. Sorted so far:
+  - Our setup, not bugs: `GetVolumeInformation` (expects `C:`; we have only
+    `X:`), very likely `GetDriveType`, `GetComputerNameEx` (no host name in
+    the registry), the disk tests (`DiskAttributes`,
+    `DiskSignatureCollision`, `DeviceIoControl`: a RAM disk, not a real
+    one), `SystemFirmware`/`SystemFirmwareAcpi` (no firmware tables), and
+    probably `GetCurrentDirectory`, `GetTempPath2`, `NumaApis` (paths that
+    do not exist on our disk). To confirm against LiberNT in QEMU.
+  - Ours: `Arm64ThreadIdRegister` (above). `ProcessAddressSpaceIsolation`
+    started only 13 of 300 processes (isolation itself held: no process saw
+    another's data); likely the 512 MB of RAM, error code not seen yet.
+  - Not looked at yet: `FindFiles` (46 of 387), `EmulatedProcess`,
+    `FileIoOverlappedRange`, `GetFinalPathNameByHandle`,
+    `ProcessIdToSessionId`, `ProcessorFeatures`, `ProgramFilesShortName`,
+    `CreateSymbolicLinkDevMode`, the three `Wer*` tests.
+
 **Next session starts here.**
 
-1. Check the kept disk: write a file, start again, read it.
-2. The console test failures: compare with LiberNT in QEMU, then fix what
-   liberoxs causes; run the rest of `kernel32_apitest` (334 tests) in groups.
-3. Results without escape codes when the output is not a terminal.
-4. A Mac folder as a drive (4.4); start-up time (90 s to the prompt).
-5. Named environments (4.6), after 4.4.
+1. Test the `TPIDR_EL0` fix (`Arm64ThreadIdRegister` alone).
+2. Run the ~50 kernel32 tests after `ReadFile`; why the 4 hang.
+3. Compare the failing tests with LiberNT in QEMU to split ours from
+   upstream's; `ProcessAddressSpaceIsolation`'s error code.
+4. `ConsoleVirtualTerminal`'s paste: compare with LiberNT in QEMU.
+5. Results without escape codes when the output is not a terminal.
+6. A Mac folder as a drive (4.4); named environments (4.6) after it.
+7. More start-up time if it matters: the remaining one-by-one accesses
+   (session memory, image loading), the remaining traps, keeping mirrors
+   across address-space switches.
+
+Long test runs: one group at a time, each with a time limit; a test that
+hangs holds its group until the limit.
 
 ## R1: the kernel starts in a macOS process
 
@@ -157,7 +276,8 @@ LiberNT's own console tests pass.
 | 4.4 | Sharing a Mac folder as a drive | Claude | 4.1 | to do |
 | 4.6 | Named environments: each a named APFS clone of the base disk image (for example `~/.liberoxs/envs/<name>/disk.img`), with an optional setup folder or script run on first boot and a small config (start command, shared Mac folder, memory); commands like `liberoxs env new/reset/rm` and `liberoxs run --env <name>`. No layers: a rebuilt base image does not reach existing environments (a disk layered on a read-only base would, later, if needed) | Claude | 4.3, 4.4 | to do |
 | 4.7 | Layered environments (later, if needed): like a container image, an environment is a stack of layers (files plus registry changes) over a read-only LiberNT base, so a rebuilt base reaches every environment and layers (a tool set, a configuration) can be shared between environments. Our own layers only: Windows container images are Microsoft's files, licensed for Windows hosts, and against LiberNT's clean-room practice | Claude | 4.6 | idea |
-| 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | to do |
+| 4.8 | Environment variables and the current folder from the Mac: `tools/liberoxs <command>` in a Mac folder runs in that folder (as a drive from 4.4) with the Mac's variables passed in | Claude | 4.4 | to do |
+| 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | doing: console 31/32; kernel32 223 of 252 clean |
 
 ## R5: x64 programs
 

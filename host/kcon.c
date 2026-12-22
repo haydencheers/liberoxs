@@ -146,12 +146,19 @@ int kcon_call(uint64_t *x)
 		const char *c = command();
 		uint64_t len = strlen(c), max = n / 2;
 		if (!max) { x[0] = len; return 1; }
-		if (len > max - 1) len = max - 1;
+		if (len > max - 1) {	/* longer than lxcon's buffer (Windows' limit): say so, never cut it */
+			fprintf(stderr, "liberoxs: the command is %llu characters; Windows takes at most %llu\n",
+				(unsigned long long)len, (unsigned long long)(max - 1));
+			x[0] = (uint64_t)-1;
+			return 1;
+		}
 		uint16_t w[1024];
-		if (len > 1023) len = 1023;
-		for (uint64_t i = 0; i < len; i++) w[i] = (uint8_t)c[i];
-		w[len] = 0;
-		x[0] = km_rw(va, w, (len + 1) * 2, 1) ? len : (uint64_t)-1;
+		for (uint64_t at = 0; at <= len; at += 1024) {	/* the text and its 0, a piece at a time */
+			uint64_t k = len + 1 - at < 1024 ? len + 1 - at : 1024;
+			for (uint64_t i = 0; i < k; i++) w[i] = at + i < len ? (uint8_t)c[at + i] : 0;
+			if (!km_rw(va + at * 2, w, k * 2, 1)) { x[0] = (uint64_t)-1; return 1; }
+		}
+		x[0] = len;
 		return 1;
 	}
 	case 5:	/* done */

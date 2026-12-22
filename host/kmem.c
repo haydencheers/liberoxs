@@ -145,6 +145,7 @@ static void set_add(uint64_t a, uint64_t base)
 }
 #define WHY(...) do { if (km_explain) snprintf(km_why, sizeof km_why, __VA_ARGS__); else strcpy(km_why, "-"); } while (0)
 static int in_reserve(uint64_t g);
+static void drop(uint64_t g);
 /* where scattered groups are: accesses per 1 GiB of address space (km_region_report) */
 static struct { uint64_t r; long n; } regions[256];
 static void km_note_region(uint64_t va)
@@ -170,6 +171,12 @@ static int set_has(uint64_t a)
 {
 	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
 		if (set[h] == a) return 1;
+	return 0;
+}
+static int set_is_copy(uint64_t a)	/* a private copy of code (copy_code), not a view of RAM */
+{
+	for (uint32_t h = hash(a); set[h]; h = (h + 1) & (NSET - 1))
+		if (set[h] == a) return sbase[h] == ~0ULL;
 	return 0;
 }
 static int set_del(uint64_t a)
@@ -272,29 +279,41 @@ int km_check(const char **what, uint64_t *where)
 }
 
 /*
- * Code in four pages that are not neighbours in RAM (a driver the kernel loaded
- * from disk): macOS can only show 16 KiB of one place, and code cannot be run
- * access by access. When the kernel's tables make all four pages read-only and
- * executable, a copy is as good: nothing may write them through this address,
- * and changing the tables means a TLBI, which removes the copy.
+ * Code the kernel runs (outside the boot images) runs from a private copy,
+ * never from a view of RAM: RAM is also the VM's memory, and macOS must never
+ * see a page of it as code. It keeps a type for each physical page, and a page
+ * a process may run as code that the VM then touches is a page it refuses to
+ * map, by stopping the whole Mac (a kernel panic, 22 Dec 2026). The boot
+ * images are the one exception: they run from RAM, but the kernel never frees
+ * them, so no program gets their pages.
+ *
+ * The copy holds all four pages of the group as they are now. Nothing writes
+ * them through this address without a fault (the copy is read and execute
+ * only), and that fault removes the copy (km_fault); changing the kernel's
+ * tables means a TLBI, which removes it too. A write through another address
+ * leaves the copy behind; for code that is the kernel patching itself, which
+ * it does not do here.
  * Returns 1 when the copy is in place, -1 when it cannot be used.
  */
-static int copy_code(uint64_t g, uint64_t **e, uint64_t *frames, int seen)
+static int copy_code(uint64_t g, uint64_t va)
 {
+	uint64_t frames[4];
 	for (int i = 0; i < 4; i++) {
-		uint64_t pa;
-		if (i >= seen || !e[i]) {
-			e[i] = walk(g + i * 4096ULL, &pa);
-			if (!e[i]) return -1;
-			frames[i] = pa;
-		}
-		if (!is_ram(frames[i] >> 12)) return -1;
-		if (!(*e[i] & KM_READONLY) || (*e[i] & KM_SW_WRITE) || (*e[i] & KM_PXN)) return -1;
+		uint64_t pa, *e = walk(g + i * 4096ULL, &pa);
+		if (!e || !is_ram(pa >> 12)) return -1;	/* a page that is not there must still fault */
+		if (g + i * 4096ULL == (va & ~4095ULL) && (*e & KM_PXN)) return -1;	/* not code: the kernel's fault */
+		frames[i] = pa;
 	}
-	void *at = mmap((void *)g, G16, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+	int ours = set_has(g) || in_reserve(g);
+	void *at;
+	if (ours) at = mmap((void *)g, G16, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+	else {	/* never over the host's own memory */
+		mach_vm_address_t a = g;
+		at = mach_vm_allocate(mach_task_self(), &a, G16, VM_FLAGS_FIXED) == KERN_SUCCESS ? (void *)a : MAP_FAILED;
+	}
 	if (at != (void *)g) return -1;
 	for (int i = 0; i < 4; i++) memcpy((uint8_t *)g + i * 4096, km_va(frames[i] >> 12), 4096);
-	if (mprotect((void *)g, G16, PROT_READ | PROT_EXEC)) { munmap((void *)g, G16); return -1; }
+	if (mprotect((void *)g, G16, PROT_READ | PROT_EXEC)) { drop(g); set_del(g); return -1; }
 	set_add(g, ~0ULL);
 	km_stats.mirrored++;
 	km_stats.copies++;
@@ -305,10 +324,19 @@ int km_fault(uint64_t va, int write, int exec)
 {
 	uint64_t g = va & ~(G16 - 1), base = 0, frames[4] = { 0 };
 	uint64_t *e[4];
-	int copied;
-	int valid = 0, prot = VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE;
+	int valid = 0, prot = VM_PROT_READ | VM_PROT_WRITE;	/* never VM_PROT_EXECUTE: see copy_code */
 	km_why[0] = 0;
 	if (in_fixed(va)) { WHY( "an access the protections forbid"); return 0; }
+	if (exec) {	/* code: from a private copy only (copy_code says why) */
+		if (copy_code(g, va) > 0) return 1;
+		WHY( "running code at 0x%llx, which cannot be copied", (unsigned long long)va);
+		return 0;
+	}
+	if (write && set_is_copy(g)) {	/* the copy would be out of date: gone, and the access as for any group */
+		drop(g);
+		set_del(g);
+		km_stats.unmirrored++;
+	}
 	for (int i = 0; i < 4; i++) {
 		uint64_t pa;
 		e[i] = walk(g + i * 4096ULL, &pa);
@@ -317,7 +345,6 @@ int km_fault(uint64_t va, int write, int exec)
 		if (!valid) base = pa - i * 4096ULL;
 		frames[i] = pa;
 		if (pa != want || pa - i * 4096ULL != base || !is_ram(pa >> 12)) {
-			if (exec && (copied = copy_code(g, e, frames, i)) >= 0) return copied;
 			/* not four neighbours: this group's accesses are done one by one */
 			WHY( "16 KiB at 0x%llx: page %d is at physical 0x%llx (entry 0x%llx), not next to the others",
 				 (unsigned long long)g, i, (unsigned long long)pa, (unsigned long long)*e[i]);
@@ -368,29 +395,13 @@ int km_fault(uint64_t va, int write, int exec)
 		for (int i = 0; i < 4; i++)
 			if (e[i] && (*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { *e[i] &= ~KM_READONLY; km_stats.dirtied++; }
 	}
-	/* macOS gives the 16 KiB one protection: writable only if all four pages
-	 * are; executable if the page being run is (a group can hold the end of a
-	 * driver's code and the start of its data, and running data the kernel
-	 * would not run does no harm here) */
-	for (int i = 0; i < 4; i++) {
-		if (!e[i]) continue;
-		if (*e[i] & KM_READONLY) prot &= ~VM_PROT_WRITE;
-		if ((*e[i] & KM_PXN) && !exec) prot &= ~VM_PROT_EXECUTE;
-	}
-	if (exec && (*mine & KM_PXN)) {
-		WHY( "running code at 0x%llx, which is not executable", (unsigned long long)va);
-		return 0;
-	}
+	/* macOS gives the 16 KiB one protection: writable only if all four pages are */
+	for (int i = 0; i < 4; i++)
+		if (e[i] && (*e[i] & KM_READONLY)) prot &= ~VM_PROT_WRITE;
 	if (write && !(prot & VM_PROT_WRITE)) {
 		/* this page may be written but a neighbour may not: this access by hand */
 		km_stats.split++;
 		return km_xlate(va, write) ? 2 : 0;
-	}
-	/* macOS will not map memory writable and executable at once: what the
-	 * access needs now, and the other way round when the next access needs that */
-	if ((prot & VM_PROT_WRITE) && (prot & VM_PROT_EXECUTE)) {
-		prot &= exec ? ~VM_PROT_WRITE : ~VM_PROT_EXECUTE;
-		km_stats.flips++;
 	}
 	/* replace only a mirror of ours: a program's addresses (and the system
 	 * space) can be where macOS put the host's own memory, which stays */
