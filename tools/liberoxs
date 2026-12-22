@@ -7,6 +7,9 @@
 #   tools/liberoxs --fresh [...]    start again from the built disk image
 #   tools/liberoxs --share DIR [...]  the Mac folder DIR as drive M: (read and
 #                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
+#   tools/liberoxs --desktop        the Windows desktop (explorer) in a Mac window;
+#                                   --window [program] for one program in it.
+#                                   Closing the window ends the run.
 # Windows's disk (X:) keeps its changes in build/disk.img, a copy of the built
 # image made the first time. Keys typed while Windows starts are kept. Ctrl+]
 # stops liberoxs at any time (changes not yet written may then be lost).
@@ -17,6 +20,8 @@ disk=$here/build/disk.img
 while :; do
 	case $1 in
 	--fresh) shift; rm -f "$disk" ;;
+	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; set -- explorer.exe "$@" ;;
+	--window) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI ;;
 	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }
 		LIBEROXS_SHARE=$2; export LIBEROXS_SHARE; shift 2 ;;
 	*) break ;;

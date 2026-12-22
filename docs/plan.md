@@ -291,9 +291,14 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 **Next session starts here.**
 
-0. GUI speed, next step if it is still not smooth by hand: keep user
-   mirrors across address-space switches (or switch less), then the items
-   above. Start the full desktop (explorer) instead of one program.
+0. R6's exit test passes headless (Notepad and File Explorer open, take
+   keys and the mouse, redraw) [V]; by hand in the window to confirm.
+   Then: GUI speed if not smooth by hand (keep user mirrors across
+   address-space switches, or switch less); a real logon (winlogon and a
+   user profile, R7) instead of explorer as SYSTEM, which should bring the
+   wallpaper and theme; the screen size following the window.
+   Test driver: `LIBEROXS_SCRIPT="wait 35; dclick X Y; type text; drag X Y X2 Y2;
+   shot name"` (pixels; `shot` saves build/NAME.bmp).
 
 1. The Mac-folder drive, second version: one record per file shared by its
    opens, so sharing modes (`IoCheckShareAccess`) and byte-range locks
@@ -400,6 +405,7 @@ and mouse input, and redraw correctly.
 |---|---|---|---|---|
 | 6.1 | A display driver that draws to a shared buffer shown in a macOS window (Metal), like linoxs's Wayland proxy | Claude | R4 | started 22 Dec 2026: no new driver needed. The host puts a 1024x768 framebuffer in RAM and the kernel describes it as the firmware's (UEFI GOP); LiberNT's own Basic Display driver and win32k draw into it. `LIBEROXS_GUI=1 tools/liberoxs notepad.exe` draws Notepad, saved as a picture at the end of the run (`docs/first-screen.png`) [V]. The Mac window: `build/lxview` (host/lxview.m), a separate small Mac app the host starts; the host copies the screen into memory shared with it about 60 times a second; closing the window ends the run [V: Notepad shown]. `LIBEROXS_GUI=headless` for no window |
 | 6.2 | Keyboard and mouse from macOS into the Windows input queue | Claude | 6.1 | first version 22 Dec 2026: lxview sends keys (as PC scan codes, US positions; Command and Control both Ctrl, Option Alt) and the mouse (absolute) over its socket; the kernel's input driver (overlay `lxinput.c`, patch 0018) announces a keyboard and a mouse the way win32k finds them (device interfaces) and polls the host every 8 ms (`brk #0x5eca`). Typing [V] (`LIBEROXS_TYPE=text` types into Windows, `docs/first-typing.png`); the mouse to be tried by hand |
+| 6.2a | The whole desktop | Claude | 6.2 | first version 22 Dec 2026: `tools/liberoxs --desktop` starts explorer.exe in the Mac window: desktop icons, taskbar and clock; double-clicking This PC opens File Explorer, double-clicking the drive opens it, and a window dragged by its title bar redraws the desktop behind it (`docs/first-desktop.png`) [V, headless, by `LIBEROXS_SCRIPT`]. `--window PROGRAM` for one program in the window. Differs from LiberNT in QEMU: no wallpaper, File Explorer light with a dark column header and status bar (QEMU: all dark), a list instead of tiles; very likely because liberoxs runs explorer as SYSTEM without a user profile or logon, not drawing faults [I: not yet proved] |
 | 6.3 | One window first; each Windows top-level window as its own macOS window later | Claude, owner decides | 6.2 | to do |
 | 6.4 | GPU acceleration (LiberNT's D3D path to Metal) | Claude | 6.3 | idea |
 

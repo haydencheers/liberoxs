@@ -76,9 +76,48 @@ static void queue_event(input_event e)
 
 /* LIBEROXS_TYPE=text: typed into Windows LIBEROXS_TYPE_AFTER seconds (default 40)
  * after start, as key presses: a test of the input path without a person */
-static void *typist(void *arg)
+/* the set-1 scan code for a character on a US keyboard, and whether it takes shift; 0 for none */
+static uint16_t key_for(char c, int *shift)
 {
 	static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm";
+	static const char plain[] = "-=[];',./\\`", shifted[] = "_+{}:\"<>?|~";
+	static const uint8_t pcode[] = { 0x0C, 0x0D, 0x1A, 0x1B, 0x27, 0x28, 0x33, 0x34, 0x35, 0x2B, 0x29 };
+	static const char shifted_digits[] = "!@#$%^&*(";
+	const char *p;
+	*shift = c >= 'A' && c <= 'Z';
+	if (*shift) c += 32;
+	if (!c) return 0;
+	if ((p = strchr(row1, c))) return 0x10 + (p - row1);
+	if ((p = strchr(row2, c))) return 0x1E + (p - row2);
+	if ((p = strchr(row3, c))) return 0x2C + (p - row3);
+	if (c >= '1' && c <= '9') return 0x02 + (c - '1');
+	if (c == '0') return 0x0B;
+	if (c == ')') { *shift = 1; return 0x0B; }
+	if ((p = strchr(shifted_digits, c))) { *shift = 1; return 0x02 + (p - shifted_digits); }
+	if (c == ' ') return 0x39;
+	if (c == '\n') return 0x1C;
+	if (c == '\t') return 0x0F;
+	if ((p = strchr(plain, c))) return pcode[p - plain];
+	if ((p = strchr(shifted, c))) { *shift = 1; return pcode[p - shifted]; }
+	return 0;
+}
+
+static void type_text(const char *text)
+{
+	for (; *text; text++) {
+		int shift;
+		uint16_t code = key_for(*text, &shift);
+		if (!code) continue;
+		if (shift) queue_event((input_event){ .kind = 1, .code = 0x2A });
+		queue_event((input_event){ .kind = 1, .code = code });
+		queue_event((input_event){ .kind = 1, .code = code, .flags = 1 });
+		if (shift) queue_event((input_event){ .kind = 1, .code = 0x2A, .flags = 1 });
+		usleep(30000);
+	}
+}
+
+static void *typist(void *arg)
+{
 	const char *text = arg, *after = getenv("LIBEROXS_TYPE_AFTER");
 	sleep(after ? atoi(after) : 40);
 	/* what the typing costs, apart from start-up */
@@ -94,19 +133,8 @@ static void *typist(void *arg)
 	double lat[256], settled[256];
 	int nlat = 0, nset = 0;
 	for (; *text; text++) {
-		char c = *text;
-		int shift = c >= 'A' && c <= 'Z';
-		uint16_t code = 0;
-		if (shift) c += 32;
-		const char *p;
-		if ((p = strchr(row1, c)) && c) code = 0x10 + (p - row1);
-		else if ((p = strchr(row2, c)) && c) code = 0x1E + (p - row2);
-		else if ((p = strchr(row3, c)) && c) code = 0x2C + (p - row3);
-		else if (c >= '1' && c <= '9') code = 0x02 + (c - '1');
-		else if (c == '0') code = 0x0B;
-		else if (c == ' ') code = 0x39;
-		else if (c == '\n') code = 0x1C;
-		else if (c == '.') code = 0x34;
+		int shift;
+		uint16_t code = key_for(*text, &shift);
 		if (!code) continue;
 		/* how long until the screen shows it: the first change after the key goes down */
 		if (before) memcpy(before, screen, bytes);
@@ -222,6 +250,61 @@ static void start_window(void)
 	pthread_create(&t, NULL, watcher, NULL);
 }
 
+/*
+ * LIBEROXS_SCRIPT: input for tests without a person, commands split by ';':
+ *   wait SECONDS | move X Y | drag X Y X2 Y2 | click X Y | dclick X Y | rclick X Y | key CODE
+ *   (a set-1 scan code, 0xE0xx extended) | type TEXT | shot NAME (the screen
+ *   into build/NAME.bmp). X and Y in screen pixels from the top left.
+ */
+static void mouse_at(int x, int y, uint16_t buttons)
+{
+	queue_event((input_event){ .kind = 2, .flags = 1, .buttons = buttons,
+		.x = (int32_t)((double)x * 65535 / (screen_w - 1)), .y = (int32_t)((double)y * 65535 / (screen_h - 1)) });
+}
+
+static void type_text(const char *text);
+static void save_to(const char *path);
+
+static void *scripter(void *arg)
+{
+	char *copy = strdup(arg), *save = NULL;
+	for (char *c = strtok_r(copy, ";", &save); c; c = strtok_r(NULL, ";", &save)) {
+		while (*c == ' ') c++;
+		int x = 0, y = 0, x2 = 0, y2 = 0;
+		unsigned code = 0;
+		char name[200];
+		double secs;
+		if (sscanf(c, "wait %lf", &secs) == 1) usleep((useconds_t)(secs * 1e6));
+		else if (sscanf(c, "drag %d %d %d %d", &x, &y, &x2, &y2) == 4) {
+			mouse_at(x, y, 0); usleep(50000); mouse_at(x, y, 0x0001); usleep(50000);
+			for (int i = 1; i <= 20; i++) { mouse_at(x + (x2 - x) * i / 20, y + (y2 - y) * i / 20, 0); usleep(20000); }
+			usleep(50000); mouse_at(x2, y2, 0x0002);
+		}
+		else if (sscanf(c, "move %d %d", &x, &y) == 2) mouse_at(x, y, 0);
+		else if (sscanf(c, "click %d %d", &x, &y) == 2) {
+			mouse_at(x, y, 0); usleep(50000); mouse_at(x, y, 0x0001); usleep(50000); mouse_at(x, y, 0x0002);
+		} else if (sscanf(c, "dclick %d %d", &x, &y) == 2) {
+			mouse_at(x, y, 0); usleep(50000);
+			for (int i = 0; i < 2; i++) { mouse_at(x, y, 0x0001); usleep(40000); mouse_at(x, y, 0x0002); usleep(80000); }
+		} else if (sscanf(c, "rclick %d %d", &x, &y) == 2) {
+			mouse_at(x, y, 0); usleep(50000); mouse_at(x, y, 0x0004); usleep(50000); mouse_at(x, y, 0x0008);
+		} else if (sscanf(c, "key %x", &code) == 1) {
+			uint16_t f = (code >> 8) == 0xE0 ? 2 : 0;
+			queue_event((input_event){ .kind = 1, .code = code & 0xFF, .flags = f });
+			queue_event((input_event){ .kind = 1, .code = code & 0xFF, .flags = f | 1 });
+		} else if (!strncmp(c, "type ", 5)) type_text(c + 5);
+		else if (sscanf(c, "shot %199s", name) == 1) {
+			char path[260];
+			snprintf(path, sizeof path, "build/%s.bmp", name);
+			save_to(path);
+		} else fprintf(stderr, "kscreen: script: what is \"%s\"?\n", c);
+		usleep(100000);
+	}
+	free(copy);
+	fprintf(stderr, "kscreen: script done\n");
+	return NULL;
+}
+
 void kscreen_init(void *pixels, uint32_t width, uint32_t height)
 {
 	const char *g = getenv("LIBEROXS_GUI");
@@ -229,6 +312,12 @@ void kscreen_init(void *pixels, uint32_t width, uint32_t height)
 	screen_w = width;
 	screen_h = height;
 	if (!(g && !strcmp(g, "headless"))) start_window();
+	const char *sc = getenv("LIBEROXS_SCRIPT");
+	if (sc && *sc) {
+		pthread_t th;
+		typing = 1;
+		pthread_create(&th, NULL, scripter, (void *)sc);
+	}
 	const char *t = getenv("LIBEROXS_TYPE");
 	if (t && *t) {
 		pthread_t th;
@@ -241,9 +330,13 @@ static void le32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 
 
 void kscreen_save(void)
 {
-	if (!screen) return;
 	const char *path = getenv("LIBEROXS_SCREENSHOT");
-	if (!path) path = "build/screen.bmp";
+	save_to(path ? path : "build/screen.bmp");
+}
+
+static void save_to(const char *path)
+{
+	if (!screen) return;
 	FILE *f = fopen(path, "wb");
 	if (!f) { perror(path); return; }
 	uint32_t bytes = screen_w * screen_h * 4;
