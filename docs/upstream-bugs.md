@@ -72,3 +72,29 @@ MI_PROCESS_OF(Process) == Native` first. After it, none in 18 runs.
 
 Other faults found while bringing LiberNT up turned out to be in liberoxs's own
 changes.
+
+---
+
+## LiberNT: an Intel program that repairs its own memory fault is stopped
+
+**Project:** LiberNT (`dll/ntdll/chpe.c`). **Found:** 23 Dec 2026, by the first
+trial of Intel programs. **Confirmed upstream:** yes, the same program fails the
+same way on unchanged LiberNT in QEMU.
+
+**What goes wrong.** A program can ask Windows to be told first when it touches
+memory it may not, put the matter right, and carry on. A 64-bit Intel program
+that does so is ended with "misaligned instruction" (`0xC00000AA`) or "illegal
+instruction" (`0xC000001D`).
+
+**Why it matters.** Some programs do this all the time as part of normal work,
+such as language runtimes and emulators.
+
+**The cause.** After the program's handler says "carry on", ntdll resumes at the
+program's next instruction as if it were Arm code. It is Intel code, which only
+the translator (FEX) can run. The kernel has a function meant to catch this
+(`KiChpeContinueToEmulation`), but nothing calls it.
+
+**What we do.** ntdll hands such a resume to the translator itself. A program
+that resumes in other ways, such as from another thread, may still meet the bug.
+
+**How to see it.** `tests/intel/checks.cpp`, check 5.

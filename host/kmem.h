@@ -61,6 +61,7 @@ uint8_t *km_xlate(uint64_t va, int write);
 /* keep the free parts of lo..hi (program addresses) for the kernel's mirrors,
  * no access until then; returns the number of free ranges taken */
 int km_reserve_programs(uint64_t lo, uint64_t hi);
+int km_reserve_piece(uint64_t lo, uint64_t hi);
 /* RAM pages page.. become the file fd from offset, shared: what the kernel
  * writes there goes to the file (a disk that keeps its changes); 1 if done */
 int km_back_with_file(uint64_t page, uint64_t pages, int fd, uint64_t offset);

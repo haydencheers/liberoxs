@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 06:36:36 +1100
+Subject: [PATCH] liberoxs: leave 0x140000000-0x150000000 to programs
+
+The usual address of x64 programs; the host keeps it free of its own memory.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ntos/mm/include/miproc.h |  4 ++++
+ ntos/mm/proc/process.c   | 24 +++++++++++++++++-------
+ 2 files changed, 21 insertions(+), 7 deletions(-)
+
+diff --git a/ntos/mm/include/miproc.h b/ntos/mm/include/miproc.h
+index 2545fba1..fea4d78e 100644
+--- a/ntos/mm/include/miproc.h
++++ b/ntos/mm/include/miproc.h
+@@ -16,6 +16,10 @@
+ /* where the macOS process that hosts the kernel keeps its own memory: never a program's */
+ #define MI_LIBEROXS_HOST_START    0x0000000100000000ULL
+ #define MI_LIBEROXS_HOST_END      0x0000008000000000ULL
++/* but for this piece, which the host keeps free of its own (host/kstart.c): x64
++ * programs are linked for 0x140000000 unless told otherwise, and some cannot move */
++#define MI_LIBEROXS_IMAGE_START   0x0000000140000000ULL
++#define MI_LIBEROXS_IMAGE_END     0x0000000150000000ULL
+ #endif
+ #define MI_DEFAULT_WS_MINIMUM     50
+ #define MI_DEFAULT_WS_MAXIMUM     345
+diff --git a/ntos/mm/proc/process.c b/ntos/mm/proc/process.c
+index 72b64e51..7e90083f 100644
+--- a/ntos/mm/proc/process.c
++++ b/ntos/mm/proc/process.c
+@@ -176,16 +176,26 @@ MiProcessCreate(
+              * stacks and heaps sit from 4 GiB to below 512 GiB. A program given
+              * memory there would have the kernel read the host's bytes instead
+              * of its own, so that range stays reserved, no access, for good. */
+-            ULONG64 HostBase = MI_LIBEROXS_HOST_START;
+-            ULONG64 HostSize = MI_LIBEROXS_HOST_END - MI_LIBEROXS_HOST_START;
++            static const ULONG64 Host[2][2] =
++            {
++                { MI_LIBEROXS_HOST_START, MI_LIBEROXS_IMAGE_START },
++                { MI_LIBEROXS_IMAGE_END, MI_LIBEROXS_HOST_END },
++            };
++            ULONG Part;
+ 
+-            Status = MiAllocateVirtualMemory(&Process->Space, &HostBase, &HostSize, MI_MEM_RESERVE, MI_PROT_NOACCESS);
+-            if (!NT_SUCCESS(Status))
++            for (Part = 0; Part < 2; Part++)
+             {
+-                MiAddressSpaceDestroy(&Process->Space);
+-                return Status;
++                ULONG64 HostBase = Host[Part][0];
++                ULONG64 HostSize = Host[Part][1] - Host[Part][0];
++
++                Status = MiAllocateVirtualMemory(&Process->Space, &HostBase, &HostSize, MI_MEM_RESERVE, MI_PROT_NOACCESS);
++                if (!NT_SUCCESS(Status))
++                {
++                    MiAddressSpaceDestroy(&Process->Space);
++                    return Status;
++                }
++                MiSetVadNoChange(&Process->Space, HostBase, TRUE);
+             }
+-            MiSetVadNoChange(&Process->Space, HostBase, TRUE);
+         }
+ #endif
+     }

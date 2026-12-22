@@ -110,6 +110,13 @@ real hardware, and the kernel handles it on its own stack. When the kernel
 returns to user mode, the host enters the VM again with the thread's
 registers.
 
+Intel programs (x64 and x86) run through FEX, a translator that LiberNT
+includes; it works inside the VM like any other Windows code. Most x64 programs
+are linked for the address `0x140000000`, in a range macOS uses for itself, and
+some cannot be moved. The host therefore claims `0x140000000`-`0x150000000` as
+the first thing it does, and starts itself again if macOS already has something
+there. The rest of 4 to 512 GiB stays closed to programs.
+
 ## Threads
 
 One Mac thread is Windows' only CPU: LiberNT's scheduler switches threads on

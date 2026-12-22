@@ -45,14 +45,15 @@ system drive](docs/first-desktop.png)
   the internet through the Mac's own connections, so the Mac's VPN and DNS
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
   over 50 MB/s from a nearby server. Nothing can connect in to Windows.
-- Of the 330 `kernel32_apitest` tests that report a result, 307 pass with no
+- Of the 330 `kernel32_apitest` tests that report a result, 308 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
   to how liberoxs is set up (no `C:` drive, programs run as SYSTEM, a RAM disk).
 
 ## What doesn't (yet)
 
-- x64 (Intel) Windows programs. The plan is FEX and ARM64EC as LiberNT
-  builds them, inside the VM (plan R5).
+- Intel (x64 and x86) Windows programs, beyond a first trial: our own test
+  programs run, windows included, but no real Intel software has been tried.
+  They compute at close to full speed and are slow to start.
 - A user in the terminal: programs run there, and with `--window`, as SYSTEM.
   Only `--desktop` logs a user on.
 - Each Windows program's windows as Mac windows of their own: the desktop is

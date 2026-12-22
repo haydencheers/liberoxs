@@ -423,6 +423,23 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
     `NtAllocateVirtualMemoryReset` fails 8 checks, not looked into (ours or
     LiberNT's).
 
+- **Intel programs, first trial [V] (23 Dec 2026).** The build already had FEX.
+  Own test programs run, x64 and x86: C++ exceptions, threads, AVX2 (x64), code
+  made at run time, windows, child programs.
+  - An x64 program that opened a window hung: our loader shortcut
+    (`ChpepIsLoadedImageBase`) waited for a lock its own thread held. It now
+    tries the lock, and asks the kernel if that fails.
+  - LiberNT bug, resuming after a fault: see `upstream-bugs.md`.
+  - 0x140000000, the usual address of x64 programs: the host claims 256 MB
+    there first thing, and starts itself again when macOS has something in it
+    (60 of 60 starts got it). Other fixed addresses from 4 to 512 GiB are
+    still not available (before this, a program fixed there hung, no message).
+  - Not tried: real Intel software, and memory order between processors (one
+    processor so far, so the check cannot fail).
+  - kernel32 tests: 308 of 330 pass (`EmulatedProcess` now does). Open: in that
+    run a child of `ConsoleServerProtocol` ended once with an access violation
+    (line 1565); not seen in earlier runs nor in some 40 repeats. Cause unknown.
+
 **Next session starts here.**
 
 0. The screen size following the window; sound; the clipboard. Speed still to
@@ -548,9 +565,10 @@ runs through FEX in the VM.
 
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
-| 5.1 | FEX and ARM64EC as LiberNT builds them, inside the VM | Claude | R4 | to do |
-| 5.2 | x64 programs that ask for a fixed address inside macOS's ranges are moved at load | Claude | 5.1 | to do |
-| 5.3 | A set of x64 console programs as tests | Claude, owner picks | 5.1 | to do |
+| 5.1 | FEX and ARM64EC as LiberNT builds them, inside the VM | Claude | R4 | done [V] 23 Dec 2026: x64 and x86, console and windows |
+| 5.2 | x64 programs with a fixed address inside macOS's ranges | Claude | 5.1 | done [V] for the usual one: the host keeps 0x140000000-0x150000000 for programs |
+| 5.3 | A set of x64 console programs as tests | Claude, owner picks | 5.1 | own checks done (`tools/test-intel.sh`); real programs to do |
+| 5.4 | Faster start of Intel programs (0.4 s) and threads (3 ms) | Claude | 5.1 | to do |
 
 ## R7: the rest of the desktop
 

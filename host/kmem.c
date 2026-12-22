@@ -565,6 +565,16 @@ int km_reserve_programs(uint64_t lo, uint64_t hi)
 	return gaps;
 }
 
+/* the same for one piece, all of it or nothing: 1 if macOS had nothing there */
+int km_reserve_piece(uint64_t lo, uint64_t hi)
+{
+	mach_vm_address_t at = lo;
+	if (nres == NRES || mach_vm_allocate(mach_task_self(), &at, hi - lo, VM_FLAGS_FIXED) != KERN_SUCCESS) return 0;
+	mach_vm_protect(mach_task_self(), at, hi - lo, TRUE, VM_PROT_NONE);
+	res[nres].lo = lo; res[nres].hi = hi; nres++;
+	return 1;
+}
+
 /* take a mirror away: a reserved group goes back to no access, anything else is freed */
 static void drop(uint64_t g)
 {

@@ -44,6 +44,24 @@ reading 16 MB 2.2 s. The last step (buffer checks by the page tables, and stacks
 in 16 KiB groups) took the read from 18,176 to 836 µs and a thread from 728 to
 256.
 
+## Intel programs
+
+The same benchmark built for Arm, x64 and x86, all on liberoxs (M4 Pro, 23 Dec
+2026, one run each; some of the Intel figures come from two running at once).
+FEX translates the Intel code. Microseconds.
+
+| Task | Arm | x64 | x86 |
+|---|---|---|---|
+| Computing (1M steps) | 1,620 | 1,757 | 1,902 |
+| Copying 16 MB of memory | 642 | 1,074 | 1,814 |
+| Reading 16 MB from the file cache | 871 | 851 | 967 |
+| Creating, writing and deleting a small file | 154 | 158 | 328 |
+| Creating and closing a window | 4,325 | 4,325 | 51,146 |
+| Starting and ending a thread | 260 | 2,987 | 3,113 |
+
+A tiny program starts and ends in about 0.02 s for Arm, 0.4 s for x64 and
+0.2 s for x86. That start is the main cost still to bring down.
+
 ## Start-up
 
 `/usr/bin/time -p tools/liberoxs cmd /c "echo hello" < /dev/null`, from

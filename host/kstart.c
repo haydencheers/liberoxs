@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <mach-o/dyld.h>
 
 #define SHARED_DATA	0x778000000000ULL	/* KI_USER_SHARED_DATA */
 #define IMPORT_TRAP	0x7E0000000000ULL	/* unmapped: calls to unbound imports land here */
@@ -604,8 +605,31 @@ static void report(void)
 	kuser_report();
 }
 
+/*
+ * x64 programs are linked for 0x140000000, and some can go nowhere else, so
+ * that piece of macOS's range is theirs (MI_LIBEROXS_IMAGE_START in the
+ * kernel). macOS places this process at random and has something there about
+ * one time in six: then start again, for another draw.
+ */
+static void reserve_images(char **argv)
+{
+	const char *e = getenv("LIBEROXS_DRAW");
+	int draw = e ? atoi(e) : 0;
+	char path[4096], n[16];
+	uint32_t size = sizeof path;
+	if (km_reserve_piece(0x0000000140000000ULL, 0x0000000150000000ULL)) { unsetenv("LIBEROXS_DRAW"); return; }
+	if (draw < 40 && !_NSGetExecutablePath(path, &size)) {
+		snprintf(n, sizeof n, "%d", draw + 1);
+		setenv("LIBEROXS_DRAW", n, 1);
+		execv(path, argv);
+	}
+	fprintf(stderr, "liberoxs: macOS keeps memory at 0x140000000, where programs go; cannot start\n");
+	exit(1);
+}
+
 int main(int argc, char **argv)
 {
+	reserve_images(argv);
 	if (argc < 3) { fprintf(stderr, "usage: kstart ntoskrnl.exe ntoskrnl.syms [step]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
 	/* the terminal's standard output is the Windows console's alone (kcon.c);

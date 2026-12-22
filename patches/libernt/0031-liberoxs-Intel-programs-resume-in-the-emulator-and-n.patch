@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 06:36:36 +1100
+Subject: [PATCH] liberoxs: Intel programs: resume in the emulator, and no wait
+ for the loader's lock
+
+A vectored handler that resumed x64 code had it run as ARM64 code. The shortcut for loaded images could wait for a lock its own thread held.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ dll/ntdll/chpe.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
+index 4a9ad96c..9be0cf2f 100644
+--- a/dll/ntdll/chpe.c
++++ b/dll/ntdll/chpe.c
+@@ -217,8 +217,9 @@ ChpepIsLoadedImageBase(PVOID ImageBase)
+         return TRUE;
+ 
+     Shared = !LdrpOwnsLoaderLock();
+-    if (Shared)
+-        RtlAcquireSRWLockShared(&LdrpModuleDatatableLock);
++    /* never wait: the thread may be the one that holds the lock */
++    if (Shared && !RtlTryAcquireSRWLockShared(&LdrpModuleDatatableLock))
++        return FALSE;
+     Found = LdrpFindImageByAddress(ImageBase);
+     if (Shared)
+         RtlReleaseSRWLockShared(&LdrpModuleDatatableLock);
+@@ -2206,6 +2207,14 @@ ChpepDispatchMixedException(PEXCEPTION_RECORD ExceptionRecord,
+     if (RtlCallVectoredExceptionHandlers(ExceptionRecord, Context))
+     {
+         RtlCallVectoredContinueHandlers(ExceptionRecord, Context);
++#ifdef LIBEROXS
++        /*
++         * The handler resumes at x64 code: only the emulator can run it.
++         * NtContinue would go to it as if it were ARM64 code.
++         */
++        if (!RtlIsEcCode((ULONG_PTR)((PARM64_NT_CONTEXT)Context)->Pc) && pChpeEmulationDispatch)
++            pChpeEmulationDispatch(Context);
++#endif
+         return TRUE;
+     }
+ 
