@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 08:52:45 +1100
+Subject: [PATCH] mm: query a large reservation without looking at every 2 MiB
+ of it (LIBEROXS)
+
+MiQueryVirtualMemory steps over the whole range that a missing higher page
+table covers.
+---
+ ntos/mm/vm/vmops.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/ntos/mm/vm/vmops.c b/ntos/mm/vm/vmops.c
+index a4e14127..70e6694a 100644
+--- a/ntos/mm/vm/vmops.c
++++ b/ntos/mm/vm/vmops.c
+@@ -2008,6 +2008,23 @@ MiQueryVirtualMemory(
+         BOOLEAN Clones;
+         BOOLEAN Memo;
+ 
++#ifdef LIBEROXS
++        /* Step over what has no higher table either: a large reservation is mostly that */
++        if (Slot == NULL && Uniform)
++        {
++            ULONG Level;
++
++            for (Level = 1; Level + 1 < Space->System->Arch->PagingLevels; Level++)
++            {
++                ULONG64 Span = 1ULL << Space->System->Arch->Level[Level + 1].Shift;
++
++                if (MiPtLookupLevel(Space, Va, Level, NULL) != NULL)
++                    break;
++                TableEnd = (Va & ~(Span - 1)) + Span;
++            }
++        }
++#endif
++
+         if (TableEnd > MI_VAD_END(Vad))
+             TableEnd = MI_VAD_END(Vad);
+         Clones = MiCloneIntersects(Space, Va, TableEnd);

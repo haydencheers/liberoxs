@@ -472,6 +472,9 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 **Next session starts here.**
 
+0. Firefox (Arm64) "struggles to open" (Hayden, 23 Dec 2026): not looked at yet.
+   It needs a test install on a fresh disk. One virtual CPU is a suspect, not
+   a finding.
 0. The screen size following the window; sound; the clipboard. Speed still to
    gain: windows (3.8 times QEMU), writing to disk (2.9 times), and TLB
    invalidations and address-space switches (about 1.2 and 0.7 million traps in
@@ -598,7 +601,7 @@ runs through FEX in the VM.
 | 5.1 | FEX and ARM64EC as LiberNT builds them, inside the VM | Claude | R4 | done [V] 23 Dec 2026: x64 and x86, console and windows |
 | 5.2 | x64 programs with a fixed address inside macOS's ranges | Claude | 5.1 | done [V] for the usual one: the host keeps 0x140000000-0x150000000 for programs |
 | 5.3 | A set of x64 console programs as tests | Claude, owner picks | 5.1 | done [V] 23 Dec 2026: Python 3.15, Java 21 and the Go compiler run; own checks in `tools/test-intel.sh` |
-| 5.4 | Faster start of Intel programs (0.4 s) and threads (3 ms) | Claude | 5.1 | to do |
+| 5.4 | Faster start of Intel programs and threads | Claude | 5.1 | starts done 23 Dec 2026 (patches 0036, 0037): x64 0.4 s to 0.05 s, x86 0.24 s to 0.11–0.14 s. Left: threads (3 ms), and the emulator's allocator giving memory back too eagerly (in FEX, a submodule our patches do not cover) |
 
 ## R7: the rest of the desktop
 

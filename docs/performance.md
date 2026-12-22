@@ -59,8 +59,26 @@ FEX translates the Intel code. Microseconds.
 | Creating and closing a window | 4,325 | 4,325 | 51,146 |
 | Starting and ending a thread | 260 | 2,987 | 3,113 |
 
-A tiny program starts and ends in about 0.02 s for Arm, 0.4 s for x64 and
-0.2 s for x86. That start is the main cost still to bring down.
+A tiny program from start to end, milliseconds (27 starts of each, 23 Dec 2026;
+the range of the averages of nine; "Before" is from fewer, rougher runs):
+
+| | Arm | x64 | x86 |
+|---|---|---|---|
+| Before | 8–20 | 372–457 | 233–296 |
+| Now | 14–17 | 47–50 | 109–141 |
+
+What went:
+
+- the loader changed the protection of a page twice for each import of an
+  x64 program's libraries (46,000 system calls and 23,000 page faults a start);
+- the emulator asked the kernel to flush the instruction cache for each piece
+  of code it made (24,000 calls an x86 start). A program can do that itself:
+  0.13 µs, against 4 µs for the call;
+- asking what is at an address looked at a large reservation 2 MiB at a time:
+  19 ms for an empty 600 GiB, now 0.07 ms.
+
+What is left for x86: the emulator's allocator (rpmalloc in FEX) gives back
+each 64 KiB as soon as it is empty and asks for it again, about 600 times a start.
 
 ## Start-up
 

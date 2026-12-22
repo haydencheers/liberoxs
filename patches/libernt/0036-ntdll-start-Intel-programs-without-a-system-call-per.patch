@@ -1,0 +1,320 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 08:52:45 +1100
+Subject: [PATCH] ntdll: start Intel programs without a system call per item
+ (LIBEROXS)
+
+The auxiliary IAT of an ARM64EC image is made writable once for each DLL
+imported from, not for each entry, and pointers already in place are not
+written again. The emulators make their new code visible themselves instead
+of calling NtFlushInstructionCache for each piece.
+---
+ dll/ntdll/chpe.c           | 96 ++++++++++++++++++++++++++++++++++++++
+ dll/ntdll/chpewrap.c       | 73 +++++++++++++++++++++++++++++
+ dll/ntdll/include/ntdllp.h | 18 +++++++
+ dll/ntdll/ldr/ldrinit.c    |  5 ++
+ dll/ntdll/ldr/ldrpe.c      | 12 +++++
+ 5 files changed, 204 insertions(+)
+
+diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
+index c5124ee4..e2d158fe 100644
+--- a/dll/ntdll/chpe.c
++++ b/dll/ntdll/chpe.c
+@@ -901,6 +901,13 @@ ChpepSetImageExecuteSections(PVOID ImageBase,
+     return TRUE;
+ }
+ 
++#ifdef LIBEROXS
++/* The auxiliary IAT a thread has made writable while it fills it in (ChpeOpenAuxiliaryIat) */
++static HANDLE volatile ChpeOpenIatOwner;
++static ULONG_PTR ChpeOpenIatStart, ChpeOpenIatEnd;
++static ULONG_PTR ChpeOpenIatPages, ChpeOpenIatPagesEnd;
++#endif
++
+ static
+ BOOLEAN
+ ChpepWritePointer(PVOID Address,
+@@ -911,6 +918,19 @@ ChpepWritePointer(PVOID Address,
+     ULONG OldProtect, IgnoredProtect;
+     NTSTATUS Status;
+ 
++#ifdef LIBEROXS
++    /* Every import registers both its images again; most of these are in place */
++    if (*(PVOID *)Address == Value)
++        return TRUE;
++
++    if (ChpeOpenIatOwner == NtCurrentTeb()->ClientId.UniqueThread &&
++        (ULONG_PTR)Address >= ChpeOpenIatStart && (ULONG_PTR)Address + sizeof(PVOID) <= ChpeOpenIatEnd)
++    {
++        *(PVOID *)Address = Value;
++        return TRUE;
++    }
++#endif
++
+     ProtectBase = Address;
+     ProtectSize = sizeof(PVOID);
+     Status = NtProtectVirtualMemory(NtCurrentProcess(),
+@@ -2435,6 +2455,82 @@ ChpeGetArm64EcNativeFunction(PVOID ExportBase,
+     return ChpeRegisterArm64EcImage(ExportBase);
+ }
+ 
++#ifdef LIBEROXS
++/*
++ * Around the import of one DLL: the auxiliary IAT is made writable once, not
++ * for each entry. One thread at a time; without it, entries are written one by
++ * one as before. TRUE must be followed by ChpeCloseAuxiliaryIat. The caller has
++ * the IAT itself writable already, for longer: pages the two share stay its.
++ */
++BOOLEAN
++NTAPI
++ChpeOpenAuxiliaryIat(PVOID ImportBase, PULONG OldProtect)
++{
++    PIMAGE_NT_HEADERS NtHeader;
++    PIMAGE_DATA_DIRECTORY Iat;
++    PIMAGE_ARM64EC_METADATA Metadata;
++    ULONG_PTR IatPages, IatPagesEnd;
++    PVOID Base;
++    SIZE_T Size;
++
++    if (ChpepGetImageMachine(ImportBase) != IMAGE_FILE_MACHINE_ARM64EC)
++        return FALSE;
++
++    NtHeader = ChpepGetImageNtHeader(ImportBase);
++    Metadata = ChpepGetArm64EcMetadata(ImportBase);
++    if (!NtHeader || !Metadata || !Metadata->AuxiliaryIat)
++        return FALSE;
++
++    Iat = &NtHeader->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT];
++    if (!Iat->Size || Metadata->AuxiliaryIat >= NtHeader->OptionalHeader.SizeOfImage ||
++        Iat->Size > NtHeader->OptionalHeader.SizeOfImage - Metadata->AuxiliaryIat)
++        return FALSE;
++
++    if (InterlockedCompareExchangePointer((PVOID volatile *)&ChpeOpenIatOwner, (PVOID)1, NULL))
++        return FALSE;
++
++    ChpeOpenIatStart = (ULONG_PTR)ImportBase + Metadata->AuxiliaryIat;
++    ChpeOpenIatEnd = ChpeOpenIatStart + Iat->Size;
++    ChpeOpenIatPages = ChpeOpenIatStart & ~(ULONG_PTR)(PAGE_SIZE - 1);
++    ChpeOpenIatPagesEnd = ROUND_TO_PAGES(ChpeOpenIatEnd);
++    IatPages = ((ULONG_PTR)ImportBase + Iat->VirtualAddress) & ~(ULONG_PTR)(PAGE_SIZE - 1);
++    IatPagesEnd = ROUND_TO_PAGES((ULONG_PTR)ImportBase + Iat->VirtualAddress + Iat->Size);
++    if (IatPages <= ChpeOpenIatPages && IatPagesEnd > ChpeOpenIatPages)
++        ChpeOpenIatPages = IatPagesEnd;
++    else if (IatPages > ChpeOpenIatPages && IatPages < ChpeOpenIatPagesEnd)
++        ChpeOpenIatPagesEnd = IatPages;
++
++    if (ChpeOpenIatPages < ChpeOpenIatPagesEnd)
++    {
++        Base = (PVOID)ChpeOpenIatPages;
++        Size = ChpeOpenIatPagesEnd - ChpeOpenIatPages;
++        if (!NT_SUCCESS(NtProtectVirtualMemory(NtCurrentProcess(), &Base, &Size, PAGE_READWRITE, OldProtect)))
++        {
++            InterlockedExchangePointer((PVOID volatile *)&ChpeOpenIatOwner, NULL);
++            return FALSE;
++        }
++    }
++
++    InterlockedExchangePointer((PVOID volatile *)&ChpeOpenIatOwner, NtCurrentTeb()->ClientId.UniqueThread);
++    return TRUE;
++}
++
++VOID
++NTAPI
++ChpeCloseAuxiliaryIat(ULONG OldProtect)
++{
++    PVOID Base = (PVOID)ChpeOpenIatPages;
++    SIZE_T Size;
++
++    if (ChpeOpenIatPages < ChpeOpenIatPagesEnd)
++    {
++        Size = ChpeOpenIatPagesEnd - ChpeOpenIatPages;
++        NtProtectVirtualMemory(NtCurrentProcess(), &Base, &Size, OldProtect, &OldProtect);
++    }
++    InterlockedExchangePointer((PVOID volatile *)&ChpeOpenIatOwner, NULL);
++}
++#endif
++
+ BOOLEAN
+ NTAPI
+ ChpePatchArm64EcAuxiliaryIat(PVOID ImportBase,
+diff --git a/dll/ntdll/chpewrap.c b/dll/ntdll/chpewrap.c
+index 43e53516..bde000ba 100644
+--- a/dll/ntdll/chpewrap.c
++++ b/dll/ntdll/chpewrap.c
+@@ -414,6 +414,52 @@ ChpepNtUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress)
+     return Status;
+ }
+ 
++#ifdef LIBEROXS
++/*
++ * Makes new code in this process visible without a system call. An emulator
++ * does this for each piece of code it makes, thousands of times in a program's
++ * start. FALSE leaves it to the kernel, which also has the right error.
++ */
++static
++BOOLEAN
++ChpepFlushOwnCode(HANDLE ProcessHandle, PVOID BaseAddress, SIZE_T Size)
++{
++    ULONG_PTR Line, End = (ULONG_PTR)BaseAddress + Size;
++    BOOLEAN Done = FALSE;
++
++    if (ProcessHandle != NtCurrentProcess() || !BaseAddress || !Size || Size > 0x10000 || End < Size)
++        return FALSE;
++
++    _SEH2_TRY
++    {
++        for (Line = (ULONG_PTR)BaseAddress & ~63ULL; Line < End; Line += 64)
++            __asm__ volatile("dc cvau, %0" :: "r"(Line) : "memory");
++        __asm__ volatile("dsb ish" ::: "memory");
++        for (Line = (ULONG_PTR)BaseAddress & ~63ULL; Line < End; Line += 64)
++            __asm__ volatile("ic ivau, %0" :: "r"(Line) : "memory");
++        __asm__ volatile("dsb ish\n isb" ::: "memory");
++        Done = TRUE;
++    }
++    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
++    {
++        Done = FALSE;
++    }
++    _SEH2_END;
++
++    return Done;
++}
++
++static
++NTSTATUS
++NTAPI
++ChpepNtFlushOwnInstructionCache(HANDLE ProcessHandle, PVOID BaseAddress, SIZE_T Size)
++{
++    if (ChpepFlushOwnCode(ProcessHandle, BaseAddress, Size))
++        return STATUS_SUCCESS;
++    return ZwFlushInstructionCache(ProcessHandle, BaseAddress, Size);
++}
++#endif
++
+ /*
+  * @implemented
+  */
+@@ -429,7 +475,11 @@ ChpepNtFlushInstructionCache(HANDLE ProcessHandle,
+     NTSTATUS Status;
+     BOOLEAN IsCurrent;
+ 
++#ifdef LIBEROXS
++    Status = ChpepNtFlushOwnInstructionCache(ProcessHandle, BaseAddress, NumberOfBytesToFlush);
++#else
+     Status = ZwFlushInstructionCache(ProcessHandle, BaseAddress, NumberOfBytesToFlush);
++#endif
+     if (!NT_SUCCESS(Status))
+         return Status;
+ 
+@@ -539,6 +589,29 @@ ChpepNtTerminateThread(HANDLE ThreadHandle, NTSTATUS ExitStatus)
+     return Status;
+ }
+ 
++#ifdef LIBEROXS
++/* In an x86 process, whose emulator calls the native NTDLL: only the flush */
++NTSTATUS
++NTAPI
++ChpeInitializeWow64Wrappers(VOID)
++{
++    ULONG Patch[4] = {0x58000050, 0xD61F0200}; /* ldr x16, +8; br x16; address */
++    PVOID Entry = (PVOID)NtFlushInstructionCache, Base = Entry;
++    SIZE_T Size = sizeof(Patch);
++    ULONG OldProtect;
++    NTSTATUS Status;
++
++    *(PULONG_PTR)&Patch[2] = (ULONG_PTR)ChpepNtFlushOwnInstructionCache;
++    Status = ZwProtectVirtualMemory(NtCurrentProcess(), &Base, &Size, PAGE_EXECUTE_READWRITE, &OldProtect);
++    if (!NT_SUCCESS(Status))
++        return Status;
++
++    RtlCopyMemory(Entry, Patch, sizeof(Patch));
++    ZwFlushInstructionCache(NtCurrentProcess(), Entry, sizeof(Patch));
++    return ZwProtectVirtualMemory(NtCurrentProcess(), &Base, &Size, OldProtect, &OldProtect);
++}
++#endif
++
+ /*
+  * Keep native NTDLL service entries interceptable in a suspended ARM64 child.
+  * A CHPE process installs its notification wrappers before loading the emulator;
+diff --git a/dll/ntdll/include/ntdllp.h b/dll/ntdll/include/ntdllp.h
+index 184e1cdb..6e7f0f3e 100644
+--- a/dll/ntdll/include/ntdllp.h
++++ b/dll/ntdll/include/ntdllp.h
+@@ -657,6 +657,24 @@ ChpeGetArm64EcNativeFunction(
+     ULONG_PTR Function,
+     PULONG_PTR NativeFunction);
+ 
++#ifdef LIBEROXS
++BOOLEAN
++NTAPI
++ChpeOpenAuxiliaryIat(
++    PVOID ImportBase,
++    PULONG OldProtect);
++
++VOID
++NTAPI
++ChpeCloseAuxiliaryIat(
++    ULONG OldProtect);
++
++NTSTATUS
++NTAPI
++ChpeInitializeWow64Wrappers(
++    VOID);
++#endif
++
+ BOOLEAN
+ NTAPI
+ ChpePatchArm64EcAuxiliaryIat(
+diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
+index eaa4715e..6c346cc7 100644
+--- a/dll/ntdll/ldr/ldrinit.c
++++ b/dll/ntdll/ldr/ldrinit.c
+@@ -254,6 +254,11 @@ LdrpInitializeWow64(
+     PVOID Wow64PrepareForException;
+     NTSTATUS Status;
+ 
++#if defined(LIBEROXS) && defined(_M_ARM64)
++    Status = ChpeInitializeWow64Wrappers();
++    if (!NT_SUCCESS(Status)) return Status;
++#endif
++
+     Status = LdrpMapWow64Ntdll(&Wow64Ntdll);
+     if (!NT_SUCCESS(Status)) return Status;
+ 
+diff --git a/dll/ntdll/ldr/ldrpe.c b/dll/ntdll/ldr/ldrpe.c
+index 5ebb9cf5..663fa5bd 100644
+--- a/dll/ntdll/ldr/ldrpe.c
++++ b/dll/ntdll/ldr/ldrpe.c
+@@ -83,6 +83,10 @@ LdrpSnapIAT(IN PLDR_DATA_TABLE_ENTRY ExportLdrEntry,
+     ULONG ForwarderChain, i, Rva, OldProtect = 0, IatSize, ExportSize;
+     SIZE_T ImportSize = 0;
+     BOOLEAN RestoreProtection = FALSE;
++#if defined(LIBEROXS) && LDRP_CHPE_IMPORT_REDIRECTION
++    BOOLEAN AuxiliaryOpen;
++    ULONG AuxiliaryProtect;
++#endif
+     DPRINT("LdrpSnapIAT(%wZ %wZ %p %u)\n", &ExportLdrEntry->BaseDllName, &ImportLdrEntry->BaseDllName, IatEntry, EntriesValid);
+ 
+     /* Get export directory */
+@@ -196,6 +200,9 @@ IatReady:
+     /* ARM64EC auxiliary IAT entries must be rebuilt from their import-checker copies. */
+     if (EntriesValid && ChpeGetImageMachine(ImportLdrEntry->DllBase) == IMAGE_FILE_MACHINE_ARM64EC)
+         EntriesValid = FALSE;
++#ifdef LIBEROXS
++    AuxiliaryOpen = ChpeOpenAuxiliaryIat(ImportLdrEntry->DllBase, &AuxiliaryProtect);
++#endif
+ #endif
+ 
+     /* Check if the Thunks are already valid */
+@@ -313,6 +320,11 @@ IatReady:
+         }
+     }
+ 
++#if defined(LIBEROXS) && LDRP_CHPE_IMPORT_REDIRECTION
++    if (AuxiliaryOpen)
++        ChpeCloseAuxiliaryIat(AuxiliaryProtect);
++#endif
++
+     if (RestoreProtection)
+     {
+         /* Protect the IAT again */
