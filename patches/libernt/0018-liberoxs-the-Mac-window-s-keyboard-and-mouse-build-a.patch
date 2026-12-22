@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Tue, 22 Dec 2026 17:21:38 +1100
+Subject: [PATCH] liberoxs: the Mac window's keyboard and mouse: build and
+ start the input driver
+
+The driver is liberoxs's own file (ntos/io/liberoxs/lxinput.c, from the
+overlay); started after the share driver once the I/O system is up.
+---
+ ntos/io/iomgr/ioinit.c | 3 +++
+ ntos/ntos.cmake        | 1 +
+ 2 files changed, 4 insertions(+)
+
+diff --git a/ntos/io/iomgr/ioinit.c b/ntos/io/iomgr/ioinit.c
+index 3e1052ac..32cc403c 100644
+--- a/ntos/io/iomgr/ioinit.c
++++ b/ntos/io/iomgr/ioinit.c
+@@ -1071,6 +1071,9 @@ IoInitSystem(
+         /* a Mac folder as a drive, when the host shares one (ntos/io/liberoxs/lxshare.c) */
+         extern VOID NTAPI LiberoxsShareInit(VOID);
+         LiberoxsShareInit();
++        /* the Mac window's keyboard and mouse, when there is a window (ntos/io/liberoxs/lxinput.c) */
++        extern VOID NTAPI LiberoxsInputInit(VOID);
++        LiberoxsInputInit();
+     }
+ #endif
+ 
+diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
+index 2f817241..20fcbcfe 100644
+--- a/ntos/ntos.cmake
++++ b/ntos/ntos.cmake
+@@ -563,6 +563,7 @@ elseif(ARCH STREQUAL "arm64")
+         $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/ke/arm64/liberoxs.c>
+         $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/mm/arch/um/umframes.c>
+         $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/io/liberoxs/lxshare.c>
++        $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/io/liberoxs/lxinput.c>
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/rtlshim.c
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/smpdbg.c
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/spinlock.c

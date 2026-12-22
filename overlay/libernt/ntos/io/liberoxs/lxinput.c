@@ -1,0 +1,382 @@
+/*
+ * PROJECT:     liberoxs (LiberNT's kernel in a macOS process)
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     The Mac window's keyboard and mouse as a Windows keyboard and
+ *              mouse (the host collects the events: host/kscreen.c)
+ */
+
+#include <ntoskrnl.h>
+#include <ntddkbd.h>
+#include <ntddmou.h>
+
+#define NDEBUG
+#include <debug.h>
+
+/*
+ * One keyboard and one mouse, each a device the PnP manager is told about
+ * (IoReportDetectedDevice) with the keyboard or mouse device interface, which
+ * is how win32k finds input devices. win32k reads KEYBOARD_INPUT_DATA and
+ * MOUSE_INPUT_DATA records from them, as it would from kbdclass and mouclass.
+ *
+ * A system thread asks the host for the window's events every 8 ms
+ * (`brk #0x5eca`: x1 = a buffer of LXINPUT_EVENT, x2 = how many fit; x0 =
+ * how many came), keeps them per device, and completes the pending read.
+ */
+
+#define LXI_TAG 'IxlL'
+#define LXI_QUEUE 256
+
+typedef struct _LXINPUT_EVENT
+{
+    USHORT Kind;        /* 1 key, 2 mouse */
+    USHORT Flags;       /* key: KEY_BREAK, KEY_E0; mouse: MOUSE_MOVE_ABSOLUTE */
+    USHORT Code;        /* key: the scan code */
+    USHORT Buttons;     /* mouse: the ButtonFlags */
+    LONG X, Y;          /* mouse: 0..65535 across the screen */
+    SHORT Wheel;        /* mouse: ButtonData with MOUSE_WHEEL */
+    USHORT Reserved;
+} LXINPUT_EVENT, *PLXINPUT_EVENT;
+C_ASSERT(sizeof(LXINPUT_EVENT) == 20);
+
+typedef struct _LXI_DEVICE
+{
+    BOOLEAN Keyboard;
+    PDEVICE_OBJECT Lower;
+    KSPIN_LOCK Lock;
+    PIRP Pending;
+    ULONG Head, Count;
+    union
+    {
+        KEYBOARD_INPUT_DATA Key[LXI_QUEUE];
+        MOUSE_INPUT_DATA Mouse[LXI_QUEUE];
+    } Queue;
+} LXI_DEVICE, *PLXI_DEVICE;
+
+static const GUID LxiKeyboardInterface = { 0x884b96c3, 0x56ef, 0x11d1, { 0xbc, 0x8c, 0x00, 0xa0, 0xc9, 0x14, 0x05, 0xdd } };
+static const GUID LxiMouseInterface = { 0x378de44c, 0x56ef, 0x11d1, { 0xbc, 0x8c, 0x00, 0xa0, 0xc9, 0x14, 0x05, 0xdd } };
+static PLXI_DEVICE LxiKeyboard, LxiMouse;
+
+static
+LONG
+LxiHost(PLXINPUT_EVENT Events, ULONG Room)
+{
+    register ULONG64 X0 __asm__("x0") = 0;
+    register ULONG64 X1 __asm__("x1") = (ULONG64)Events;
+    register ULONG64 X2 __asm__("x2") = Room;
+    __asm__ volatile("brk #0x5eca" : "+r"(X0) : "r"(X1), "r"(X2) : "memory");
+    return (LONG)X0;
+}
+
+/* moves queued records into the pending read; under the lock */
+static
+PIRP
+LxiFill(PLXI_DEVICE Device)
+{
+    PIRP Irp = Device->Pending;
+    PIO_STACK_LOCATION Stack;
+    ULONG Size, Room, N, Index;
+
+    if (!Irp || Device->Count == 0) return NULL;
+    if (IoSetCancelRoutine(Irp, NULL) == NULL) return NULL;    /* being cancelled */
+    Device->Pending = NULL;
+
+    Stack = IoGetCurrentIrpStackLocation(Irp);
+    Size = Device->Keyboard ? sizeof(KEYBOARD_INPUT_DATA) : sizeof(MOUSE_INPUT_DATA);
+    Room = Stack->Parameters.Read.Length / Size;
+    N = min(Room, Device->Count);
+    for (Index = 0; Index < N; Index++)
+    {
+        ULONG Slot = (Device->Head + Index) % LXI_QUEUE;
+        RtlCopyMemory((PUCHAR)Irp->AssociatedIrp.SystemBuffer + Index * Size,
+                      Device->Keyboard ? (PVOID)&Device->Queue.Key[Slot] : (PVOID)&Device->Queue.Mouse[Slot], Size);
+    }
+    Device->Head = (Device->Head + N) % LXI_QUEUE;
+    Device->Count -= N;
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = N * Size;
+    return Irp;
+}
+
+static
+VOID
+LxiPush(PLXI_DEVICE Device, PLXINPUT_EVENT Event)
+{
+    KIRQL Irql;
+    PIRP Done;
+    ULONG Slot;
+
+    KeAcquireSpinLock(&Device->Lock, &Irql);
+    if (Device->Count == LXI_QUEUE)    /* full: the oldest goes */
+    {
+        Device->Head = (Device->Head + 1) % LXI_QUEUE;
+        Device->Count--;
+    }
+    Slot = (Device->Head + Device->Count) % LXI_QUEUE;
+    if (Device->Keyboard)
+    {
+        PKEYBOARD_INPUT_DATA Key = &Device->Queue.Key[Slot];
+        RtlZeroMemory(Key, sizeof(*Key));
+        Key->MakeCode = Event->Code;
+        Key->Flags = Event->Flags;
+    }
+    else
+    {
+        PMOUSE_INPUT_DATA Mouse = &Device->Queue.Mouse[Slot];
+        RtlZeroMemory(Mouse, sizeof(*Mouse));
+        Mouse->Flags = Event->Flags;
+        Mouse->ButtonFlags = Event->Buttons;
+        Mouse->ButtonData = (USHORT)Event->Wheel;
+        Mouse->LastX = Event->X;
+        Mouse->LastY = Event->Y;
+    }
+    Device->Count++;
+    Done = LxiFill(Device);
+    KeReleaseSpinLock(&Device->Lock, Irql);
+    if (Done) IoCompleteRequest(Done, IO_KEYBOARD_INCREMENT);
+}
+
+static
+VOID
+NTAPI
+LxiPoll(PVOID Context)
+{
+    PLXINPUT_EVENT Events = ExAllocatePoolWithTag(NonPagedPool, 64 * sizeof(LXINPUT_EVENT), LXI_TAG);
+    LARGE_INTEGER Interval;
+    LONG N, Index;
+
+    UNREFERENCED_PARAMETER(Context);
+    if (!Events) return;
+    Interval.QuadPart = -80000;    /* 8 ms */
+    for (;;)
+    {
+        KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+        N = LxiHost(Events, 64);
+        for (Index = 0; Index < N; Index++)
+        {
+            if (Events[Index].Kind == 1 && LxiKeyboard) LxiPush(LxiKeyboard, &Events[Index]);
+            if (Events[Index].Kind == 2 && LxiMouse) LxiPush(LxiMouse, &Events[Index]);
+        }
+    }
+}
+
+static
+VOID
+NTAPI
+LxiCancel(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PLXI_DEVICE Device = DeviceObject->DeviceExtension;
+    KIRQL Irql;
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
+    KeAcquireSpinLock(&Device->Lock, &Irql);
+    if (Device->Pending == Irp) Device->Pending = NULL;
+    KeReleaseSpinLock(&Device->Lock, Irql);
+    Irp->IoStatus.Status = STATUS_CANCELLED;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
+static
+NTSTATUS
+LxiRead(PLXI_DEVICE Device, PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Size = Device->Keyboard ? sizeof(KEYBOARD_INPUT_DATA) : sizeof(MOUSE_INPUT_DATA);
+    KIRQL Irql;
+    PIRP Done;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+    if (Stack->Parameters.Read.Length < Size)
+    {
+        Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    KeAcquireSpinLock(&Device->Lock, &Irql);
+    if (Device->Pending)
+    {
+        KeReleaseSpinLock(&Device->Lock, Irql);
+        Irp->IoStatus.Status = STATUS_DEVICE_BUSY;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_DEVICE_BUSY;
+    }
+    IoMarkIrpPending(Irp);
+    Device->Pending = Irp;
+    IoSetCancelRoutine(Irp, LxiCancel);
+    if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
+    {
+        Device->Pending = NULL;
+        KeReleaseSpinLock(&Device->Lock, Irql);
+        Irp->IoStatus.Status = STATUS_CANCELLED;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_PENDING;
+    }
+    Done = LxiFill(Device);
+    KeReleaseSpinLock(&Device->Lock, Irql);
+    if (Done) IoCompleteRequest(Done, IO_KEYBOARD_INCREMENT);
+    return STATUS_PENDING;
+}
+
+static
+NTSTATUS
+LxiControl(PLXI_DEVICE Device, PIRP Irp)
+{
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Out = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+    PVOID Buffer = Irp->AssociatedIrp.SystemBuffer;
+
+    Irp->IoStatus.Information = 0;
+    switch (Stack->Parameters.DeviceIoControl.IoControlCode)
+    {
+        case IOCTL_KEYBOARD_QUERY_ATTRIBUTES:
+        {
+            PKEYBOARD_ATTRIBUTES A = Buffer;
+            if (!Device->Keyboard || Out < sizeof(*A)) return STATUS_BUFFER_TOO_SMALL;
+            RtlZeroMemory(A, sizeof(*A));
+            A->KeyboardIdentifier.Type = 4;     /* 101/102-key enhanced */
+            A->KeyboardMode = 1;
+            A->NumberOfFunctionKeys = 12;
+            A->NumberOfIndicators = 3;
+            A->NumberOfKeysTotal = 101;
+            A->InputDataQueueLength = LXI_QUEUE;
+            A->KeyRepeatMinimum.Rate = 2;
+            A->KeyRepeatMinimum.Delay = 250;
+            A->KeyRepeatMaximum.Rate = 30;
+            A->KeyRepeatMaximum.Delay = 1000;
+            Irp->IoStatus.Information = sizeof(*A);
+            return STATUS_SUCCESS;
+        }
+        case IOCTL_KEYBOARD_QUERY_INDICATORS:
+        case IOCTL_KEYBOARD_QUERY_TYPEMATIC:
+            if (!Device->Keyboard || Out < sizeof(KEYBOARD_INDICATOR_PARAMETERS)) return STATUS_BUFFER_TOO_SMALL;
+            RtlZeroMemory(Buffer, sizeof(KEYBOARD_INDICATOR_PARAMETERS));
+            Irp->IoStatus.Information = sizeof(KEYBOARD_INDICATOR_PARAMETERS);
+            return STATUS_SUCCESS;
+        case IOCTL_KEYBOARD_SET_INDICATORS:
+        case IOCTL_KEYBOARD_SET_TYPEMATIC:
+            return STATUS_SUCCESS;
+        case IOCTL_MOUSE_QUERY_ATTRIBUTES:
+        {
+            PMOUSE_ATTRIBUTES A = Buffer;
+            if (Device->Keyboard || Out < sizeof(*A)) return STATUS_BUFFER_TOO_SMALL;
+            RtlZeroMemory(A, sizeof(*A));
+            A->MouseIdentifier = MOUSE_HID_HARDWARE;
+            A->NumberOfButtons = 3;
+            A->SampleRate = 125;
+            A->InputDataQueueLength = LXI_QUEUE;
+            Irp->IoStatus.Information = sizeof(*A);
+            return STATUS_SUCCESS;
+        }
+        default:
+            return STATUS_NOT_SUPPORTED;
+    }
+}
+
+static
+NTSTATUS
+NTAPI
+LxiDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PLXI_DEVICE Device = DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status;
+
+    switch (Stack->MajorFunction)
+    {
+        case IRP_MJ_READ:
+            return LxiRead(Device, DeviceObject, Irp);
+        case IRP_MJ_DEVICE_CONTROL:
+        case IRP_MJ_INTERNAL_DEVICE_CONTROL:
+            Status = LxiControl(Device, Irp);
+            break;
+        case IRP_MJ_PNP:
+            IoSkipCurrentIrpStackLocation(Irp);
+            return IoCallDriver(Device->Lower, Irp);
+        case IRP_MJ_POWER:
+            PoStartNextPowerIrp(Irp);
+            IoSkipCurrentIrpStackLocation(Irp);
+            return PoCallDriver(Device->Lower, Irp);
+        case IRP_MJ_CREATE:
+        case IRP_MJ_CLOSE:
+        case IRP_MJ_CLEANUP:
+            Status = STATUS_SUCCESS;
+            break;
+        default:
+            Status = STATUS_INVALID_DEVICE_REQUEST;
+            break;
+    }
+    Irp->IoStatus.Status = Status;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return Status;
+}
+
+static
+PLXI_DEVICE
+LxiCreate(PDRIVER_OBJECT DriverObject, BOOLEAN Keyboard)
+{
+    PDEVICE_OBJECT Pdo = NULL, Fdo;
+    UNICODE_STRING Link;
+    PLXI_DEVICE Device;
+    NTSTATUS Status;
+
+    Status = IoReportDetectedDevice(DriverObject, InterfaceTypeUndefined, (ULONG)-1, (ULONG)-1,
+                                    NULL, NULL, FALSE, &Pdo);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("liberoxs: no %s device (%lx)\n", Keyboard ? "keyboard" : "mouse", Status);
+        return NULL;
+    }
+    Status = IoCreateDevice(DriverObject, sizeof(LXI_DEVICE), NULL,
+                            Keyboard ? FILE_DEVICE_KEYBOARD : FILE_DEVICE_MOUSE, 0, FALSE, &Fdo);
+    if (!NT_SUCCESS(Status)) return NULL;
+    Device = Fdo->DeviceExtension;
+    RtlZeroMemory(Device, sizeof(*Device));
+    Device->Keyboard = Keyboard;
+    KeInitializeSpinLock(&Device->Lock);
+    Device->Lower = IoAttachDeviceToDeviceStack(Fdo, Pdo);
+    Fdo->Flags |= DO_BUFFERED_IO | DO_POWER_PAGABLE;
+    Fdo->Flags &= ~DO_DEVICE_INITIALIZING;
+
+    Status = IoRegisterDeviceInterface(Pdo, Keyboard ? &LxiKeyboardInterface : &LxiMouseInterface, NULL, &Link);
+    if (NT_SUCCESS(Status))
+    {
+        Status = IoSetDeviceInterfaceState(&Link, TRUE);
+        DPRINT1("liberoxs: the Mac window's %s is %wZ (%lx)\n", Keyboard ? "keyboard" : "mouse", &Link, Status);
+        RtlFreeUnicodeString(&Link);
+    }
+    else
+    {
+        DPRINT1("liberoxs: the %s interface was not registered (%lx)\n", Keyboard ? "keyboard" : "mouse", Status);
+    }
+    return Device;
+}
+
+static
+NTSTATUS
+NTAPI
+LxiDriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
+{
+    HANDLE Thread;
+    ULONG Index;
+
+    UNREFERENCED_PARAMETER(RegistryPath);
+    for (Index = 0; Index <= IRP_MJ_MAXIMUM_FUNCTION; Index++)
+        DriverObject->MajorFunction[Index] = LxiDispatch;
+    LxiKeyboard = LxiCreate(DriverObject, TRUE);
+    LxiMouse = LxiCreate(DriverObject, FALSE);
+    if (NT_SUCCESS(PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, LxiPoll, NULL)))
+        ZwClose(Thread);
+    return STATUS_SUCCESS;
+}
+
+VOID
+NTAPI
+LiberoxsInputInit(VOID)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\Driver\\LiberoxsInput");
+    NTSTATUS Status;
+
+    if (LxiHost(NULL, 0) < 0) return;      /* no window */
+    Status = IoCreateDriver(&Name, LxiDriverEntry);
+    if (!NT_SUCCESS(Status)) DPRINT1("liberoxs: the input driver did not start (%lx)\n", Status);
+}

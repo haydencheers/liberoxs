@@ -20,6 +20,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include "kmem.h"
 #include "kscreen.h"
 
 static const uint8_t *screen;
@@ -38,12 +39,82 @@ static void *copier(void *arg)
 	return NULL;
 }
 
-/* the window closed: lxview's end of the socket is gone */
+/* the window's keyboard and mouse: LXINPUT_EVENT records (lxinput.c), queued for the kernel */
+typedef struct { uint16_t kind, flags, code, buttons; int32_t x, y; int16_t wheel; uint16_t reserved; } input_event;
+_Static_assert(sizeof(input_event) == 20, "LXINPUT_EVENT");
+#define QUEUE 1024
+static input_event queue[QUEUE];
+static unsigned head, count;
+static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int typing;
+
+int kscreen_input(uint64_t buffer, uint32_t room)
+{
+	if (sock < 0 && !typing) return -1;
+	int n = 0;
+	pthread_mutex_lock(&queue_lock);
+	while (count && (uint32_t)n < room) {
+		if (!km_rw(buffer + (uint64_t)n * sizeof(input_event), &queue[head], sizeof(input_event), 1)) break;
+		head = (head + 1) % QUEUE;
+		count--;
+		n++;
+	}
+	pthread_mutex_unlock(&queue_lock);
+	return n;
+}
+
+static void queue_event(input_event e)
+{
+	pthread_mutex_lock(&queue_lock);
+	if (count == QUEUE) { head = (head + 1) % QUEUE; count--; }
+	queue[(head + count++) % QUEUE] = e;
+	pthread_mutex_unlock(&queue_lock);
+}
+
+/* LIBEROXS_TYPE=text: typed into Windows LIBEROXS_TYPE_AFTER seconds (default 40)
+ * after start, as key presses: a test of the input path without a person */
+static void *typist(void *arg)
+{
+	static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm";
+	const char *text = arg, *after = getenv("LIBEROXS_TYPE_AFTER");
+	sleep(after ? atoi(after) : 40);
+	for (; *text; text++) {
+		char c = *text;
+		int shift = c >= 'A' && c <= 'Z';
+		uint16_t code = 0;
+		if (shift) c += 32;
+		const char *p;
+		if ((p = strchr(row1, c)) && c) code = 0x10 + (p - row1);
+		else if ((p = strchr(row2, c)) && c) code = 0x1E + (p - row2);
+		else if ((p = strchr(row3, c)) && c) code = 0x2C + (p - row3);
+		else if (c >= '1' && c <= '9') code = 0x02 + (c - '1');
+		else if (c == '0') code = 0x0B;
+		else if (c == ' ') code = 0x39;
+		else if (c == '\n') code = 0x1C;
+		else if (c == '.') code = 0x34;
+		if (!code) continue;
+		if (shift) queue_event((input_event){ .kind = 1, .code = 0x2A });
+		queue_event((input_event){ .kind = 1, .code = code });
+		queue_event((input_event){ .kind = 1, .code = code, .flags = 1 });
+		if (shift) queue_event((input_event){ .kind = 1, .code = 0x2A, .flags = 1 });
+		usleep(30000);
+	}
+	return NULL;
+}
+
+/* events from lxview; the window closed when its end of the socket is gone */
 static void *watcher(void *arg)
 {
 	(void)arg;
-	char b[64];
-	while (read(sock, b, sizeof b) > 0) ;
+	input_event e;
+	size_t have = 0;
+	ssize_t got;
+	while ((got = read(sock, (char *)&e + have, sizeof e - have)) > 0) {
+		if ((have += got) < sizeof e) continue;
+		have = 0;
+		queue_event(e);
+	}
 	fprintf(stderr, "kstart: the window was closed\n");
 	exit(0);
 	return NULL;
@@ -96,6 +167,12 @@ void kscreen_init(void *pixels, uint32_t width, uint32_t height)
 	screen_w = width;
 	screen_h = height;
 	if (!(g && !strcmp(g, "headless"))) start_window();
+	const char *t = getenv("LIBEROXS_TYPE");
+	if (t && *t) {
+		pthread_t th;
+		typing = 1;
+		pthread_create(&th, NULL, typist, (void *)t);
+	}
 }
 
 static void le32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }

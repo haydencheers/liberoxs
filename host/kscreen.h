@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 void kscreen_init(void *pixels, uint32_t width, uint32_t height);
-void kscreen_save(void);	/* to LIBEROXS_SCREENSHOT, else build/screen.bmp; nothing without a screen */
+void kscreen_save(void);
+int kscreen_input(uint64_t buffer, uint32_t room);	/* brk #0x5eca: events into the kernel buffer; -1 with no window */	/* to LIBEROXS_SCREENSHOT, else build/screen.bmp; nothing without a screen */
 
 #endif
