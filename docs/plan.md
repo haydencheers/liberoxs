@@ -554,7 +554,21 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    several at once and the 1.6 times above is no limit. To solve: telling the other
    processes when a mapping goes (Firefox: thousands of TLBIs a second), interrupts
    between processors, a private `KeArm64CurrentPcr`, host devices in one process.
-   **Risk: it maps the same RAM into several VMs, executable in each. An odd mapping has
+   Design C, as linoxs (Hayden asked why this differs): one process, one VM, a virtual CPU
+   per processor, the kernel on several at once. Linux reaches a program's memory only
+   through a few copy routines, which find the page themselves, so its kernel never needs
+   the program mapped. Windows' kernel and win32k use the program's pointers directly, at
+   addresses that mean something else for each program, and a Mac process has one meaning
+   for an address. C means never mapping programs' memory in the kernel's process.
+   `LIBEROXS_NOUSERMIRROR=1` does that on one processor (each access then goes through
+   the host one by one) [V]: Windows runs and the whole benchmark completes, at a price.
+   Two runs each, us, today and without: system call 1.9, 6.1-6.4; small file 67-69,
+   211-222; program start 8.0-8.6 ms, 11.6-12.6 ms; registry read 7.4, 64-67; a line
+   of text 10, 321-337; a window 3.4 ms, 141-148 ms; reading and writing big files the same.
+   So C needs those places to find the page themselves, as Linux does: first the system
+   call's arguments, then win32k. No new kind of mapping, so B's risk is not there.
+   **C is the way to try first.**
+   **Risk of B: it maps the same RAM into several VMs, executable in each. An odd mapping has
    stopped the whole Mac before (`upstream-bugs.md`, 1). Ask Hayden before running it.**
 0. The screen size following the window; the clipboard. Speed still to
    gain: windows (3.8 times QEMU), writing to disk (2.9 times), and TLB

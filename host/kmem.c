@@ -463,7 +463,12 @@ int km_fault(uint64_t va, int write, int exec)
 		nomirror = getenv("LIBEROXS_NOMIRROR") != NULL;
 		if (getenv("LIBEROXS_MIRROR")) sscanf(getenv("LIBEROXS_MIRROR"), "%llx-%llx", (unsigned long long *)&mlo, (unsigned long long *)&mhi);
 	}
-	if (valid < 4 || nomirror || g < mlo || g >= mhi) {
+	/* LIBEROXS_NOUSERMIRROR: programs' memory is never mapped here, as several processors in one process would need (plan 7.6) */
+	static int nouser = -1;
+	if (nouser < 0) nouser = getenv("LIBEROXS_NOUSERMIRROR") != NULL;
+	int user = nouser && (g < 0x100000000ULL || g >= 0x8000000000ULL) && g < 0x400000000000ULL;
+	if (user) km_stats.user_direct++;
+	if (valid < 4 || nomirror || user || g < mlo || g >= mhi) {
 		/* a group with empty slots goes access by access: the kernel expects a
 		 * fault from an empty slot (a page made on first touch, or found from
 		 * the region's description when the entry is 0), which a 16 KiB mirror
