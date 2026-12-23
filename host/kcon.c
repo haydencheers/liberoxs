@@ -17,11 +17,13 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -29,6 +31,7 @@
 #include "kcon.h"
 #include "kmem.h"
 #include "kscreen.h"
+#include "kterm.h"
 
 static struct termios saved;
 static int out_fd = 1;	/* the terminal, for the console's text */
@@ -41,6 +44,7 @@ static void restore(void)
 }
 
 long kcon_reads, kcon_read_bytes;
+int kcon_old;
 /* at a terminal, the host's own messages go to a file, not into the console */
 void kcon_log(int terminal)
 {
@@ -104,10 +108,73 @@ int kcon_wanted(void)
 	return !(c && !strcmp(c, "none"));
 }
 
+/* UTF-8 to UTF-16, with a 0; w has room for as many as there are bytes, and one; the length */
+size_t kcon_utf16(const char *text, uint16_t *w)
+{
+	size_t n = 0;
+	for (const uint8_t *p = (const uint8_t *)text; *p;) {
+		uint32_t c = *p++;
+		int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+		if (more) c &= 0x3F >> more;
+		while (more-- && (*p & 0xC0) == 0x80) c = c << 6 | (*p++ & 0x3F);
+		if (c > 0xFFFF) { c -= 0x10000; w[n++] = (uint16_t)(0xD800 | (c >> 10 & 0x3FF)); w[n++] = (uint16_t)(0xDC00 | (c & 0x3FF)); }
+		else w[n++] = (uint16_t)c;
+	}
+	w[n] = 0;
+	return n;
+}
+
+/* a command line into a program's buffer of n bytes: its length, -1 if that cannot be */
+int64_t kcon_give_command(const char *c, uint64_t va, uint64_t n)
+{
+	uint16_t *w = malloc((strlen(c) + 1) * 2);
+	if (!w) return -1;
+	int64_t len = (int64_t)kcon_utf16(c, w);
+	if (n >= 2 && (uint64_t)len > n / 2 - 1) {	/* longer than lxcon's buffer (Windows' limit): say so, never cut it */
+		fprintf(stderr, "liberoxs: the command is %lld characters; Windows takes at most %llu\n",
+			(long long)len, (unsigned long long)(n / 2 - 1));
+		len = -1;
+	} else if (n >= 2 && !km_rw(va, w, (uint64_t)(len + 1) * 2, 1)) len = -1;
+	free(w);
+	return len;
+}
+
+/* for kterm.c, whose terminal 0 is this one */
+void kcon_size(uint16_t *columns, uint16_t *rows)
+{
+	struct winsize ws;
+	if (ioctl(out_fd, TIOCGWINSZ, &ws) || !ws.ws_col) { ws.ws_col = 80; ws.ws_row = 25; }
+	*columns = ws.ws_col;
+	*rows = ws.ws_row;
+}
+int kcon_is_raw(void) { return raw; }
+void kcon_ready(void) { make_raw(); }
+void kcon_tell(const char *text) { dprintf(isatty(out_fd) ? out_fd : 2, "\r\nliberoxs: %s\r\n", text); }
+int64_t kcon_write(const void *p, size_t n)	/* as much as fits now: a terminal that is held up must not hold up Windows */
+{
+	struct pollfd f = { .fd = out_fd, .events = POLLOUT };
+	struct stat st;
+	if (fstat(out_fd, &st) || !S_ISREG(st.st_mode)) {
+		int r = poll(&f, 1, 0);
+		if (r <= 0) return 0;
+		if (n > 512) n = 512;	/* a pipe that says so has room for this much */
+	}
+	ssize_t w = write(out_fd, p, n);
+	return w < 0 ? errno == EINTR || errno == EAGAIN ? 0 : -1 : w;
+}
+void kcon_stopped(void)
+{
+	kcon_tell("stopped with Ctrl+]");
+	restore();
+	kcon_exit_code = 130;
+	kscreen_quit("Ctrl+]", 130);
+}
+
 int kcon_call(uint64_t *x)
 {
 	static char buf[65536];
 	uint64_t op = x[0], va = x[1], n = x[2];
+	if (op >= 32) return kterm_call(x);	/* lxcon of today; below 16: of a disk from before 24 December 2026 */
 	if (op >= 16) return kagent_call(x);	/* lxagent, not lxcon */
 	switch (op) {
 	case 1: {	/* write */
@@ -123,6 +190,7 @@ int kcon_call(uint64_t *x)
 		return 1;
 	}
 	case 2: {	/* read, without waiting */
+		kcon_old = 1;
 		static int eof, quit;
 		kcon_reads++;
 		make_raw();
@@ -181,22 +249,7 @@ int kcon_call(uint64_t *x)
 			unsetenv("LIBEROXS_STANDBY");
 			kstart_time("the command");
 		}
-		const char *c = command();
-		uint64_t len = strlen(c), max = n / 2;
-		if (!max) { x[0] = len; return 1; }
-		if (len > max - 1) {	/* longer than lxcon's buffer (Windows' limit): say so, never cut it */
-			fprintf(stderr, "liberoxs: the command is %llu characters; Windows takes at most %llu\n",
-				(unsigned long long)len, (unsigned long long)(max - 1));
-			x[0] = (uint64_t)-1;
-			return 1;
-		}
-		uint16_t w[1024];
-		for (uint64_t at = 0; at <= len; at += 1024) {	/* the text and its 0, a piece at a time */
-			uint64_t k = len + 1 - at < 1024 ? len + 1 - at : 1024;
-			for (uint64_t i = 0; i < k; i++) w[i] = at + i < len ? (uint8_t)c[at + i] : 0;
-			if (!km_rw(va + at * 2, w, k * 2, 1)) { x[0] = (uint64_t)-1; return 1; }
-		}
-		x[0] = len;
+		x[0] = (uint64_t)kcon_give_command(command(), va, n);
 		return 1;
 	}
 	case 6:	/* the session manager: start only what a terminal needs? */

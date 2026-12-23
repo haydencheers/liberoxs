@@ -21,6 +21,7 @@
 #include "kagent.h"
 #include "kmem.h"
 #include "kscreen.h"
+#include "kterm.h"
 
 struct message { struct message *next; uint32_t type; size_t bytes, taken; uint8_t data[]; };
 static struct message *first;
@@ -39,11 +40,12 @@ void kagent_send(uint32_t type, const void *data, size_t bytes)
 	*m = (struct message){ .type = type, .bytes = bytes };
 	memcpy(m->data, data, bytes);
 	pthread_mutex_lock(&lock);
+	int all_kept = type == AGENT_OPEN || type == AGENT_DROP || type == AGENT_TERMINAL || type == AGENT_RUN;
 	struct message **at = &first;
 	while (*at) {
 		struct message *o = *at;
 		int same = o->type == type || (clipboard(o->type) && clipboard(type));	/* one clipboard */
-		if (same && !o->taken && type != AGENT_OPEN && type != AGENT_DROP) { *at = o->next; free(o); continue; }
+		if (same && !o->taken && !all_kept) { *at = o->next; free(o); continue; }
 		at = &o->next;
 	}
 	*at = m;
@@ -91,6 +93,7 @@ int kagent_call(uint64_t *x)
 		return 1;
 	}
 	case 19:
+		if (kterm_others()) { x[0] = 1; return 1; }	/* not while terminals are there: ask again */
 		kscreen_quit("the program ended", (int)x[1] & 0xFF);
 		x[0] = 0;
 		return 1;

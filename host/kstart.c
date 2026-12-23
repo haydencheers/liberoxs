@@ -11,6 +11,7 @@
 #include "kemul.h"
 #include "kcon.h"
 #include "kshare.h"
+#include "kterm.h"
 #include "knet.h"
 #include "ksound.h"
 #include "kdisk.h"
@@ -875,6 +876,11 @@ static void reserve_images(char **argv)
 
 int main(int argc, char **argv)
 {
+	const char *own = getenv("LIBEROXS_DISK"), *kept = getenv("LIBEROXS_DISK_KEEP");
+	if (own && kept && atoi(kept) && !getenv("LIBEROXS_NOJOIN")) {	/* that Windows is running already? */
+		int code = kterm_join(own);
+		if (code >= 0) return code;
+	}
 	reserve_images(argv);
 	if (argc < 3) { fprintf(stderr, "usage: kstart ntoskrnl.exe ntoskrnl.syms [step]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -941,6 +947,7 @@ int main(int argc, char **argv)
 	uint64_t disk_hive_len = 0, disk_bytes = 0;
 	int real_disk = 0, has_agent = 0;	/* has_agent: lxagent.exe is on it (not on one from before 24 December 2026) */
 	/* one Windows for a disk: two would destroy it */
+	if (kterm_claim >= 0) close(kterm_claim);
 	if (disk_fd >= 0 && flock(disk_fd, (keep ? LOCK_EX : LOCK_SH) | LOCK_NB)) {
 		char text[1200];
 		snprintf(text, sizeof text, "a Windows is running on %s already; close it first", disk);
@@ -1088,6 +1095,7 @@ int main(int argc, char **argv)
 		kscreen_init(km_va(pg), w, h, bytes);
 	}
 	kscreen_events();
+	if (own && kept && atoi(kept) && kcon_wanted()) kterm_serve(own);	/* other terminals may join */
 	if (getenv("LIBEROXS_GUI") && !getenv("LIBEROXS_VERBOSE") && isatty(2)) { kcon_log(2); if (isatty(1)) dup2(2, 1); }
 
 	/* the boot page tables */

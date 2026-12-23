@@ -21,6 +21,8 @@
 #   tools/liberoxs --no-clipboard --desktop   the Mac's clipboard and Windows' stay apart
 #   tools/liberoxs --screen 1600x900 --desktop   the size of Windows' screen, or full: all of the
 #                                   Mac's; without it, the largest usual size that fits
+# While Windows runs, the same commands in other terminals join it, up to 15 at a time: each gets a console of
+# its own; with the desktop open, as its user, and --window opens the program there. Ctrl+] then only leaves.
 # Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in build/disk.img, a copy of the built
 # image made the first time. Keys typed while Windows starts are kept. Ctrl+]
 # stops liberoxs at any time (changes not yet written may then be lost).
@@ -31,7 +33,9 @@ disk=$here/build/disk.img
 image_state() { stat -f '%i %m %z' "$image" 2>/dev/null; }	# which build this is
 while :; do
 	case $1 in
-	--fresh) shift; rm -f "$disk" "$disk.pwsh" "$disk.built" ;;
+	--fresh) shift
+		if lsof -t -- "$disk" >/dev/null 2>&1; then echo "liberoxs: Windows is running from build/disk.img; close it first" >&2; exit 1; fi
+		rm -f "$disk" "$disk.pwsh" "$disk.built" ;;
 	--update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
 	--compact) exec "$here/tools/compact/compact.sh" "$disk" ;;
 	--pwsh) shift; pwsh=1 ;;
@@ -65,7 +69,7 @@ if [ -n "$pwsh" ]; then
 	if [ ! -f "$disk.pwsh" ]; then
 		[ -f "$here/build/pwsh/pwsh.exe" ] || { echo "liberoxs: --pwsh needs PowerShell unpacked in build/pwsh (PowerShell-*-win-arm64.zip)" >&2; exit 2; }
 		echo "liberoxs: copying PowerShell onto Windows' disk (once)" >&2
-		LIBEROXS_SHARE=$here/build/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
+		LIBEROXS_NOJOIN=1 LIBEROXS_SHARE=$here/build/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
 			LIBEROXS_TIMEOUT=0 LIBEROXS_LOG=0 LIBEROXS_DISK=$disk LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" < /dev/null || exit 1
 		touch "$disk.pwsh"
 	fi

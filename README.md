@@ -35,6 +35,8 @@ system drive](docs/first-desktop.png)
   ([docs/performance.md](docs/performance.md)).
 - `cmd.exe` and command-line programs run in your Mac terminal, which is their
   console.
+- Several terminals can use one running Windows: run `tools/liberoxs` again in another. Each has a
+  console of its own, and with the desktop open it is the desktop's user. Joining takes a moment, not a start.
 - The desktop runs in a Mac window, with the keyboard and mouse: a real logon
   with a user profile, wallpaper and theme. Programs such as Notepad and File
   Explorer run in it, or one by itself (`--window`). A typed key typically shows on screen within 10 ms.
@@ -69,8 +71,8 @@ system drive](docs/first-desktop.png)
 - Intel (x64 and x86) Windows programs, beyond a few: Python 3.15 (with a
   window), Java 21 and the Go compiler run (x64). They compute at close to full
   speed; a tiny one starts in 0.05 s (x64) or 0.11–0.14 s (x86). No real x86 (32-bit) software has been tried.
-- A user in the terminal: programs run there, and with `--window`, as SYSTEM.
-  Only `--desktop` logs a user on.
+- A user in a terminal by itself: programs run there, and with `--window`, as SYSTEM.
+  Only `--desktop` logs a user on; terminals that join it are that user.
 - Each Windows program's windows as Mac windows of their own: the desktop is
   one Mac window.
 - A rare hang during start-up was found and fixed on 22 Dec 2026. Too few runs
@@ -106,7 +108,7 @@ tools/liberoxs --fresh           # start again from the built disk image: erases
 ```
 
 Close the window or choose Shut down to end the desktop; close it a second time to stop at once.
-Ctrl+] stops a program in the terminal at any time. Windows' disk (`C:`, 64 GB)
+Ctrl+] stops liberoxs in the terminal it was started from; in one that joined, it only leaves. Windows' disk (`C:`, 64 GB)
 keeps its changes in `build/disk.img`, which takes room on the Mac only for what is on it (about 1 GB when new).
 A disk made before 23 December 2026 stays as it was: `X:`, 3 or 4 GB. Only a new one (`--fresh`) is `C:`.
 

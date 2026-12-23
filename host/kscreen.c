@@ -206,6 +206,7 @@ static void queue_event(input_event e)
 
 /* ---- messages for lxagent, Windows' helper (kagent.c), and from it ----
  * On the socket to lxview, both ways: a record of kind 4, code = the message's kind, x = its bytes, then those. */
+void kscreen_wake_console(int terminal) { queue_event((input_event){ .kind = 6, .code = (uint16_t)terminal }); }
 void kscreen_wake_agent(void) { queue_event((input_event){ .kind = 4 }); }
 
 static int send_all(const void *p, size_t n)

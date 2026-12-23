@@ -28,7 +28,7 @@
 
 typedef struct _LXINPUT_EVENT
 {
-    USHORT Kind;        /* 1 key, 2 mouse, 3 the window was closed, 4 a message for lxagent, 5 the clock is wrong */
+    USHORT Kind;        /* 1 key, 2 mouse, 3 the window was closed, 4 a message for lxagent, 5 the clock is wrong, 6 for lxcon number Code */
     USHORT Flags;       /* key: KEY_BREAK, KEY_E0; mouse: MOUSE_MOVE_ABSOLUTE */
     USHORT Code;        /* key: the scan code */
     USHORT Buttons;     /* mouse: the ButtonFlags */
@@ -217,27 +217,48 @@ LxiClose(PVOID Context)
  * of the user, whoever that is, has to.
  */
 static PKEVENT LxiAgentEvent;
+/* the same for lxcon, one for each Mac terminal (host/kterm.c): \LiberoxsConsole0 to 15 */
+#define LXI_CONSOLES 16
+static PKEVENT LxiConsoleEvent[LXI_CONSOLES];
 
 static
-VOID
-LxiCreateAgentEvent(VOID)
+PKEVENT
+LxiCreateEvent(PCWSTR Text)
 {
-    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\LiberoxsHost");
+    UNICODE_STRING Name;
     OBJECT_ATTRIBUTES Attributes;
     SECURITY_DESCRIPTOR Security;
+    PKEVENT Event = NULL;
     HANDLE Handle;
     NTSTATUS Status;
 
+    RtlInitUnicodeString(&Name, Text);
     RtlCreateSecurityDescriptor(&Security, SECURITY_DESCRIPTOR_REVISION);
     RtlSetDaclSecurityDescriptor(&Security, TRUE, NULL, FALSE);
     InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE | OBJ_PERMANENT, NULL, &Security);
     Status = ZwCreateEvent(&Handle, EVENT_ALL_ACCESS, &Attributes, SynchronizationEvent, FALSE);
     if (NT_SUCCESS(Status))
     {
-        Status = ObReferenceObjectByHandle(Handle, EVENT_ALL_ACCESS, ExEventObjectType, KernelMode, (PVOID *)&LxiAgentEvent, NULL);
+        Status = ObReferenceObjectByHandle(Handle, EVENT_ALL_ACCESS, ExEventObjectType, KernelMode, (PVOID *)&Event, NULL);
         ZwClose(Handle);
     }
-    if (!NT_SUCCESS(Status)) DPRINT1("liberoxs: no event for lxagent (%lx)\n", Status);
+    if (!NT_SUCCESS(Status)) DPRINT1("liberoxs: no event %S (%lx)\n", Text, Status);
+    return NT_SUCCESS(Status) ? Event : NULL;
+}
+
+static
+VOID
+LxiCreateAgentEvent(VOID)
+{
+    WCHAR Name[] = L"\\LiberoxsConsole0";
+    ULONG Index;
+
+    LxiAgentEvent = LxiCreateEvent(L"\\LiberoxsHost");
+    for (Index = 0; Index < LXI_CONSOLES; Index++)
+    {
+        Name[RTL_NUMBER_OF(Name) - 2] = L"0123456789ABCDEF"[Index];
+        LxiConsoleEvent[Index] = LxiCreateEvent(Name);
+    }
 }
 
 /* take what the host has queued (at or below DISPATCH_LEVEL) */
@@ -256,6 +277,8 @@ LxiDrain(VOID)
             if (LxiEvents[Index].Kind == 1 && LxiKeyboard) LxiPush(LxiKeyboard, &LxiEvents[Index]);
             if (LxiEvents[Index].Kind == 2 && LxiMouse) LxiPush(LxiMouse, &LxiEvents[Index]);
             if (LxiEvents[Index].Kind == 4 && LxiAgentEvent) KeSetEvent(LxiAgentEvent, IO_NO_INCREMENT, FALSE);
+            if (LxiEvents[Index].Kind == 6 && LxiEvents[Index].Code < LXI_CONSOLES && LxiConsoleEvent[LxiEvents[Index].Code])
+                KeSetEvent(LxiConsoleEvent[LxiEvents[Index].Code], IO_NO_INCREMENT, FALSE);
             if (LxiEvents[Index].Kind == 5 && InterlockedExchange(&LxiClockQueued, 1) == 0)
             {
                 ExInitializeWorkItem(&LxiClockItem, LxiSetClock, NULL);

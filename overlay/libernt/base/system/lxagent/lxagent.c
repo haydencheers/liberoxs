@@ -39,6 +39,8 @@ NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTE
 #define AGENT_DROP    8
 #define AGENT_FILES   9
 #define AGENT_SHUTDOWN 10
+#define AGENT_TERMINAL 11
+#define AGENT_RUN     12
 
 #define PIECE 65536
 
@@ -501,6 +503,23 @@ static void OpenOnMac(const WCHAR *arguments)
         Give(AGENT_LINK, address, n);
 }
 
+/* a program for a Mac terminal, as this user and from the user's folder */
+static WCHAR line[32];
+
+static void Start(WCHAR *command)
+{
+    STARTUPINFOW startup = { sizeof(startup) };
+    PROCESS_INFORMATION process;
+    WCHAR home[MAX_PATH];
+    DWORD length = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+
+    if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL,
+                        length && length < MAX_PATH ? home : NULL, &startup, &process))
+        return;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+}
+
 static void ShutDown(void)
 {
     TOKEN_PRIVILEGES privileges = { 1 };
@@ -549,6 +568,13 @@ static void FromMac(void)
                 break;
             case AGENT_DROP:
                 DropFiles((const WCHAR *)message, bytes / sizeof(WCHAR));
+                break;
+            case AGENT_TERMINAL:
+                wsprintfW(line, L"lxcon.exe -t %lu", *(DWORD *)message);
+                Start(line);
+                break;
+            case AGENT_RUN:
+                Start((WCHAR *)message);
                 break;
             case AGENT_SHUTDOWN:
                 ShutDown();
@@ -682,7 +708,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, in
 
             EnumWindows(FindVisible, (LPARAM)&found);
             empty = found ? 0 : empty + 1;
-            if (empty == 4)
+            if (empty >= 4 && host(HOST_END, code, 0, 0, 0, NULL, NULL) != 1)    /* 1: Mac terminals still use this Windows */
                 break;
         }
         else if (what == WAIT_FAILED)
@@ -695,6 +721,5 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, in
             DispatchMessageW(&message);
         }
     }
-    host(HOST_END, code, 0, 0, 0, NULL, NULL);
     return (int)code;
 }

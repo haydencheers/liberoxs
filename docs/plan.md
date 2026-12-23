@@ -763,11 +763,23 @@ four minutes of terminal and Firefox at once with no error, an old disk updated.
 **The Mac stopped once** (23 Dec, 21:32), most likely through the first version of Restart: `upstream-bugs.md`, entry 2.
 
 Left: the microphone (needs macOS's permission), ports open to the Mac (`-p`), files from Windows to the Mac's
-clipboard, more terminals in a running Windows.
+clipboard.
 
 **Where this goes (Hayden, 23 Dec 2026):** separate environments, each its own Windows with its own disk and process.
 Each has one graphical session and may have several terminals. `lxagent`'s channel belongs to one running
-Windows, so terminals can join it later. A Mac app to manage environments comes after that.
+Windows, and terminals join it (below). A Mac app to manage environments comes after that.
+
+### 24 Dec 2026: several terminals in one Windows
+
+Done [V]: `tools/liberoxs` in another terminal joins the Windows that is running; how in `architecture.md`, "Several terminals".
+`tests/terms.py`, with and without a desktop, 0 failures: joining (0.04 s), typing, exit codes, letters beyond ASCII, a pipe
+as input, a new size, ten at once, twenty in turn, Ctrl+], a killed terminal, a held-up terminal, the first one ending before the others.
+Also: a terminal's new size now reaches Windows (it was read only at the start); a program gets the end of piped input
+(as Ctrl+Z; `sort` waited for ever before); `--fresh` refuses while Windows runs (the check tried, the refusal itself not).
+As a whole: 72 starts of 72, Intel 0 failures, `kernel32_apitest` 321 of 330 clean, two minutes of soak without an error.
+
+Next: environments by name (`--env NAME`): a disk each, in a folder of its own; list, make, remove. Then the user in a terminal without a desktop.
+Known: an idle Windows takes about 18% of one Mac processor (measured 24 Dec, terminal and desktop alike); worth a look.
 
 ## R1: the kernel starts in a macOS process
 

@@ -152,8 +152,7 @@ helpers that never run Windows code:
 - the network's, which waits on libslirp's Mac sockets;
 - in tests, the typist and the scripter (`LIBEROXS_TYPE`, `LIBEROXS_SCRIPT`).
 
-The console needs no thread of its own: `lxcon` asks the host for keys, and
-hands it output, through `brk` calls.
+A thread reads the terminal's keys and looks at its size, once `lxcon` has asked for the first; each terminal that joins has one too (`host/kterm.c`).
 
 When Windows has nothing to do, its idle loop runs `wfi`. The host waits about
 2 ms (work usually comes back quickly while something is being drawn), then
@@ -204,7 +203,7 @@ through a `brk` instruction (a call the host answers itself).
 |---|---|---|
 | Disk | `lxdisk.sys`: a StorPort miniport, with the SCSI half of LiberNT's `vioblk` driver | `host/kdisk.c`: reads and writes between `build/disk.img` and Windows' RAM, with no copy in between; a flush is a write barrier (`F_BARRIERFSYNC`), a trim makes a hole in the file |
 | Disk, made before 23 Dec 2026 | LiberNT's RAM-disk driver; the volume is part of RAM, drive `X:` | The image file mapped into that RAM. The host sees from the registry on the disk which kind it is |
-| Console | `lxcon.exe`, started by winlogon: a pseudo-console for the program | `host/kcon.c`: the terminal, raw |
+| Console | `lxcon.exe`, one for each Mac terminal: a pseudo-console for the program | `host/kcon.c`: the terminal, raw; `host/kterm.c`: the others |
 | Screen | LiberNT's basic display driver, on a frame buffer the host describes as the firmware's | `host/kscreen.c` and `lxview`. The host asks `lxview` for the Mac's size and pixels, and sets Windows' scale in the registry before the start. Only rows that changed are copied, and the window redraws only then |
 | Keyboard and mouse | `lxinput.c`: a keyboard and a mouse as win32k finds them; the host raises interrupt 48 while events wait | `lxview` sends events to `kstart` |
 | Mac folder (`--share`) | `lxshare.c`: a file system driver for drive `M:` | `host/kshare.c`: the Mac folder, read and written in place |
@@ -227,6 +226,16 @@ current output (Audio Queue Services). The two clocks are never quite equal,
 so the thread runs up to 0.5% faster or slower to keep about 25 ms ready.
 `lxsound` is separate so that macOS's sound framework stays out of the process
 that is Windows' kernel; it starts with the first sound and ends with liberoxs.
+
+### Several terminals
+
+One `kstart` has the disk, and is Windows. Another for the same disk finds it locked and joins instead (`host/kterm.c`): over a
+socket in the user's private temporary folder it passes on its keys and size, and writes what comes back. In Windows each
+terminal has an `lxcon` with a number. `lxagent` starts it, so it runs as the desktop's user; without a desktop
+the first terminal's `lxcon` does, as SYSTEM. Each sleeps on its own kernel event (`\LiberoxsConsole<n>`) until there are
+keys or a new size. A terminal that is held up never blocks a processor of Windows: the host takes only what fits, and `lxcon` asks again.
+When the first terminal's program ends while others are there, Windows goes on until the last has left.
+Up to 15 can join. Test: `tests/terms.py DISK [desktop]`.
 
 ### The window and `lxagent`
 

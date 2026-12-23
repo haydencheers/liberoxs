@@ -10,6 +10,7 @@ size_t kscreen_bytes(void);	/* for the largest screen of this run (after kscreen
 void kscreen_size(uint32_t *width, uint32_t *height, uint32_t *dpi);	/* the screen of this run: LIBEROXS_SCREEN, LIBEROXS_SHARP and LIBEROXS_SCALE, else what fits the Mac's */
 void kscreen_save(void);	/* to LIBEROXS_SCREENSHOT, else build/screen.bmp; nothing without a screen */
 int64_t kscreen_call(uint64_t op, uint64_t a, uint64_t b);	/* brk #0x5eca from the kernel: its operations are in kscreen.c */
+void kscreen_wake_console(int terminal);	/* an lxcon has something to do: \\LiberoxsConsole<n> */
 void kscreen_events(void);	/* the input driver's line, also with no window: the clock, and a clean end */
 int kscreen_want(uint32_t w, uint32_t h);	/* lxagent: the next size of the screen; 0: too large */
 void kscreen_quit(const char *why, int code);	/* write Windows' disk, then end with this exit code (from any thread; returns) */
