@@ -11,3 +11,5 @@ extern struct kemul_stats { long done, unknown; } kemul_stats;
 
 /* where the last access kemul_access could not do failed: its first address in the page that is not there */
 extern uint64_t kemul_fault_va;
+/* not 0: the instruction, where the word at pc is a branch of ours (kfast.c) */
+extern uint32_t kemul_insn;

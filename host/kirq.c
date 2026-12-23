@@ -11,6 +11,7 @@
 // trampoline), the interrupt waits for the next emulated instruction. While one
 // waits, KiLiberoxsIrqWaiting makes the kernel's next unmask trap.
 #include "kirq.h"
+#include "kfast.h"
 #include "ksys.h"
 #include "kuser.h"
 #include <pthread.h>
@@ -55,7 +56,7 @@ static void take(ucontext_t *uc)
 	if (!pending()) { if (t.waiting) *t.waiting = 0; return; }
 	/* masked, or in the host's code: the kernel's next unmask traps (lxdaif.h) */
 	if (*daif & 0x80) { if (t.waiting) *t.waiting = 1; return; }
-	if (ss->__pc < t.code_lo || ss->__pc >= t.code_hi) { if (t.waiting) *t.waiting = 1; kirq_stats.deferred++; return; }
+	if (ss->__pc < t.code_lo || ss->__pc >= t.code_hi || kfast_in(ss->__pc)) { if (t.waiting) *t.waiting = 1; kirq_stats.deferred++; return; }
 	if (t.waiting) *t.waiting = 0;
 	*ksys_reg(ELR_EL1) = ss->__pc;
 	*ksys_reg(SPSR_EL1) = (ss->__cpsr & 0xF0000000u) | *daif | 5;	/* EL1h */

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "kmem.h"
 #include "ksys.h"
+#include "kfast.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <libkern/OSCacheControl.h>
 
 #define G16 0x4000ULL	/* the macOS page */
 
@@ -311,11 +313,22 @@ uint64_t km_at(uint32_t insn, uint64_t va)
 
 uint64_t km_entry(uint64_t va);
 
+long km_fast_checked, km_fast_behind;
+static int fast_right(uint64_t va, const uint8_t *host, int write)
+{
+	uint64_t pa, *e = walk(va, &pa);
+	if (!e) return 1;	/* freed, not flushed yet: a CPU's TLB would have it still, too */
+	if ((uint8_t *)km_va(pa >> 12) == host && !(write && (*e & KM_READONLY))) return 1;
+	km_fast_behind++;
+	return 0;
+}
+
 /* for finding bugs: is every mirror still what the kernel's tables say? (Not asked
  * where switch_root leaves them on purpose: in the empty root, and the kernel's half in System.) */
 int km_check(const char **what, uint64_t *where)
 {
 	int empty = km_empty_root && ttbr_root(0) == (*km_empty_root & KM_FRAME_MASK) >> 12, system = ttbr_root(KM_KSEG0_BASE) == root;
+	if (!empty && (*where = kfast_check(fast_right, &km_fast_checked))) { *what = "a page in the look-up table is not what the kernel's tables say"; return 0; }
 	for (int t = empty ? KTOP : 0; t < 512; t++)
 		for (int32_t m = heads[t]; m; m = ms[m].next) {
 			if (ms[m].base == COPY) continue;	/* (a copy of code has no one place) */
@@ -357,6 +370,8 @@ static int copy_code(uint64_t g, uint64_t va)
 		frames[i] = pa;
 	}
 	int ours = set_has(g) || in_reserve(g);
+	if (!ours && kfast_in(g)) kfast_evict(g);
+	for (int i = 0; i < 4; i++) kfast_forget(g + i * 4096ULL);	/* a write there has to come here, to drop the copy */
 	void *at;
 	if (ours) at = mmap((void *)g, G16, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
 	else {	/* never over the host's own memory */
@@ -365,6 +380,7 @@ static int copy_code(uint64_t g, uint64_t va)
 	}
 	if (at != (void *)g) return -1;
 	for (int i = 0; i < 4; i++) memcpy((uint8_t *)g + i * 4096, km_va(frames[i] >> 12), 4096);
+	kfast_apply(g);
 	if (mprotect((void *)g, G16, PROT_READ | PROT_EXEC)) { drop(g); set_del(g); return -1; }
 	set_add(g, COPY, frames, 0);
 	km_stats.mirrored++;
@@ -380,6 +396,40 @@ static uint8_t *xlate_write(uint64_t va)
 	return km_xlate(va, 1);
 }
 
+uint8_t *km_xlate_fast(uint64_t va, int write)
+{
+	uint8_t *p = write ? xlate_write(va) : km_xlate(va, 0);
+	if (p) kfast_fill(va, p, write);
+	return p;
+}
+
+static void count_fast(uint64_t va, int more) { FILTER(va) += (uint16_t)more; }
+
+static uint64_t private_lo[64], private_hi[64];
+static int nprivate;
+void km_private_code(uint64_t lo, uint64_t hi)
+{
+	static uint8_t keep[G16];
+	lo &= ~(G16 - 1); hi = (hi + G16 - 1) & ~(G16 - 1);
+	kfast_filter = count_fast;
+	if (nprivate == 64) { fprintf(stderr, "kmem: too many pieces of code\n"); exit(1); }
+	private_lo[nprivate] = lo; private_hi[nprivate++] = hi;
+	for (uint64_t g = lo; g < hi; g += G16) {
+		memcpy(keep, (void *)g, G16);
+		if (mmap((void *)g, G16, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) != (void *)g) { perror("kmem: private code"); exit(1); }
+		memcpy((void *)g, keep, G16);
+		if (mprotect((void *)g, G16, PROT_READ | PROT_EXEC)) { perror("kmem: private code"); exit(1); }
+	}
+	sys_icache_invalidate((void *)lo, hi - lo);
+}
+int km_is_code(uint64_t pc)
+{
+	for (int i = 0; i < nprivate; i++) if (pc >= private_lo[i] && pc < private_hi[i]) return 1;
+	return set_is_copy(pc & ~(G16 - 1));
+}
+
+uint64_t km_stopped_va;
+int km_stopped_write;
 uint64_t km_copy(uint64_t to, uint64_t from, uint64_t n, int back)
 {
 	uint64_t done = 0;
@@ -395,8 +445,8 @@ uint64_t km_copy(uint64_t to, uint64_t from, uint64_t n, int back)
 			if (c > 4096 - (a & 4095)) c = 4096 - (a & 4095);
 			if (c > 4096 - (b & 4095)) c = 4096 - (b & 4095);
 		}
-		uint8_t *s = km_xlate(b, 0), *d = s ? xlate_write(a) : NULL;
-		if (!d) break;
+		uint8_t *s = km_xlate_fast(b, 0), *d = s ? km_xlate_fast(a, 1) : NULL;
+		if (!d) { km_stopped_va = s ? a : b; km_stopped_write = s != NULL; break; }
 		memmove(d, s, c);
 		done += c;
 	}
@@ -410,8 +460,8 @@ uint64_t km_fill(uint64_t to, uint64_t fill, uint64_t n)
 	while (done < n) {
 		uint64_t a = to + done, c = 4096 - (a & 4095);
 		if (c > n - done) c = n - done;
-		uint8_t *d = xlate_write(a);
-		if (!d) break;
+		uint8_t *d = km_xlate_fast(a, 1);
+		if (!d) { km_stopped_va = a; km_stopped_write = 1; break; }
 		memset(d, (int)(fill & 255), c);
 		done += c;
 	}
@@ -652,6 +702,18 @@ static uint64_t *leaves(uint64_t g)
 /* set by the kernel's IC IALLU (kpatch.c): some code changed since the last flush */
 struct km_changed km_changed = { 1, 1, 1 };
 
+/* a private copy of code against the page it came from: the same but for our branches (kfast.c)? */
+static int same_code(uint64_t at, const void *ram)
+{
+	if (!memcmp((void *)at, ram, 4096)) return 1;
+	const uint32_t *r = ram;
+	for (int i = 0; i < 1024; i++) {
+		uint32_t w = ((uint32_t *)at)[i];
+		if (w != r[i] && kfast_original(at + (uint64_t)i * 4, w) != r[i]) return 0;
+	}
+	return 1;
+}
+
 /* is this mirror still what the kernel's tables say? */
 static int still_right(mirror *m, int code_changed)
 {
@@ -659,7 +721,7 @@ static int still_right(mirror *m, int code_changed)
 	if (!e) return 0;
 	for (int i = 0; i < 4; i++) {
 		if ((e[i] & 3) != 3 || (e[i] & KM_FRAME_MASK) != m->frames[i]) return 0;
-		if (m->base == COPY) { if (code_changed && memcmp((void *)(m->g + i * 4096ULL), km_va(m->frames[i] >> 12), 4096)) return 0; }
+		if (m->base == COPY) { if (code_changed && !same_code(m->g + i * 4096ULL, km_va(m->frames[i] >> 12))) return 0; }
 		else if (m->writable && (e[i] & KM_READONLY) && !(m->g >= KM_KSEG0_BASE && is_constant(e[i]))) return 0;
 	}
 	return 1;
@@ -676,6 +738,7 @@ static void km_flush(void)
 	last_pc = ksys_pc; last_traps = traps;
 	if (again) return;
 	km_stats.flushes++;
+	kfast_flush();
 	int changed = km_changed.code != 0;
 	km_changed.code = 0;
 	leaves(1);
@@ -701,6 +764,7 @@ void km_msr(uint32_t enc, uint64_t old, uint64_t value)
 		if (all < 0) all = getenv("LIBEROXS_DROP_ALL") != NULL;	/* (the old way, to compare) */
 		if (all) { unmirror_all(); return; }
 		switch_root(upper, value);
+		if (!kfast_off) kfast_switch(*ksys_reg(KSYS_ENC(3, 0, 2, 0, 0)), *ksys_reg(KSYS_ENC(3, 0, 2, 0, 1)));
 	}
 }
 
@@ -711,7 +775,7 @@ void km_tlbi(uint32_t insn, uint64_t xt)
 	km_changed.vm_tlb = 1;
 	if ((crm & 1) && (op2 & 1)) {	/* by address: VAE1, VAAE1, VALE1, VAALE1 and their IS/OS forms */
 		uint64_t va = (xt & 0xFFFFFFFFFFFULL) << 12;
-		if (!in_fixed(va)) unmirror(va & ~(G16 - 1));
+		if (!in_fixed(va)) { unmirror(va & ~(G16 - 1)); kfast_forget(va); }
 		return;
 	}
 	km_flush();

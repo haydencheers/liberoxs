@@ -75,6 +75,17 @@ A group gets one protection from macOS, though its four pages may differ:
   the group is mirrored writable once the data is written. A stray write by
   the kernel to those constants would then not be caught.
 
+With `LIBEROXS_NOUSERMIRROR=1` (a step towards several processors, `plan.md` 7.6)
+the memory of programs is never mirrored. One address means another page for each
+program, and a Mac process has one meaning for an address, so two processors
+could not run the kernel for two programs at once. Instead an instruction that
+keeps needing the host is replaced by a branch to a small stub, which looks the page up
+in a table and does the access at the page's place in RAM (`host/kfast.c`). The table is
+kept as a CPU's TLB is: filled by the host, emptied by the kernel's own TLBI
+instructions. Only private copies of code are changed, and in this mode the boot
+images run from private copies too, so no page of Windows' RAM is ever code in the
+Mac process.
+
 Copies are a special case. The kernel's `memcpy`, `memmove` and `memset`
 (`lxcopy.S`) always hold in their registers what is left to do, so when one
 faults the host finishes it in one go (`km_copy`, `km_fill`), not a word at a

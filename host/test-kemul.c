@@ -2,9 +2,12 @@
 // liberoxs: check kemul (the host's one-access-at-a-time loads and stores)
 // against the CPU. Each case runs once on ordinary memory and once on a
 // region that faults, where kemul does the accesses into a second buffer;
-// the memory and the registers each case returns must match.
-//   cc -O1 -o build/test-kemul host/test-kemul.c host/kemul.c && build/test-kemul
+// the memory and the registers each case returns must match. Then a copy of the case
+// runs four times with kfast: by hand, with its stubs made, and through them.
+//   cc -O1 -o build/test-kemul host/test-kemul.c host/kemul.c host/kfast.c host/kfast_asm.S && build/test-kemul
 #include "kemul.h"
+#include "kfast.h"
+#include <libkern/OSCacheControl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,12 +25,27 @@ static uint8_t *xlate(uint64_t va, int write)
 	if (va < (uint64_t)trap || va >= (uint64_t)trap + SZ) return NULL;
 	return backing + (va - (uint64_t)trap);
 }
+static int fast;
+static uint8_t *xlate_fill(uint64_t va, int write)
+{
+	uint8_t *p = xlate(va, write);
+	if (p) kfast_fill(va, p, write);
+	return p;
+}
 
 static void on_segv(int sig, siginfo_t *si, void *ctx)
 {
 	(void)sig; (void)si;
-	if (!kemul_access(ctx, xlate)) {
-		ucontext_t *uc = ctx;
+	ucontext_t *uc = ctx;
+	uint32_t insn = 0;
+	uint64_t pc = uc->uc_mcontext->__ss.__pc, site = kfast_site(pc, &insn);
+	if (site) uc->uc_mcontext->__ss.__pc = pc = site;
+	else if (kfast_in(pc)) { fprintf(stderr, "a fault inside a stub, at its word %llu\n", (pc & 0x3FFF) % 192 / 4); exit(2); }
+	kemul_insn = insn;
+	if (!insn) insn = *(uint32_t *)pc;
+	int ok = kemul_access(ctx, fast ? xlate_fill : xlate);
+	if (ok && fast) kfast_note(pc, insn);
+	if (!ok) {
 		fprintf(stderr, "kemul refused 0x%08x\n", *(uint32_t *)uc->uc_mcontext->__ss.__pc);
 		exit(2);
 	}
@@ -99,6 +117,41 @@ static struct { const char *name; case_fn *fn; } cases[] = {
 	{ "ld1r-ld4r", t_rep }, { "ld1-4 one lane", t_lane_ld }, { "st1-4 one lane", t_lane_st },
 };
 
+/* kfast_asm.S against memmove and memset: any place, length and overlap, pages in the table or not (then
+ * the access faults and is done by hand). copy_as_kernel's part of it (kstart.c) is not tried here */
+typedef void routine(void);
+static void call(routine *f, uint64_t to, uint64_t from, uint64_t n, uint64_t fill)
+{
+	register uint64_t x1 __asm__("x1") = from, x2 __asm__("x2") = n, x3 __asm__("x3") = to, x4 __asm__("x4") = fill;
+	__asm__ volatile("blr %4" : "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4) : "r"(f)
+			 : "x0", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x30", "cc", "memory");
+	if (x2) { printf("a copy stopped early\n"); exit(2); }
+}
+static int copies(uint8_t *real)
+{
+	int wrong = 0;
+	srandom(7);
+	for (int i = 0; i < SZ; i++) real[i] = backing[i] = (uint8_t)(i * 13);
+	for (int k = 0; k < 20000 && wrong < 5; k++) {
+		uint64_t n = (uint64_t)random() % (k & 1 ? 200 : 6000), to = (uint64_t)random() % (SZ - n), from = k & 2 ? (uint64_t)random() % (SZ - n) : to + (uint64_t)random() % 140 - 70;
+		if (from > SZ - n) from = to;
+		int what = k % 5;
+		if (what == 4) {
+			uint64_t b = (uint64_t)(random() & 255);
+			memset(real + to, (int)b, n);
+			call((routine *)kfast_fill_bytes, (uint64_t)trap + to, 0, n, b * 0x0101010101010101ULL);
+		} else {
+			memmove(real + to, real + from, n);
+			if (to - from < n) call((routine *)kfast_copy_backward, (uint64_t)trap + to + n, (uint64_t)trap + from + n, n, 0);
+			else call((routine *)kfast_copy_forward, (uint64_t)trap + to, (uint64_t)trap + from, n, 0);
+		}
+		if (memcmp(real, backing, SZ)) { printf("  copy %d: to %llu from %llu, %llu bytes: different\n", k, (unsigned long long)to, (unsigned long long)from, (unsigned long long)n); wrong++; memcpy(backing, real, SZ); }
+		if (k % 3 == 0) kfast_forget((uint64_t)trap + (uint64_t)(random() % 4) * 4096);
+	}
+	printf("%-16s %s\n", "copy and fill", wrong ? "DIFFERENT" : "ok (20000, against memmove and memset)");
+	return wrong != 0;
+}
+
 int main(void)
 {
 	static uint8_t real[SZ] __attribute__((aligned(SZ)));
@@ -125,6 +178,35 @@ int main(void)
 				if (real[j] != backing[j]) { printf("  memory differs first at +0x%x: cpu %02x, kemul %02x\n", j, real[j], backing[j]); break; }
 		}
 	}
-	printf("%d of %d cases match\n", n - bad, n);
+	/* again through stubs: at each place in a page, also across its end */
+	fast = 1; kfast_after = 1;
+	uint8_t *code = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	int fastbad = 0;
+	for (int i = 0; i < n; i++) memcpy(code + i * 4096, (void *)((uint64_t)cases[i].fn), 2048);
+	mprotect(code, 1 << 20, PROT_READ | PROT_EXEC);
+	sys_icache_invalidate(code, 1 << 20);
+	for (int i = 0; i < n; i++) {
+		long left = 0;
+		static const int offs[] = { 256, 256, 256, 4096 - 64, 4096 - 64, 256, 8192 - 8, 8192 - 8, 5000, 5000 };
+		int ok = 1;
+		for (unsigned t = 0; t < sizeof offs / sizeof *offs; t++) {
+			out_t want, got;
+			if ((offs[t] & 15) && (cases[i].fn == t_casp || cases[i].fn == t_excl || cases[i].fn == t_lse || cases[i].fn == t_cas || cases[i].fn == t_cas_w)) continue;
+			for (int j = 0; j < SZ; j++) real[j] = backing[j] = (uint8_t)(j * 7 + 1);
+			memset(&want, 0, sizeof want); memset(&got, 0, sizeof got);
+			cases[i].fn(real + offs[t], &want);
+			long before = kemul_stats.done;
+			((case_fn *)(code + i * 4096))(trap + offs[t], &got);
+			left = kemul_stats.done - before;
+			if (memcmp(real, backing, SZ) || memcmp(&want, &got, sizeof want)) { ok = 0; printf("  %s at %d, round %u: different\n", cases[i].name, offs[t], t); }
+		}
+		kfast_flush();
+		printf("%-16s %s through stubs (%ld still by hand)\n", cases[i].name, ok ? "ok" : "DIFFERENT", left);
+		fastbad += !ok;
+	}
+	bad += copies(real);
+	printf("%ld stubs, %ld instructions without one\n", kfast_stats.sites, kfast_stats.refused);
+	bad += fastbad;
+	printf("%d of %d cases match\n", 2 * n + 1 - bad, 2 * n + 1);
 	return bad != 0;
 }

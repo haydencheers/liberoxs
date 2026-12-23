@@ -20,6 +20,7 @@
 // below SP; an interrupt may come between any two of their instructions. They are
 // in the kernel's RAM, where kirq.c lets interrupts in and a branch reaches.
 #include "kpatch.h"
+#include "kfast.h"
 #include "kmem.h"
 #include "ksys.h"
 #include <stdio.h>
@@ -214,4 +215,5 @@ void kpatch_done(void)
 	sys_icache_invalidate(stubs, STUB_PAGES * 4096);
 	if (mprotect(stubs, STUB_PAGES * 4096, PROT_READ | PROT_EXEC)) { perror("kpatch"); exit(1); }
 	km_set_kseg0(stub_page, STUB_PAGES, KM_KERNEL_RX);
+	if (!kfast_off) km_private_code((uint64_t)stubs, (uint64_t)stubs + STUB_PAGES * 4096);
 }

@@ -29,6 +29,7 @@ static uint8_t *vr(ucontext_t *uc, int r) { return (uint8_t *)&uc->uc_mcontext->
 
 static kemul_xlate_fn xlate;
 uint64_t kemul_fault_va;
+uint32_t kemul_insn;
 
 /* copy between the kernel's address va and buf, a 4 KiB page at a time */
 static int mem(uint64_t va, void *buf, unsigned n, int write)
@@ -244,7 +245,7 @@ int kemul_access(void *ctx, kemul_xlate_fn fn)
 {
 	ucontext_t *uc = ctx;
 	uint64_t pc = uc->uc_mcontext->__ss.__pc;
-	uint32_t insn = *(uint32_t *)pc;
+	uint32_t insn = kemul_insn ? kemul_insn : *(uint32_t *)pc;
 	int rn = (insn >> 5) & 31, rt = insn & 31, r = -1;
 	uint64_t base = *xr(uc, rn, 1);
 	xlate = fn;

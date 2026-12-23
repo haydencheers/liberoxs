@@ -565,9 +565,45 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    Two runs each, us, today and without: system call 1.9, 6.1-6.4; small file 67-69,
    211-222; program start 8.0-8.6 ms, 11.6-12.6 ms; registry read 7.4, 64-67; a line
    of text 10, 321-337; a window 3.4 ms, 141-148 ms; reading and writing big files the same.
-   So C needs those places to find the page themselves, as Linux does: first the system
-   call's arguments, then win32k. No new kind of mapping, so B's risk is not there.
-   **C is the way to try first.**
+   So C needs those places to find the page themselves, as Linux does. No new kind of
+   mapping, so B's risk is not there. **C is the way to try first.**
+   **C, step 1: done, 23 Dec 2026 (`host/kfast.c`, `kfast_asm.S`): the speed is back on one
+   processor.** An instruction whose access had to be done by hand a few times becomes a
+   branch to a stub that looks the page up in a table, a TLB in software. Copies look up each
+   page once, also in drivers with their own `memcpy`. About 1,600 instructions in
+   the whole kernel get a stub. On with `LIBEROXS_NOUSERMIRROR=1`; `LIBEROXS_FAST=1` alone
+   keeps programs' memory mapped too, to compare. The default is as before.
+   Today (two runs) and this (one run) [V], us:
+
+   | | today | not mapped, looked up |
+   |---|---|---|
+   | system call | 1.9 | 1.8 |
+   | process round trip | 33.9 | 18.7 |
+   | program start and end | 7,704, 7,813 | 4,352 |
+   | small file | 68, 66 | 64 |
+   | list system32 | 268, 242 | 256 |
+   | registry read | 7.5, 7.4 | 7.4 |
+   | a line of text | 10.2, 10.1 | **12.2** |
+   | 800x600 to the screen | 64 | 62 |
+   | a window made and destroyed | 3,415, 3,298 | 2,853 |
+
+   Firefox's page is on the screen after 5.5, 5.5 s today and 5.0, 4.5 s with this
+   (pictures each half second); 1080p video drops no frame in either.
+   Audit (`LIBEROXS_CHECK=1`): after every TLBI and address-space switch each entry of the
+   table against the kernel's page tables. 11.6 million looked at, none at a wrong page;
+   entries for writes to pages just made read-only were behind for up to 142 looks, until
+   the kernel's own TLBI for them, as on a CPU.
+   Tests in this mode, all as today: 16 starts, Intel programs, 576 starts of Go programs,
+   Python, Java, a recorded tone, kernel32 (309 clean of 330; `ProcessAddressSpaceIsolation`
+   fails 2 or 4 checks in either mode, as Windows runs out of memory at about 95 of its 300
+   programs; none saw another's memory). Not tried, as it never came up: the kernel wanting
+   the place where stubs are (`kfast_evict`).
+   For step 2: exclusives (LDXR/STXR), CASP, DC ZVA and LD1-4 are still done by hand, as
+   plain reads and writes, which is wrong with a second processor; the table must be
+   per processor; a TLBI must reach the other processors' tables; an interrupt must
+   not come between look-up and access (`kfast_in`).
+   **C, step 2:** the host's per-processor state apart (`kuser.c`, `kirq.c`, `ksys.c`), then a
+   second virtual CPU in the one VM, then the kernel starting it.
    **Risk of B: it maps the same RAM into several VMs, executable in each. An odd mapping has
    stopped the whole Mac before (`upstream-bugs.md`, 1). Ask Hayden before running it.**
 0. The screen size following the window; the clipboard. Speed still to
@@ -707,7 +743,7 @@ runs through FEX in the VM.
 | 7.3 | Clipboard with macOS | Claude | R6 | to do |
 | 7.4 | Dock and menu bar for Windows programs | Claude | R6 | to do |
 | 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | done [V] 23 Dec 2026: `tools/bench.sh`, `performance.md` |
-| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | under way (23 Dec 2026, see above): taking turns in the kernel gains too little; next, one Mac process per processor |
+| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | under way (23 Dec 2026, see above): taking turns in the kernel gains too little; design C, step 1 of it done: programs' memory never mapped, at today's speed |
 
 ## F: keeping the fork
 

@@ -58,6 +58,12 @@ int km_runs(km_run *out, int max);
 int km_fault(uint64_t va, int write, int exec);
 /* the host address of the kernel's address va (through KSEG0), or NULL */
 uint8_t *km_xlate(uint64_t va, int write);
+/* the same for an access done by hand at an instruction that will come again (kfast.c) */
+uint8_t *km_xlate_fast(uint64_t va, int write);
+/* from now on the code in lo..hi of RAM runs from a private copy of it, like all other code */
+void km_private_code(uint64_t lo, uint64_t hi);
+/* is pc in private code? */
+int km_is_code(uint64_t pc);
 /* keep the free parts of lo..hi (program addresses) for the kernel's mirrors,
  * no access until then; returns the number of free ranges taken */
 int km_reserve_programs(uint64_t lo, uint64_t hi);
@@ -72,12 +78,15 @@ int km_rw(uint64_t va, void *buf, uint64_t n, int write);
  * page that is not there or may not be written */
 uint64_t km_copy(uint64_t to, uint64_t from, uint64_t n, int back);
 uint64_t km_fill(uint64_t to, uint64_t fill, uint64_t n);
+extern uint64_t km_stopped_va;	/* where the last of these stopped, and whether it was to be written */
+extern int km_stopped_write;
 /* what km_fault found for va: 0 no valid entry, 1 valid */
 int km_present(uint64_t va);
 /* the raw last-level entry for va (~0 if a table above it is missing), for reports */
 uint64_t km_entry(uint64_t va);
 void km_dump_walk(uint64_t va);
 int km_check(const char **what, uint64_t *where);
+extern long km_fast_checked, km_fast_behind;	/* entries of kfast.c's table it found right */
 /* the kernel wrote a system register (TTBR0/1: another address space) */
 void km_msr(uint32_t enc, uint64_t old, uint64_t value);
 /* the kernel ran a TLBI */

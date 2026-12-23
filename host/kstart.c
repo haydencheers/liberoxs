@@ -6,6 +6,7 @@
 #include "kmem.h"
 #include "ktime.h"
 #include "kpatch.h"
+#include "kfast.h"
 #include "kemul.h"
 #include "kcon.h"
 #include "kshare.h"
@@ -193,6 +194,7 @@ static void check_mirrors(const char *after)
 	last_bad = where & ~0x3FFFULL;
 	const char *fn = sym_at(ksys_pc, &o);
 	fprintf(stderr, "check: after %s at %s+0x%llx: %s (0x%llx)\n", after, fn, (unsigned long long)o, what, (unsigned long long)where);
+	if (strstr(what, "look-up")) km_dump_walk(where);
 }
 static void tlbi_checked(uint32_t insn, uint64_t xt) { km_tlbi(insn, xt); check_mirrors("TLBI"); }
 static void msr_checked(uint32_t enc, uint64_t old, uint64_t v) { km_msr(enc, old, v); check_mirrors("MSR"); }
@@ -372,6 +374,28 @@ static void note_slow(uint64_t va, uint64_t pc, uint64_t lr, uint64_t fp)
 /* A trap in the kernel's memcpy, memmove or memset (overlay ntos/ke/arm64/lxcopy.S): the
  * registers say what is left, and the host does it all at once, up to a page that is not
  * there. 0 if not there, or nothing could be done: then the one access as any other. */
+static uint64_t copy_entry(const char *name, const uint32_t *host)	/* the kernel's routine goes to the host's */
+{
+	uint32_t *p = (uint32_t *)sym(name);
+	uint64_t to = (uint64_t)host;
+	if (!p) return 0;
+	for (uint32_t hw = 0; hw < 4; hw++) p[hw] = (hw ? 0xF2800000 : 0xD2800000) | hw << 21 | (uint32_t)(to >> (16 * hw) & 0xFFFF) << 5 | 16;	/* mov x16, host */
+	p[4] = 0xD61F0200;	/* br x16 */
+	return (uint64_t)p;
+}
+static uint64_t copy_fwd, copy_bwd, copy_fill;
+/* a fault in the host's own copy routine (kfast_asm.S): the same moment in the kernel's */
+static int copy_as_kernel(ucontext_t *uc)
+{
+	uint64_t pc = uc->uc_mcontext->__ss.__pc;
+	if (pc < (uint64_t)kfast_copy_forward || pc >= (uint64_t)kfast_copy_end) return 0;
+	__uint64_t *x = uc->uc_mcontext->__ss.__x;
+	x[1] -= x[13]; x[3] -= x[14];
+	x[13] = x[14] = 0;
+	uc->uc_mcontext->__ss.__pc = pc >= (uint64_t)kfast_fill_bytes ? copy_fill : pc >= (uint64_t)kfast_copy_backward ? copy_bwd : copy_fwd;
+	return 1;
+}
+
 static int copy_for_kernel(ucontext_t *uc)
 {
 	static uint64_t fwd, bwd, fill, end;
@@ -380,8 +404,13 @@ static int copy_for_kernel(ucontext_t *uc)
 		if (!fwd || !bwd || !fill || !end) { fwd = bwd = fill = ~0ULL; end = 1; }
 	}
 	uint64_t pc = uc->uc_mcontext->__ss.__pc;
-	if (pc < fwd || pc >= end) return 0;
 	__uint64_t *x = uc->uc_mcontext->__ss.__x;
+	if (pc >= (uint64_t)kfast_copy_forward && pc < (uint64_t)kfast_fill_bytes) {
+		uint64_t to = x[3] - x[14], from = x[1] - x[13];
+		if ((to > from ? to - from : from - to) < 64) return 0;	/* as below, and it stays where it is */
+	}
+	if (copy_as_kernel(uc)) pc = uc->uc_mcontext->__ss.__pc;
+	if (pc < fwd || pc >= end) return 0;
 	uint64_t to = x[3], from = x[1], n = x[2], done;
 	if (pc >= fill) {
 		done = km_fill(to, x[4], n);
@@ -411,6 +440,11 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	 * has nothing to do, as RAM here is coherent */
 	int cm = (ec & ~1u) == 0x24 && (esr & (1u << 8));
 	uint64_t fault_va = (uint64_t)si->si_addr;
+	/* in a stub of kfast.c, at the kernel's own instruction: as if at its place in the kernel */
+	uint32_t moved = 0;
+	uint64_t site = kfast_site(pc, &moved);
+	if (site) uc->uc_mcontext->__ss.__pc = pc = site;
+	kemul_insn = moved;
 	/* data (0x24/0x25) and instruction (0x20/0x21) aborts: perhaps a kernel mapping to mirror */
 	if ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)
 		switch (km_fault((uint64_t)si->si_addr, (ec & ~1u) == 0x24 && (esr & (1u << 6)) && !cm, (ec & ~1u) == 0x20)) {
@@ -418,12 +452,23 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		case 2: if (cm) { slow_cm++; km_last_kind = 3; sample_fn(pc); uc->uc_mcontext->__ss.__pc = pc + 4; return; }
 			kemul_fault_va = 0;
 			if ((ec & ~1u) == 0x24 && copy_for_kernel(uc)) return;
-			if ((ec & ~1u) == 0x24 && kemul_access(uc, km_xlate)) { note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
+			if (uc->uc_mcontext->__ss.__pc != pc) {	/* one of our copies, at a page that is not there: the kernel's, at its own routine */
+				pc = uc->uc_mcontext->__ss.__pc;
+				fault_va = km_stopped_va;	/* (not always the one that faulted: the other page may be the one missing) */
+				esr = (esr & ~(1u << 6)) | (km_stopped_write ? 1u << 6 : 0);
+				slow_failed++;
+				break;
+			}
+			if (!moved && !kfast_off && (ec & ~1u) == 0x24) moved = *(uint32_t *)pc;
+			if ((ec & ~1u) == 0x24 && kemul_access(uc, kfast_off ? km_xlate : km_xlate_fast)) {
+				if (!kfast_off && !kemul_insn && km_is_code(pc)) kfast_note(pc, moved);
+				note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
 			slow_failed++;
 			/* an access that runs into a page that is not there: the kernel's to fix, at that page */
 			if (kemul_fault_va) fault_va = kemul_fault_va;
-			else fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", *(uint32_t *)pc);
+			else fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", moved ? moved : *(uint32_t *)pc);
 		}
+	if (copy_as_kernel(uc)) pc = uc->uc_mcontext->__ss.__pc;
 	/* anything else the kernel's own code did: the kernel's fault handler decides */
 	if (pc >= KM_KSEG0_BASE && pc < IMPORT_TRAP && ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)) {
 		uint64_t far = fault_va;
@@ -590,6 +635,9 @@ static void report(void)
 			fprintf(stderr, "\n");
 		}
 	}
+	if (km_fast_checked) fprintf(stderr, "check: %ld entries of the look-up table compared with the kernel's tables, %ld behind them for a moment\n", km_fast_checked, km_fast_behind);
+	if (!kfast_off) fprintf(stderr, "looked up in place: %ld instructions (%ld could not be), %ld pages entered, %ld forgotten, %ld flushes, %ld switches (%ld to a new address space), %ld moved out of the way, %ld drivers' copy routines\n",
+		kfast_stats.sites, kfast_stats.refused, kfast_stats.fills, kfast_stats.forgotten, kfast_stats.flushes, kfast_stats.switches, kfast_stats.fresh, kfast_stats.evicted, kfast_stats.copies);
 	fprintf(stderr, "memory: %ld mirrored (%ld write/execute flips, %ld copies of code), %ld removed (%ld address-space switches), %ld pages dirtied, %ld TLBIs; %ld accesses done by the host (%ld unknown); %ld exceptions delivered, %ld resumed\n",
 		km_stats.mirrored, km_stats.flips, km_stats.copies, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
 		ktrap_stats.delivered, ktrap_stats.resumed);
@@ -696,6 +744,8 @@ int main(int argc, char **argv)
 		RAM_BYTES += (disk_len + (2 << 20) - 1) & ~((2ULL << 20) - 1);
 	} else if (strcmp(disk, "none"))
 		fprintf(stderr, "kstart: no disk (%s: %s)\n", disk, strerror(errno));
+	/* accesses that look their page up themselves: with programs' memory not mapped here, or to compare */
+	kfast_off = getenv("LIBEROXS_FAST") ? !atoi(getenv("LIBEROXS_FAST")) : !getenv("LIBEROXS_NOUSERMIRROR");
 	void *ram = km_init(RAM_FIRST_PAGE, RAM_BYTES / 4096);
 	if (disk_fd >= 0) {
 		uint64_t pg = disk_page = km_take((disk_len + 4095) / 4096, 16, KM_DISK);
@@ -860,6 +910,12 @@ int main(int argc, char **argv)
 			printf("%s at %p\n", m->base_name, m->img.base);
 		}
 	}
+	if (!kfast_off) {
+		copy_fwd = copy_entry("LxCopyForward", kfast_copy_forward);
+		copy_bwd = copy_entry("LxCopyBackward", kfast_copy_backward);
+		copy_fill = copy_entry("LxFill", kfast_fill_bytes);
+		kfast_start();
+	}
 	*(uint32_t *)sym("KeBugCheckEx") = KSYS_BRK_BUGCHECK;	/* before the code goes read-only */
 	kx_targets.trap_return = sym("KiTrapReturn");	/* it reads x18: the host returns to user mode instead */
 	*(uint32_t *)kx_targets.trap_return = KTRAP_BRK_TRAP_RETURN;
@@ -873,6 +929,19 @@ int main(int argc, char **argv)
 	}
 	printf("ntoskrnl.exe at %p (%ld relocations), RAM %llu MiB at %p, %d symbols\n",
 	       k.base, k.relocs_applied, RAM_BYTES >> 20, ram, nsyms);
+
+	if (!kfast_off) {	/* all code private, so that it can be changed; and no page of RAM is ever code here */
+		for (int i = 0; i < kl_count; i++) {
+			pe_image *m = &kl_modules[i].img;
+			for (uint32_t j = 0; j < m->nsections; j++)
+				if (m->sections[j].flags & 0x20000000)
+					km_private_code((uint64_t)m->base + m->sections[j].va, (uint64_t)m->base + m->sections[j].va + m->sections[j].size);
+		}
+		uint64_t pages = 512, at = km_take(pages, 4, KM_CODE);
+		km_set_kseg0(at, pages, KM_KERNEL_RX);
+		km_private_code((uint64_t)km_va(at), (uint64_t)km_va(at + pages));
+		kfast_arena((uint64_t)km_va(at), pages * 4096);
+	}
 
 	/* until KiInitializeSystem installs its own, a zeroed per-CPU block */
 	static uint8_t early_pcr[0x10000] __attribute__((aligned(4096)));
@@ -912,7 +981,7 @@ int main(int argc, char **argv)
 	kuser_verbose = getenv("LIBEROXS_VERBOSE") != NULL;
 	km_explain = ktrap_verbose;
 	if (strcmp(getenv("LIBEROXS_VM") ? getenv("LIBEROXS_VM") : "", "none"))
-		kuser_init(ram, RAM_FIRST_PAGE << 12, RAM_BYTES);
+		kuser_init(kfast_off ? ram : (void *)(KM_PHYS_MAP + (RAM_FIRST_PAGE << 12)), RAM_FIRST_PAGE << 12, RAM_BYTES);
 	void (*start)(liberoxs_boot *) = (void *)sym("LiberoxsStartKernel");
 	atexit(report);
 	start(&boot);
