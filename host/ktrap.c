@@ -91,6 +91,7 @@ extern __attribute__((noreturn)) void kx_enter(uint64_t at, void (*fn)(void));
 /* KPCR and KTHREAD (ksarm64.h) */
 #define PC_CURRENT_THREAD 0x988
 #define TH_DEBUG_ACTIVE	0x03
+#define PC_CURRENT_IRQL	0x38
 #define TH_INITIAL_STACK 0x28
 #define TH_TRAP_FRAME	0x88
 #define TH_TEB		0xe8
@@ -195,6 +196,43 @@ static uint64_t current_thread(void)
 	uint64_t pcr = kcpu_pcr(), thread = 0;
 	km_rw(pcr + PC_CURRENT_THREAD, &thread, 8, 0);
 	return thread;
+}
+
+/*
+ * Programs run at IRQL 0. Leaving the kernel at another one is a mistake that
+ * Windows itself only finds at the end of the thread's next system call, too
+ * late to see who made it; entering at another one means that somebody wrote to
+ * this processor's block while it ran a program.
+ */
+int ktrap_slow_ms;	/* LIBEROXS_TIMES=n: also each exception or system call that takes n ms or more */
+static struct { uint64_t t, thread; uint32_t esr; uint64_t far, pc; } began[KCPUS * 64];
+static uint64_t ticks(void) { return __builtin_arm_rsr64("CNTVCT_EL0"); }
+static void slow_begin(uint32_t esr, uint64_t far, uint64_t pc)
+{
+	uint64_t th = current_thread(), i = (th >> 12) * 31 % (KCPUS * 64);
+	began[i].t = ticks(); began[i].thread = th; began[i].esr = esr; began[i].far = far; began[i].pc = pc;
+}
+extern void kstart_time(const char *what);
+static void slow_end(void)
+{
+	uint64_t th = current_thread(), i = (th >> 12) * 31 % (KCPUS * 64), ms10, process = 0;
+	if (began[i].thread != th || (ms10 = (ticks() - began[i].t) * 10000 / __builtin_arm_rsr64("CNTFRQ_EL0")) < (uint64_t)ktrap_slow_ms * 10) return;
+	char name[16] = "?", what[160];
+	km_rw(th + 0x240, &process, 8, 0);
+	km_rw(process + 0x328, name, 15, 0);
+	name[15] = 0;
+	snprintf(what, sizeof what, "    %s thread %llx: %s 0x%x (%llx) took %llu.%llu ms", name, (unsigned long long)th, began[i].esr >> 26 == 0x15 ? "system call" : "exception",
+		began[i].esr >> 26 == 0x15 ? began[i].esr & 0xFFFF : began[i].esr, (unsigned long long)began[i].far, (unsigned long long)ms10 / 10, (unsigned long long)ms10 % 10);
+	kstart_time(what);
+}
+static void check_irql(const char *when, uint64_t what)
+{
+	static int said;
+	uint64_t pcr = kcpu_pcr();
+	uint8_t irql = pcr ? *(volatile uint8_t *)(pcr + PC_CURRENT_IRQL) : 0;
+	if (!irql || said++ > 20) return;
+	fprintf(stderr, "ktrap: IRQL %d on processor %d %s (%llx), thread %llx\n", irql, kcpu_me()->no, when,
+		(unsigned long long)what, (unsigned long long)current_thread());
 }
 
 /* the floating-point state a trap frame's VfpState says to restore */
@@ -325,6 +363,8 @@ void ktrap_to_user(uint64_t at, int irq)
 #define uc (*uc_)
 	const uint8_t *kx_fp = kcpu_me()->fp;
 	kcpu_me()->in_host = 1;
+	if (ktrap_slow_ms && !irq) slow_end();
+	check_irql(irq ? "returning from an interrupt to a program" : "returning to a program", at);
 	uc.uc_mcontext = &mc;
 	memcpy(&mc.__ns.__v[8], kx_fp, 128);
 	mc.__ns.__fpcr = (uint32_t)U64(kx_fp, 128);
@@ -343,6 +383,8 @@ void ktrap_user_sync(const kuser_regs *r, uint64_t kernel_sp, uint32_t esr, uint
 {
 	OWN(uint8_t, f, FRAME_SIZE);
 	uint64_t at = (kernel_sp - 0x80 - FRAME_SIZE) & ~15ULL;
+	check_irql("entering from a program", esr);
+	if (ktrap_slow_ms) slow_begin(esr, far, r->pc);
 	memset(f, 0, FRAME_SIZE);
 	U64(f, C_VECTOR) = 8;	/* sync, lower EL, AArch64 */
 	U64(f, C_ESR) = esr;
@@ -381,6 +423,7 @@ void ktrap_user_irq(const kuser_regs *r, uint64_t kernel_sp)
 {
 	OWN(uint8_t, q, IRQ_SIZE);
 	uint64_t at = (kernel_sp - IRQ_SIZE) & ~15ULL;
+	check_irql("entering from a program by an interrupt", 0);
 	memset(q, 0, IRQ_SIZE);
 	for (int i = 0; i < 20; i++) U64(q, IRQ_X0 + i * 8) = r->x[i];
 	U64(q, IRQ_X20) = r->x[20];
@@ -413,6 +456,7 @@ void ktrap_user_irq(const kuser_regs *r, uint64_t kernel_sp)
 void ktrap_thread_user(void *ctx, uint64_t trap)
 {
 	ucontext_t *uc = ctx;
+	check_irql("starting a thread's program", trap);
 	uc->uc_mcontext->__ss.__x[0] = trap;
 	uc->uc_mcontext->__ss.__x[1] = trap - EX_LENGTH;
 	uc->uc_mcontext->__ss.__pc = (uint64_t)kx_thread_user;

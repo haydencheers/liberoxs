@@ -49,6 +49,18 @@
 #ifdef __ASSEMBLER__
 
 /* the host's block in \reg */
+/*
+ * The current thread. Not with mrs tpidr_el1 and a load: between the two the thread
+ * may go on on another processor, and would find another thread there. These four
+ * instructions are started again when an interrupt comes among them (host/kirq.c).
+ */
+.macro LX_THREAD reg
+    mrs     \reg, tpidrro_el0
+    and     \reg, \reg, #-8
+    ldr     \reg, [\reg, #LX_SLOT_PCR]
+    ldr     \reg, [\reg, #PcCurrentThread]
+.endm
+
 .macro LX_CPU reg
     mrs     \reg, tpidrro_el0
     and     \reg, \reg, #-8

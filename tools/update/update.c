@@ -11,6 +11,7 @@
 // Runs as SYSTEM. The disk is a copy, thrown away if this fails, so any error ends it.
 #include <windows.h>
 #include <aclapi.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,12 +19,24 @@
 #define PART (1u << 20)
 #define MAXP 1024
 static BYTE *ours, *theirs;
-static WCHAR old_dir[MAXP];
+static WCHAR old_dir[MAXP], result[MAXP];	/* result: SOURCE\result.txt, read by update.sh (text on the console's screen may be redrawn in another form) */
+
+static void tell(const char *format, ...)
+{
+	va_list a;
+	char line[3 * MAXP];
+	va_start(a, format);
+	vsnprintf(line, sizeof line, format, a);
+	va_end(a);
+	printf("\n%s\n", line);
+	FILE *f = _wfopen(result, L"wb");
+	if (f) { fprintf(f, "%s\n", line); fclose(f); }
+}
 
 static int fail(const char *what, const WCHAR *path)
 {
 	DWORD e = GetLastError();
-	printf("\nupdate: %s: %ls (error %lu)\n", what, path, e);
+	tell("update: %s: %ls (error %lu)", what, path, e);
 	return 0;
 }
 
@@ -171,6 +184,7 @@ int wmain(int argc, WCHAR **argv)
 
 	if (argc < 3) { printf("update SOURCE TARGET [/check]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
+	swprintf(result, MAXP, L"%ls\\result.txt", argv[1]);
 	if (!privilege(L"SeBackupPrivilege") || !privilege(L"SeRestorePrivilege")) return 1;
 	ours = malloc(PART); theirs = malloc(PART);
 	swprintf(old_dir, MAXP, L"\\\\?\\%ls\\Windows\\liberoxs-old", argv[2]);
@@ -178,7 +192,7 @@ int wmain(int argc, WCHAR **argv)
 	FILE *f = _wfopen(list, L"rb");
 	if (!f || !ours || !theirs) { fail("cannot open", list); return 1; }
 	while (fgets(line, sizeof line, f)) total++;
-	if (!total) { printf("update: no files listed\n"); return 1; }
+	if (!total) { tell("update: no files listed"); return 1; }
 	rewind(f);
 	if (!check) {
 		if (!CreateDirectoryW(old_dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) { fail("cannot make", old_dir); return 1; }
@@ -186,7 +200,7 @@ int wmain(int argc, WCHAR **argv)
 	}
 	while (fgets(line, sizeof line, f)) {
 		line[strcspn(line, "\r\n")] = 0;
-		if (!MultiByteToWideChar(CP_UTF8, 0, line, -1, name, MAXP)) { printf("update: a bad name: %s\n", line); return 1; }
+		if (!MultiByteToWideChar(CP_UTF8, 0, line, -1, name, MAXP)) { tell("update: a bad name: %s", line); return 1; }
 		swprintf(from, MAXP, L"%ls\\files\\%ls", argv[1], name);
 		swprintf(to, MAXP, L"\\\\?\\%ls\\%ls", argv[2], name);
 		HANDLE s = open_file(from, GENERIC_READ, OPEN_EXISTING);
@@ -194,7 +208,7 @@ int wmain(int argc, WCHAR **argv)
 		int r = same(s, to);
 		if (r < 0) return 1;
 		if (!r) {
-			if (check) { printf("\nupdate: not updated: %ls\n", to); return 1; }
+			if (check) { tell("update: not updated: %ls", to); return 1; }
 			if (!replace(s, to, changed)) return 1;
 			changed++;
 		}
@@ -205,9 +219,9 @@ int wmain(int argc, WCHAR **argv)
 	fclose(f);
 	int left = tidy();
 	if (check) {
-		if (left) { printf("\nupdate: %d old files cannot be deleted\n", left); return 1; }
+		if (left) { tell("update: %d old files cannot be deleted", left); return 1; }
 		RemoveDirectoryW(old_dir);
-		printf("\nUPDATE CHECKED %d files\n", total);
-	} else printf("\nUPDATE DONE %d of %d files replaced, %d old ones in use until the restart\n", changed, total, left);
+		tell("UPDATE CHECKED %d files", total);
+	} else tell("UPDATE DONE %d of %d files replaced, %d old ones in use until the restart", changed, total, left);
 	return 0;
 }

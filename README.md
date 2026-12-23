@@ -28,7 +28,8 @@ system drive](docs/first-desktop.png)
 ## What works
 
 - Windows starts and runs a command in under 2 s on Apple silicon (M4 Pro); the
-  desktop is up in under 10 s.
+  desktop is up in under 10 s. With `--core`, which leaves out services and the logon, a
+  command takes about 0.7 s, starting Windows included.
 - Programs compute and draw at about the speed of LiberNT in QEMU. System calls
   and messages between programs are slower, up to about 20 times
   ([docs/performance.md](docs/performance.md)).
@@ -52,7 +53,7 @@ system drive](docs/first-desktop.png)
 - Sound: what Windows plays comes out of the Mac's current output, with
   Windows' own volume control. There is no microphone.
 - Windows' clock and time zone are the Mac's.
-- Of the 330 `kernel32_apitest` tests that report a result, 308 pass with no
+- Of the 330 `kernel32_apitest` tests that report a result, 311 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
   to how liberoxs is set up (no `C:` drive, programs run as SYSTEM, a RAM disk).
 
@@ -65,8 +66,6 @@ system drive](docs/first-desktop.png)
   Only `--desktop` logs a user on.
 - Each Windows program's windows as Mac windows of their own: the desktop is
   one Mac window.
-- More than one CPU, unless you ask: `LIBEROXS_CPUS=2` (or 4) before the command
-  gives Windows more. It is new. Firefox then starts in 3.5 s instead of 5.5 s.
 - A rare hang during start-up was found and fixed on 22 Dec 2026. Too few runs
   have happened since to call it gone.
 
@@ -118,8 +117,9 @@ the terminal at any time; its last few seconds of changes may be lost. Windows' 
   mirrored are emulated one at a time.
 - **User mode.** Windows programs run in a Hypervisor.framework VM on the same
   thread. System calls and page faults return to the kernel.
-- **Threading.** One Mac thread is the single CPU. Helper threads provide the
-  timer, the screen and the window's input.
+- **Threading.** Windows has two processors (`LIBEROXS_CPUS` changes it). Each is one
+  Mac thread with its own virtual CPU. Helper threads provide the timer, the
+  screen and the window's input.
 - **Devices** are small LiberNT drivers that talk to the host: an interrupt
   controller, the keyboard and mouse (by interrupt), the Mac-folder drive, the
   console (`lxcon`), the screen and the disk (an image file behind a RAM disk).

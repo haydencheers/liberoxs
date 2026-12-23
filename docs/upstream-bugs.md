@@ -186,3 +186,82 @@ or hung mostly had processors missing, and since the change there have been none
 **What we do.** Patch 0044 waits as long as it takes.
 
 **How to see it.** Give Windows 4 processors in each of 8 copies on a 12-core Mac.
+
+## LiberNT: NUMBER_OF_PROCESSORS is from the last start
+
+**Project:** LiberNT (`base/system/smss/sminit.c`, `SmpCreateDynamicEnvironmentVariables`). **Found:**
+23 Dec 2026, starting one disk with 2 processors and then with 1. **Confirmed upstream:**
+not tried on LiberNT in QEMU. The code involved is LiberNT's own.
+
+**What goes wrong.** Programs started without a user logged on are told the wrong number of
+processors in the variable `NUMBER_OF_PROCESSORS`, or none on a new disk. A logged-on user's
+programs get the right one, and so does any program that asks Windows itself.
+
+**The cause.** Windows' first program reads these settings for its own use, and only then
+writes the new number down. What it starts inherits what it read.
+
+**What we do.** `lxcon`, which starts the terminal's program, sets the variable itself.
+
+**How to see it.** Start one disk with 2 processors, then with 1, and look at
+`echo %NUMBER_OF_PROCESSORS%` in the terminal.
+
+## LiberNT: a system call made by the kernel can change another thread
+
+**Project:** LiberNT (`sdk/include/asm/syscalls.inc`, the `Zw...` stubs; `ntos/ke/arm64/ctxswitch.S`,
+`KiThreadStartup`). **Found:** 23 Dec 2026, in long runs with several processors. **Confirmed
+upstream:** not tried on LiberNT in QEMU. Liberoxs makes it more likely (below), but the code allows it
+on any machine with more than one processor.
+
+**What goes wrong.** Rarely, Windows crashes (bug check 0x4A), or a program or the whole system
+stands still. It needs several processors and a lot of work: we saw it within minutes to half an hour.
+
+**The cause.** The kernel notes in the current thread's record that the kernel itself is calling. To
+find that record it first asks "which processor am I on?", then "which thread runs there?". If
+the thread is moved to another processor between the two questions, the answer is another
+thread, and the note goes into the wrong record. That thread is then treated as the kernel when it is
+a program, or goes back to its program with interrupts partly held off.
+In liberoxs the gap is wider: macOS clears the register that holds the first answer
+(x18) whenever it interrupts.
+
+`KiArm64UserServiceConvertToGui` in `trapvec.S` asks in the same way. Liberoxs does not use it.
+
+**What we do.** Patch 0045 asks both in one short piece of code, which the host starts again if
+it was interrupted in the middle (`LX_THREAD` in `lxdaif.h`). The host also reports a program
+that is entered or left with interrupts held off (`check_irql` in `host/ktrap.c`).
+
+**How to see it.** Four copies of Windows with 4 processors each, each starting Intel programs in three
+loops: before the change 2 or 3 of about 12 copies stopped within a minute.
+
+## LiberNT: the mark of a kernel's own system call is written in the wrong form
+
+**Project:** LiberNT (`sdk/include/asm/syscalls.inc` against `ntos/ke/arm64/trapc.c`). **Found:** 23 Dec
+2026, reading the code for the entry above. **Confirmed upstream:** by reading only.
+
+**What goes wrong.** Nothing was seen from this alone. The stubs leave a mark that says which
+mode to go back to. The code that reads it looks for the mark in another place and with
+another value, so it never finds it. The mode is also written over the byte that holds the interrupt level to
+return to.
+
+**What we do.** Patch 0045 writes it in the form that is read.
+
+## LiberNT: a 32-bit Intel program's thread can sleep for ever
+
+**Project:** LiberNT (`sdk/lib/rtl/srw.c` and `waitaddr.c`). **Found:** 23 Dec 2026, in long runs;
+it happens with 2 processors and more. **Confirmed upstream:** not tried on LiberNT in QEMU. The code
+involved is LiberNT's own.
+
+**What goes wrong.** A 32-bit Intel program with several threads hangs: one of them waits for a
+wake-up that was already used by somebody else.
+
+**The cause.** Such a program has two copies of Windows' basic library (`ntdll`): its own 32-bit
+one, and the 64-bit one the Intel emulator uses. Both let a thread sleep until it is
+"alerted", and the kernel keeps only one alert per thread. The program's library announces that it is about to
+sleep; before it does, the emulator may need to sleep for a lock of its own, and takes the
+alert meant for the program.
+
+**What we do.** Patch 0045: in such a program the 64-bit library goes on sleeping if the alert was not for it, and
+leaves an alert behind when it is done. At worst the program wakes once for nothing, which
+programs have to allow for anyway.
+
+**How to see it.** `tests/soak/jit.c`, built for 32-bit Intel: 2 of 3 runs were stuck before the change, none of
+5 after it.

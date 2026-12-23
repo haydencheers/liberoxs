@@ -837,6 +837,19 @@ void km_msr(uint32_t enc, uint64_t old, uint64_t value)
 	kcpu_unlock();
 }
 
+/* the same from the kernel's code, without a signal (ktrap_asm.S, kx_msr_ttbr0) */
+void km_msr_root(uint64_t value, int upper)
+{
+	kcpu *c = kcpu_me();
+	uint32_t enc = KSYS_ENC(3, 0, 2, 0, upper);
+	uint64_t *r = ksys_reg(enc), old = *r;
+	c->in_host = 1;		/* it holds nothing from the look-up table (kcpu_settle) */
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	*r = value;
+	if (ksys_on_msr) ksys_on_msr(enc, old, value);
+	__atomic_store_n(&c->in_host, 0, __ATOMIC_SEQ_CST);
+}
+
 static void msr(uint32_t enc, uint64_t old, uint64_t value)
 {
 	if ((enc == KSYS_ENC(3, 0, 2, 0, 0) || enc == KSYS_ENC(3, 0, 2, 0, 1)) && old != value) {

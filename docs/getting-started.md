@@ -94,8 +94,12 @@ From the liberoxs folder:
 ```sh
 tools/liberoxs                     # cmd.exe in this terminal
 tools/liberoxs cmd /c ver          # one command
+tools/liberoxs --core cmd /c ver   # the same, starting faster: no services, no logon
 tools/liberoxs --desktop           # the desktop, in a Mac window
 ```
+
+`--core` starts only what command-line programs need. Programs that use a Windows
+service get an error, and the disk is not checked for errors, so start without it now and then.
 
 The first `--desktop` lets Windows set itself up, then opens LiberNT's own
 Setup wizard; cancel it to use the desktop.
@@ -135,7 +139,7 @@ prompt in your terminal.
 | `LIBEROXS_TYPE=text` | Type text into the window (with `LIBEROXS_TYPE_AFTER=seconds`); prints how long each key took to show |
 | `LIBEROXS_SHARE_DRIVE=letter` | The drive letter for `--share` (default `M`) |
 | `LIBEROXS_RAM=N` | Windows' memory in MiB (2048 unless set; macOS provides only what is used) |
-| `LIBEROXS_CPUS=N` | Windows gets N processors (1 unless set; 2 and 4 are tested, 8 is the most). New; the disk has to be from the latest build (`tools/liberoxs --update`) |
+| `LIBEROXS_CPUS=N` | Windows gets N processors (2 unless set; 1, 2 and 4 are tested, 8 is the most). More than one needs a disk from the latest build; until you run `tools/liberoxs --update`, liberoxs uses one |
 | `LIBEROXS_SOUND=none` | No sound card. `=FILE.wav`: what Windows plays goes into that file and nothing is heard |
 | `LIBEROXS_NET=none` | No network: Windows' adapter does not start |
 

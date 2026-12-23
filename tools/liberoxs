@@ -12,6 +12,8 @@
 #                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
 #   tools/liberoxs --pwsh [args]    PowerShell 7 (unpacked in build/pwsh; copied
 #                                   onto X: the first time)
+#   tools/liberoxs --core [...]     a faster start for command-line programs: no services,
+#                                   logon or disk check (docs/performance.md)
 #   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
 #                                   --window [program] for one program in it.
 #                                   Closing the window ends the run.
@@ -28,6 +30,7 @@ while :; do
 	--fresh) shift; rm -f "$disk" "$disk.pwsh" "$disk.built" ;;
 	--update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
 	--pwsh) shift; pwsh=1 ;;
+	--core) shift; LIBEROXS_CORE=1; export LIBEROXS_CORE ;;
 	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; desktop=1 ;;
 	--window) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI ;;
 	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }
@@ -41,7 +44,10 @@ if [ ! -f "$disk" ]; then
 	echo "liberoxs: a new disk, build/disk.img, from the built image" >&2
 elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)" ]; then
 	echo "liberoxs: Windows on build/disk.img is not from the latest build; tools/liberoxs --update brings it up to date and keeps what is on it" >&2
-	if [ "${LIBEROXS_CPUS:-1}" -gt 1 ]; then
+	if [ -z "$LIBEROXS_CPUS" ]; then
+		echo "liberoxs: until then with one processor, which is slower" >&2
+		LIBEROXS_CPUS=1; export LIBEROXS_CPUS
+	elif [ "$LIBEROXS_CPUS" -gt 1 ]; then
 		echo "liberoxs: with several processors (LIBEROXS_CPUS) Windows and liberoxs have to be from the same build: update first" >&2
 		exit 1
 	fi

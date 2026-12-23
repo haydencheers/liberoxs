@@ -82,7 +82,9 @@ void mainCRTStartup(void)
     path(p, "bench.txt");
     file = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     for (int k = 0; k < 16; k++) say("................................................................\r\n"); /* too long to live inside NTFS' own records, so the disk image has it in one piece */
-    if (!only) Sleep(GetTickCount() < 40000 ? 40000 - GetTickCount() : 0);             /* the rest of start-up is over */
+    DWORD up = 40000;                                                                   /* the rest of start-up is over */
+    for (char *a = args; *a; a++) if (a[0] == '-' && a[1] == 'q') up = 8000;            /* -quick: a terminal's start-up is short */
+    if (!only) Sleep(GetTickCount() < up ? up - GetTickCount() : 0);
 
     TIME("cpu_1M_steps", 1, cpu());
     {

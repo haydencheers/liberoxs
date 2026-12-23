@@ -21,6 +21,7 @@
 #define HOST_SIZE    3
 #define HOST_COMMAND 4
 #define HOST_DONE    5
+#define HOST_CORE    6
 
 static LONG64 host(ULONG64 op, ULONG64 a, ULONG64 b, ULONG64 *second)
 {
@@ -69,6 +70,35 @@ static void FlushSystemVolume(void)
     CloseHandle(volume);
 }
 
+/* a start without a logon (LIBEROXS_CORE): what winlogon makes for the session, the desktop, is not there yet */
+static void MakeDesktop(void)
+{
+    typedef HWINSTA (WINAPI *StationFn)(LPCWSTR, DWORD, ACCESS_MASK, LPSECURITY_ATTRIBUTES);
+    typedef BOOL (WINAPI *UseFn)(HANDLE);
+    typedef BOOL (WINAPI *LogonFn)(DWORD, BOOL);
+    typedef HDESK (WINAPI *DesktopFn)(LPCWSTR, LPCWSTR, DEVMODEW *, DWORD, ACCESS_MASK, LPSECURITY_ATTRIBUTES);
+    HMODULE user32 = LoadLibraryW(L"user32.dll");
+    SECURITY_ATTRIBUTES inherit = { sizeof(inherit), NULL, TRUE };
+    HWINSTA station;
+    HDESK desktop;
+
+    /* no service manager will come: programs that want it would wait 3 minutes for this event (advapi32) before their error */
+    CreateEventW(NULL, TRUE, TRUE, L"Global\\SvcctrlStartEvent_A3752DX");
+    if (!user32)
+        return;
+    /* only the logon process may make the session's window station */
+    ((LogonFn)(PVOID)GetProcAddress(user32, "RegisterLogonProcess"))(GetCurrentProcessId(), TRUE);
+    station = ((StationFn)(PVOID)GetProcAddress(user32, "CreateWindowStationW"))(L"WinSta0", 0, MAXIMUM_ALLOWED, &inherit);
+    if (!station || !((UseFn)(PVOID)GetProcAddress(user32, "SetProcessWindowStation"))(station))
+        return;
+    desktop = ((DesktopFn)(PVOID)GetProcAddress(user32, "CreateDesktopW"))(L"Default", NULL, NULL, 0, MAXIMUM_ALLOWED, &inherit);
+    if (desktop)
+    {
+        ((UseFn)(PVOID)GetProcAddress(user32, "SetThreadDesktop"))(desktop);
+        ((UseFn)(PVOID)GetProcAddress(user32, "SwitchDesktop"))(desktop);
+    }
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int show)
 {
     typedef HRESULT (WINAPI *CreateFn)(COORD, HANDLE, HANDLE, DWORD, HPCON *);
@@ -82,6 +112,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
     ULONG64 rows = 25;
     SIZE_T length = 0;
     DWORD code = 1, wrote;
+    LONG64 given;
     COORD size;
     BOOL input = TRUE;
     HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
@@ -93,9 +124,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
         command[length] = 0;
     length = 0;
     keys[0] = 0;
+    if (host(HOST_CORE, 0, 0, NULL) == 1)
+        MakeDesktop();
     size.X = (SHORT)host(HOST_SIZE, 0, 0, &rows);
     size.Y = (SHORT)rows;
-    switch ((LONG64)host(HOST_COMMAND, (ULONG64)command, sizeof(command), NULL))
+    /* a Windows started ahead of time (LIBEROXS_STANDBY) waits here for its command */
+    while ((given = host(HOST_COMMAND, (ULONG64)command, sizeof(command), NULL)) == -2)
+        Sleep(5);
+    switch (given)
     {
     case 0:
         lstrcpyW(command, L"cmd.exe");
@@ -120,6 +156,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
     CloseHandle(inputRead);
     CloseHandle(outputWrite);
     reader = CreateThread(NULL, 0, Output, NULL, 0, NULL);
+
+    /* what the session manager gave us is from the last start: it reads its settings before it writes this one */
+    {
+        SYSTEM_INFO system;
+        WCHAR number[2] = L"1";    /* 8 at most (liberoxs.c) */
+
+        GetSystemInfo(&system);
+        number[0] = (WCHAR)(L'0' + system.dwNumberOfProcessors);
+        SetEnvironmentVariableW(L"NUMBER_OF_PROCESSORS", number);
+    }
 
     InitializeProcThreadAttributeList(NULL, 1, 0, &length);
     startup.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, length);

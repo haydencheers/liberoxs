@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 17:02:45 +1100
+Subject: [PATCH] liberoxs: a start with only what a terminal needs
+
+When the host says so (LIBEROXS_CORE), smss runs no disk check, no services and
+no logon: csrss in the first session, then lxcon.exe there.
+---
+ base/system/smss/sminit.c   | 10 +++++++++-
+ base/system/smss/smss.c     | 13 ++++++++++---
+ base/system/smss/smss.h     | 16 ++++++++++++++++
+ base/system/smss/smsubsys.c |  7 +++++++
+ 4 files changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/base/system/smss/sminit.c b/base/system/smss/sminit.c
+index 9096da8b..b7e8643b 100644
+--- a/base/system/smss/sminit.c
++++ b/base/system/smss/sminit.c
+@@ -2612,7 +2612,8 @@ SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
+ 
+         /* Execute it */
+         RegEntry = CONTAINING_RECORD(NextEntry, SMP_REGISTRY_VALUE, Entry);
+-        SmpExecuteCommand(&RegEntry->Name, 0, NULL, 0);
++        if (!SmpCoreStart())
++            SmpExecuteCommand(&RegEntry->Name, 0, NULL, 0);
+ 
+         /* And free it */
+         if (RegEntry->Value.Buffer) RtlFreeHeap(RtlGetProcessHeap(), 0, RegEntry->Value.Buffer);
+@@ -2675,6 +2676,13 @@ SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
+         return Status;
+     }
+ 
++    if (SmpCoreStart())
++    {
++        SmpTranslateSystemPartitionInformation();
++        RtlInitUnicodeString(InitialCommand, L"lxcon.exe");
++        return Status;
++    }
++
+     /* And finally load all the subsystems for our first session! */
+     Status = SmpLoadSubSystemsForMuSession(&MuSessionId,
+                                            &SmpWindowsSubSysProcessId,
+diff --git a/base/system/smss/smss.c b/base/system/smss/smss.c
+index c551c272..22316030 100644
+--- a/base/system/smss/smss.c
++++ b/base/system/smss/smss.c
+@@ -544,9 +544,16 @@ _main(IN INT argc,
+         }
+ 
+         /* The boot session ends like any other session, so wininit of session 0 is watched instead */
+-        NtClose(InitialCommandProcess);
+-        ASSERT(SmpWininitProcess);
+-        Handles[1] = SmpWininitProcess;
++        if (SmpWininitProcess == NULL && SmpCoreStart())
++        {
++            Handles[1] = InitialCommandProcess;
++        }
++        else
++        {
++            NtClose(InitialCommandProcess);
++            ASSERT(SmpWininitProcess);
++            Handles[1] = SmpWininitProcess;
++        }
+ 
+         /*  Check if we're already attached to a session */
+         Status = SmpAcquirePrivilege(SE_LOAD_DRIVER_PRIVILEGE, &State);
+diff --git a/base/system/smss/smss.h b/base/system/smss/smss.h
+index 4174d45e..c3adca00 100644
+--- a/base/system/smss/smss.h
++++ b/base/system/smss/smss.h
+@@ -365,4 +365,20 @@ SmpRestoreBootStatusData(
+     IN BOOLEAN ShutdownOkay
+ );
+ 
++#ifdef LIBEROXS
++/* liberoxs: whether to start only what a terminal needs (LIBEROXS_CORE; host/kcon.c answers) */
++FORCEINLINE
++BOOLEAN
++SmpCoreStart(VOID)
++{
++    register ULONG64 X0 __asm__("x0") = 6;
++    register ULONG64 X1 __asm__("x1") = 0;
++
++    __asm__ volatile("brk #0x5ec8" : "+r"(X0), "+r"(X1) : : "x2", "memory");
++    return X0 == 1;
++}
++#else
++#define SmpCoreStart() FALSE
++#endif
++
+ #endif /* _SM_ */
+diff --git a/base/system/smss/smsubsys.c b/base/system/smss/smsubsys.c
+index 09247a22..f0ddf547 100644
+--- a/base/system/smss/smsubsys.c
++++ b/base/system/smss/smsubsys.c
+@@ -576,6 +576,13 @@ SmpLoadSubSystemsForSystemSession(OUT PHANDLE ProcessId)
+         NextEntry = NextEntry->Flink;
+     }
+ 
++    /* One session for everything, and no services: we stay in it for the initial command (sminit.c) */
++    if (SmpCoreStart())
++    {
++        SmpReleasePrivilege(State);
++        return Status;
++    }
++
+     if (NT_SUCCESS(Status))
+     {
+         UNICODE_STRING Wininit = RTL_CONSTANT_STRING(L"wininit.exe");

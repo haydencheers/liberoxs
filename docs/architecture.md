@@ -75,7 +75,7 @@ A group gets one protection from macOS, though its four pages may differ:
   the group is mirrored writable once the data is written. A stray write by
   the kernel to those constants would then not be caught.
 
-With several processors (`LIBEROXS_CPUS`, below), or `LIBEROXS_NOUSERMIRROR=1`,
+With several processors (the default, below), or `LIBEROXS_NOUSERMIRROR=1`,
 the memory of programs is never mirrored. One address means another page for each
 program, and a Mac process has one meaning for an address, so two processors
 could not run the kernel for two programs at once. Instead an instruction that
@@ -150,7 +150,7 @@ sleeps until the next timer deadline or a device interrupt.
 
 ## Several processors
 
-`LIBEROXS_CPUS=2` (up to 8) gives Windows more processors. Each is a Mac thread with
+Windows has two processors; `LIBEROXS_CPUS` gives it 1 to 8. Each is a Mac thread with
 a virtual CPU of its own in the one VM, and the kernel runs on all of them at once.
 
 - **What each has of its own** (`host/kcpu.h`): system registers, interrupt mask, look-up table,
@@ -166,6 +166,16 @@ a virtual CPU of its own in the one VM, and the kernel runs on all of them at on
 - **Nothing temporary at a kernel address.** Another processor may use it at that moment, so
   mirrors and copies of code are made elsewhere and put in place in one step (`kfast_place`).
 - **One lock** for mirrors, look-up tables and stubs, and one for devices.
+- **"Which thread am I?"** takes two steps, the processor and then its thread, and a thread can move to
+  another processor in between. It is done in one short piece of code that the host starts again if it
+  was interrupted inside it (`LX_THREAD` in `lxdaif.h`, `restart()` in `host/kirq.c`). It must not use x18: macOS
+  clears that register whenever it interrupts a thread.
+- **Changing address space** happens at every hand-over between threads on different
+  processors, since an idle processor uses the System process's. The kernel's writes to TTBR0 and TTBR1
+  therefore call the host's code directly (`kx_msr_ttbr0` in `ktrap_asm.S`), on the host's stack,
+  instead of by a trap: a trap is a macOS signal, over 1 us, and the kernel holds a lock meanwhile.
+- **The session's memory** (win32k's) is another for each login session, at the same address, so it
+  is looked up, not mapped. It is what drawing text costs more by (33 us a line, 10 with one processor).
 
 ## Devices
 

@@ -31,6 +31,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
 #include <mach/mach.h>
@@ -240,6 +242,8 @@ static void others(void)
 {
 	static int once;
 	if (once++) return;	/* a fault in the report itself */
+	sigset_t all; sigfillset(&all);	/* the timer's signals kept thread_suspend from ever ending */
+	pthread_sigmask(SIG_BLOCK, &all, NULL);
 	ktrap_history(sym_at);
 	uint64_t o, lo;
 	const char *f, *l;
@@ -305,10 +309,10 @@ static void on_bugcheck(void *ctx)
 	ucontext_t *uc = ctx;
 	uint64_t *x = uc->uc_mcontext->__ss.__x, o;
 	const char *n = sym_at(uc->uc_mcontext->__ss.__lr, &o);
-	fprintf(stderr, "BUGCHECK 0x%08llx (0x%llx, 0x%llx, 0x%llx, 0x%llx) from %s+0x%llx\n",
+	if (x[0]) fprintf(stderr, "BUGCHECK 0x%08llx (0x%llx, 0x%llx, 0x%llx, 0x%llx) from %s+0x%llx\n",
 		(unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2],
 		(unsigned long long)x[3], (unsigned long long)x[4], n, (unsigned long long)o);
-	for (int i = 1; i <= 4; i++) {
+	for (int i = 1; x[0] && i <= 4; i++) {
 		uint64_t mo; const char *m = module_at(x[i], &mo);
 		if (strcmp(m, "?")) fprintf(stderr, "  parameter %d: %s+0x%llx\n", i, m, (unsigned long long)mo);
 	}
@@ -635,6 +639,41 @@ static void on_alarm(int sig, siginfo_t *si, void *ctx)
 	_exit(73);
 }
 
+/* LIBEROXS_TIMES=1: when start-up reaches what, in ms since this process began */
+static int times;
+void kstart_time(const char *what)
+{
+	static double t0;
+	if (!times) return;
+	struct timeval now;
+	if (!t0) {
+		struct kinfo_proc p; size_t n = sizeof p;
+		int q[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+		if (sysctl(q, 4, &p, &n, NULL, 0)) return;
+		t0 = (double)p.kp_proc.p_starttime.tv_sec * 1e3 + p.kp_proc.p_starttime.tv_usec / 1e3;
+	}
+	gettimeofday(&now, NULL);
+	fprintf(stderr, "time: %7.1f ms  %s\n", (double)now.tv_sec * 1e3 + now.tv_usec / 1e3 - t0, what);
+}
+extern int ktrap_slow_ms;	/* ktrap.c */
+static void on_program(uint64_t root)
+{
+	static uint64_t seen[512]; static int n;
+	kcpu_lock();
+	int known = 0;
+	for (int i = 0; i < n; i++) known |= seen[i] == root;
+	if (!known) {
+		uint64_t thread = 0, process = 0; char name[16] = "?";
+		km_rw(kcpu_pcr() + 0x988, &thread, 8, 0);
+		km_rw(thread + 0x240, &process, 8, 0);
+		km_rw(process + 0x328, name, 15, 0);
+		name[15] = 0;
+		if (n < 512) seen[n++] = root;
+		kstart_time(name);
+	}
+	kcpu_unlock();
+}
+
 static int on_brk(void *ctx, uint32_t imm)
 {
 	ucontext_t *uc = ctx;
@@ -797,8 +836,9 @@ int main(int argc, char **argv)
 	reserve_images(argv);
 	if (argc < 3) { fprintf(stderr, "usage: kstart ntoskrnl.exe ntoskrnl.syms [step]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
+	if ((times = getenv("LIBEROXS_TIMES") != NULL)) { kuser_on_program = on_program; ktrap_slow_ms = atoi(getenv("LIBEROXS_TIMES")) > 1 ? atoi(getenv("LIBEROXS_TIMES")) : 0; kstart_time("the host"); }
 	kcpu_init();
-	kcpu_count = getenv("LIBEROXS_CPUS") ? atoi(getenv("LIBEROXS_CPUS")) : 1;
+	kcpu_count = getenv("LIBEROXS_CPUS") ? atoi(getenv("LIBEROXS_CPUS")) : 2;
 	if (kcpu_count < 1 || kcpu_count > KCPUS) { fprintf(stderr, "liberoxs: LIBEROXS_CPUS is 1 to %d\n", KCPUS); return 2; }
 	if (kcpu_count > 1) setenv("LIBEROXS_NOUSERMIRROR", "1", 1);	/* each processor has another program's memory */
 	/* the terminal's standard output is the Windows console's alone (kcon.c);
@@ -1033,6 +1073,7 @@ int main(int argc, char **argv)
 		kfast_start();
 	}
 	*(uint32_t *)sym("KeBugCheckEx") = KSYS_BRK_BUGCHECK;	/* before the code goes read-only */
+	*(uint32_t *)sym("KdbPrompt") = KSYS_BRK_DEBUGGER;
 	kx_targets.trap_return = sym("KiTrapReturn");	/* it reads x18: the host returns to user mode instead */
 	*(uint32_t *)kx_targets.trap_return = KTRAP_BRK_TRAP_RETURN;
 	ksys_on_bugcheck = on_bugcheck;

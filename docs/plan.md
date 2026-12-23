@@ -538,7 +538,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    obstacle: its kernel is built for several processors (`CONFIG_SMP`).
    Found on the way and fixed: an idle Windows polled for 0.1 ms before each sleep
    (patch 0043). While a 1080p video plays, `kstart` went from 49% to 28% of a core.
-0. **Several processors: Hayden's priority (23 Dec 2026).** They work; not the default yet.
+0. **Several processors: Hayden's priority (23 Dec 2026).** Two are the default since the same evening.
    What helps: LiberNT is built for several (`CONFIG_SMP`), and finds the current one
    through one global (`KeArm64CurrentPcr`).
    Design A, tried outside liberoxs (`spikes/many-cpus`): one VM with a virtual CPU per
@@ -652,7 +652,45 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
      its interrupt came again without end (`SuspendThread`, bug check 0x101).
    - Processors told to flush while on their way back into the VM were missed (`in_guest`).
    - LiberNT stops waiting for a new processor after a fixed count (`upstream-bugs.md`).
-   Open: long use with several processors; why 4 gain less than 2 on files and memory; two sessions with different
+   **Two processors as the default (23 Dec 2026, evening).**
+   What had got slower [V]: a change of address space trapped to the host, over 1 us each, with the
+   kernel holding a lock. The kernel's writes to TTBR0/1 now call the host directly. Waking a thread on another
+   processor: 31.9 to 5.6 us for a round trip (7.6 with one); between programs 33.6 to 7.5 us (25 with one). A
+   line of text stays at 33 us (10 with one): the session's memory is looked up, not mapped.
+   Starting programs side by side gains 1.25-1.4 with 2.
+   **First long run (four kinds of work, up to half an hour): every copy failed**, one crash and two standstills. One of
+   them had looked healthy for a while: the check only looked at the process, not at whether it got on.
+   `soak.sh` now says STUCK. Two causes, both LiberNT's (`upstream-bugs.md`), fixed in patch 0045:
+   - "which thread am I?" asked in two steps, with a move to another processor in between: another thread's record was
+     changed (bug check 0x4A, standstills). Before: 2-3 of about 12 copies stopped each minute under a test made for
+     it; after: none in about 3,700 passes, once the next one was fixed too;
+   - 32-bit Intel programs: the emulator's library took wake-ups meant for the program's. Before: 2 of 3 runs
+     of `tests/soak/jit.c` stuck; after: none of 8.
+   The host now reports a program entered or left with interrupts held off, and a Windows stopped in its own debugger.
+   Tests on the last build, 2 processors unless said [V]: starts 144 of 144 (1, 2 and 4 processors, new and
+   used disks, normal and core); Intel programs 0 failed with 1, 2 and 4; 12 of 12 Firefox starts; kernel32
+   311 clean of 330 (309 with one), and none that is clean with one fails with 2; a 1080p video, 0 of 415 frames dropped; the desktop on a new disk with 1 and 2.
+   `tools/liberoxs --update` failed with 2 processors: it read its result off the console, which
+   leaves gaps for blanks already on the screen. The result goes through a file now, and the old Windows runs with one
+   processor. Tried from a disk of this morning.
+   **Second long run, with the fixes: clean** [V] (four copies at once; the build just before core mode was added,
+   same kernel). Terminal, with 2 and with 4 processors: 3,600 of 3,600 passes each, in 37 and 38 minutes, nothing wrong.
+   Firefox, with 2 and with 3: 55 minutes, 7,107 and 7,947 checked passes, nothing wrong. No more than an hour has been tried.
+   **Core mode, a spike (Hayden's idea, 23 Dec 2026): `tools/liberoxs --core`.** Only what a terminal needs:
+   no disk check, no services, no logon, one session instead of two; the terminal's program runs in it
+   (patch 0046, `LIBEROXS_CORE`). Times are in `performance.md`. Works [V]: cmd with typing, Ctrl+C and exit codes, files,
+   the Mac-folder drive, the network with names, PowerShell 7, the Intel checks (x64 and x86, windows included),
+   `tasklist`, `reg`, `wmic`. Does not: anything that needs a service (`sc`, `net start`: an error at once, after
+   `lxcon` says in the service manager's place that it has started; else 3 minutes' wait). The disk is never checked for errors in this mode.
+   Where the rest of the time goes (0.69 s): 0.3 s the kernel and its drivers before the first program, 0.16 s
+   the session manager, 0.12 s csrss and the desktop, the rest the terminal, `cmd` and ending.
+   **Ready ahead of time** (`LIBEROXS_STANDBY=FILE`, trial only): a Windows that has started waits for its command,
+   which comes in FILE. `cmd /c ver`: first text after 0.05 s, all done after 0.16 s [V]. Costs about 320 MB while it waits, and about 12% of a processor, since it asks every 5 ms.
+   To make it real: a small helper on the Mac that keeps one waiting, hands over the terminal, folder and
+   settings, and starts the next; and waiting without asking. A saved picture of a started Windows, loaded each time, would need
+   no waiting copy, but the host's own state, the virtual CPUs, the clock, random seeds and the network
+   would have to be saved or made again: weeks, not days (a judgement).
+   Open: why 4 gain less than 2 on files and memory; two sessions with different
    drivers at one address (code is mapped once for all; today both have the same ones); more than 4.
    **Risk of B: it maps the same RAM into several VMs, executable in each. An odd mapping has
    stopped the whole Mac before (`upstream-bugs.md`, 1). Ask Hayden before running it.**
@@ -793,7 +831,7 @@ runs through FEX in the VM.
 | 7.3 | Clipboard with macOS | Claude | R6 | to do |
 | 7.4 | Dock and menu bar for Windows programs | Claude | R6 | to do |
 | 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | done [V] 23 Dec 2026: `tools/bench.sh`, `performance.md` |
-| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | under way (23 Dec 2026, see above): taking turns in the kernel gains too little; design C works: 2 and 4 processors (`LIBEROXS_CPUS`), one is still the default |
+| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | under way (23 Dec 2026, see above): taking turns in the kernel gains too little; design C works: 2 and 4 processors (`LIBEROXS_CPUS`), 2 are the default |
 
 ## F: keeping the fork
 

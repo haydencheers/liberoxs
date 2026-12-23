@@ -37,4 +37,5 @@ extern void (*ksys_on_ic)(void);	/* IC IALLU(IS), with several processors */
 /* called for each AT S1E1R/W: returns the PAR_EL1 value (bit 0 set: no translation) */
 extern uint64_t (*ksys_on_at)(uint32_t insn, uint64_t va);
 #define KSYS_BRK_BUGCHECK 0xD4224680u
+#define KSYS_BRK_DEBUGGER 0xD42246A0u	/* brk #0x1235, at KdbPrompt: the kernel debugger would wait for a key for ever */
 void ksys_report_insns(void (*show)(uint32_t insn, uint64_t pc, long n));

@@ -78,6 +78,9 @@ static int run(uint32_t imm, int *shift, int *ones)
 	return (imm >> *shift) == (1u << *ones) - 1;
 }
 
+extern uint32_t kx_msr_ttbr0[], kx_msr_ttbr1[];
+static int direct;	/* -1: LIBEROXS_NODIRECT, such an instruction traps as before (to compare) */
+
 /* the stub for one instruction, up to its branch back; 0 if it has to trap */
 static int stub(uint32_t insn, const kpatch_vars *v)
 {
@@ -133,7 +136,13 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 				empty = at; put(0);
 			}
 			POP(a, b);
-			put(insn);
+			if (rt == 30 || direct < 0) put(insn);
+			else {	/* the host's code, called where it is: no signal */
+				PUSH(30, rt);
+				put_address(30, (uint64_t)(root == 1 ? kx_msr_ttbr0 : kx_msr_ttbr1));
+				put(0xD63F0000 | 30 << 5);		/* blr x30 */
+				POP(30, rt);
+			}
 			uint32_t *over = at; put(0);
 			*same = 0xB4000000 | ((uint32_t)(at - same) & 0x7FFFF) << 5 | b;
 			if (empty) *empty = 0xB4000000 | ((uint32_t)(at - empty) & 0x7FFFF) << 5 | b;
@@ -225,6 +234,7 @@ long kpatch_code(uint32_t *code, uint64_t bytes, const kpatch_vars *v)
 		at = stubs = km_va(stub_page);
 		end = stubs + STUB_PAGES * 1024;
 	}
+	if (!direct) direct = getenv("LIBEROXS_NODIRECT") ? -1 : 1;
 	for (uint32_t *p = code; p < code + bytes / 4; p++) {
 		uint32_t insn = *p;
 		if ((insn & 0xFFF8F01F) == 0xD500401F && !(((insn >> 16) & 7) == 3 && (((insn >> 5) & 7) == 6 || ((insn >> 5) & 7) == 7))) {

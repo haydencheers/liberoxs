@@ -1,0 +1,27 @@
+<!doctype html><meta charset=utf-8><title>soak</title>
+<body style="margin:0;background:#113;color:#fff;font:26px sans-serif"><pre id=o style="margin:6px">starting</pre>
+<video id=v width=480 muted loop autoplay src="v720.webm"></video><canvas id=c width=400 height=270></canvas><div id=f></div><script>
+// liberoxs: Firefox kept busy for hours (soak.sh). Every answer is checked; the page counts what was wrong.
+const o=document.getElementById('o'), g=document.getElementById('c').getContext('2d'), v=document.getElementById('v'), t0=Date.now();
+let pass=0, bad=0, why='', stuck=0, last=-1;
+const oops=w=>{ bad++; why=w; };
+const src=`onmessage=e=>{ const n=e.data, a=new Uint32Array(1<<20); let x=n*2654435761>>>0||1, s=0;
+ for(let r=0;r<4;r++) for(let i=0;i<a.length;i++){ x^=x<<13; x>>>=0; x^=x>>>17; x^=x<<5; x>>>=0; a[i]=x; } for(let i=0;i<a.length;i++) s=(s*31+a[i])>>>0; postMessage([n,s]); }`;
+const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'})), known={};
+const work=n=>new Promise((ok,no)=>{ const w=new Worker(url), t=setTimeout(()=>{ w.terminate(); no('worker late'); },60000);
+ w.onmessage=e=>{ clearTimeout(t); w.terminate(); ok(e.data[1]); }; w.onerror=()=>no('worker error'); w.postMessage(n); });
+async function one(){
+ const r=await Promise.all([1,2,3,4].map(work));
+ r.forEach((s,i)=>{ if(known[i]===undefined) known[i]=s; else if(known[i]!==s) oops('sum '+i); });
+ for(let i=0;i<200;i++){ g.fillStyle=`hsl(${(pass*7+i*3)%360} 80% 50%)`; g.fillRect(i*37%400,i*53%270,40,30); }
+ g.fillStyle='#fff'; g.font='40px serif'; g.fillText('pass '+pass,20,60);
+ g.fillStyle='rgb(10,200,30)'; g.fillRect(0,0,8,8); const p=g.getImageData(3,3,1,1).data; if(p[0]!==10||p[1]!==200||p[2]!==30) oops('canvas');
+ const f=document.createElement('iframe'); f.srcdoc='<p>'+'words and more words '.repeat(3000)+'<b id=z>end</b>'; f.style='width:880px;height:120px;border:0;background:#fff';
+ await new Promise(ok=>{ f.onload=ok; document.getElementById('f').replaceChildren(f); }); if(f.contentDocument.getElementById('z').textContent!=='end') oops('frame');
+ const text='x'.repeat(1<<20)+pass, h=async()=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))).join();
+ if(crypto.subtle && await h()!==await h()) oops('hash');
+ if(v.currentTime===last && ++stuck>3) { oops('video still'); stuck=0; v.play(); } last=v.currentTime;
+}
+(async()=>{ for(;;){ try{ await one(); }catch(e){ oops(String(e)); } pass++;
+ o.textContent=`pass ${pass}  WRONG ${bad} ${why}\n${((Date.now()-t0)/60000).toFixed(1)} min, video at ${v.currentTime.toFixed(1)} s, dropped ${v.getVideoPlaybackQuality().droppedVideoFrames}`; await new Promise(r=>setTimeout(r,300)); } })();
+</script>

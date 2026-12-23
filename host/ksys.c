@@ -190,6 +190,12 @@ static void trap(void *ctx)
 		uc->uc_mcontext->__ss.__pc = pc + 4;
 		return;
 	}
+	if (insn == KSYS_BRK_DEBUGGER && ksys_on_bugcheck) {
+		fprintf(stderr, "Windows stopped in its kernel debugger\n");
+		uc->uc_mcontext->__ss.__x[0] = 0;
+		ksys_on_bugcheck(uc);
+		_exit(72);
+	}
 	if (insn == 0xD4224680 && ksys_on_bugcheck) {	/* brk #0x1234: KeBugCheckEx, placed by the host */
 		ksys_on_bugcheck(uc);
 		_exit(72);

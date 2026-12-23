@@ -143,6 +143,83 @@ _kx_trap_return:
 	ldr	x16, [x16, #8]			// KiRestoreTrapFrameIrql
 	blr	x16
 1:	brk	#0x5ec6
+
+// MSR TTBR0_EL1 / TTBR1_EL1 from a stub (kpatch.c), without a signal: the return address
+// and the value are at [sp], [sp, #8]. The host's C code runs on the host's own stack, which nothing
+// uses while the kernel runs; every register the kernel's code may count on comes back.
+	.p2align 2
+	.globl _kx_msr_ttbr0, _kx_msr_ttbr1
+_kx_msr_ttbr0:
+	stp	x0, x1, [sp, #-16]!
+	mov	w1, #0
+	b	1f
+_kx_msr_ttbr1:
+	stp	x0, x1, [sp, #-16]!
+	mov	w1, #1
+1:	ldr	x0, [sp, #24]			// the value
+	stp	x16, x17, [sp, #-16]!
+	mrs	x16, tpidrro_el0
+	and	x16, x16, #-8
+	ldr	x16, [x16, #400 * 8]
+	add	x16, x16, #4, lsl #12
+	ldr	x16, [x16, #0x28]		// kcpu.stack_top
+	sub	x16, x16, #560
+	mov	x17, sp
+	mov	sp, x16
+	stp	x17, x30, [sp]
+	mrs	x17, nzcv
+	mrs	x16, fpsr
+	stp	x16, x17, [sp, #16]
+	stp	x2, x3, [sp, #32]
+	stp	x4, x5, [sp, #48]
+	stp	x6, x7, [sp, #64]
+	stp	x8, x9, [sp, #80]
+	stp	x10, x11, [sp, #96]
+	stp	x12, x13, [sp, #112]
+	stp	x14, x15, [sp, #128]
+	str	x29, [sp, #144]
+	stp	q0, q1, [sp, #160]
+	stp	q2, q3, [sp, #192]
+	stp	q4, q5, [sp, #224]
+	stp	q6, q7, [sp, #256]
+	stp	q16, q17, [sp, #288]
+	stp	q18, q19, [sp, #320]
+	stp	q20, q21, [sp, #352]
+	stp	q22, q23, [sp, #384]
+	stp	q24, q25, [sp, #416]
+	stp	q26, q27, [sp, #448]
+	stp	q28, q29, [sp, #480]
+	stp	q30, q31, [sp, #512]
+	mov	x29, #0
+	bl	_km_msr_root
+	ldp	q0, q1, [sp, #160]
+	ldp	q2, q3, [sp, #192]
+	ldp	q4, q5, [sp, #224]
+	ldp	q6, q7, [sp, #256]
+	ldp	q16, q17, [sp, #288]
+	ldp	q18, q19, [sp, #320]
+	ldp	q20, q21, [sp, #352]
+	ldp	q22, q23, [sp, #384]
+	ldp	q24, q25, [sp, #416]
+	ldp	q26, q27, [sp, #448]
+	ldp	q28, q29, [sp, #480]
+	ldp	q30, q31, [sp, #512]
+	ldr	x29, [sp, #144]
+	ldp	x14, x15, [sp, #128]
+	ldp	x12, x13, [sp, #112]
+	ldp	x10, x11, [sp, #96]
+	ldp	x8, x9, [sp, #80]
+	ldp	x6, x7, [sp, #64]
+	ldp	x4, x5, [sp, #48]
+	ldp	x2, x3, [sp, #32]
+	ldp	x16, x17, [sp, #16]
+	msr	fpsr, x16
+	msr	nzcv, x17
+	ldp	x17, x30, [sp]
+	mov	sp, x17
+	ldp	x16, x17, [sp], #16
+	ldp	x0, x1, [sp], #16
+	ret
 	.globl _kx_end
 _kx_end:
 	nop

@@ -86,6 +86,7 @@ static const char *command(void)
 	return c && *c ? c : "cmd.exe";
 }
 
+extern void kstart_time(const char *what);	/* kstart.c */
 int kcon_wanted(void)
 {
 	const char *c = getenv("LIBEROXS_CONSOLE");
@@ -152,6 +153,18 @@ int kcon_call(uint64_t *x)
 		return 1;
 	}
 	case 4: {	/* the command, in UTF-16 (ASCII only for now) */
+		const char *standby = getenv("LIBEROXS_STANDBY");	/* started ahead of time: the command comes later, in this file */
+		if (standby) {
+			static char line[8192];
+			int fd = open(standby, O_RDONLY);
+			ssize_t got = fd < 0 ? 0 : read(fd, line, sizeof line - 1);
+			if (fd >= 0) close(fd);
+			if (got <= 0) { x[0] = (uint64_t)-2; return 1; }	/* not yet: ask again */
+			line[got] = 0;
+			setenv("LIBEROXS_RUN", line, 1);
+			unsetenv("LIBEROXS_STANDBY");
+			kstart_time("the command");
+		}
 		const char *c = command();
 		uint64_t len = strlen(c), max = n / 2;
 		if (!max) { x[0] = len; return 1; }
@@ -170,6 +183,9 @@ int kcon_call(uint64_t *x)
 		x[0] = len;
 		return 1;
 	}
+	case 6:	/* the session manager: start only what a terminal needs? */
+		x[0] = getenv("LIBEROXS_CORE") && atoi(getenv("LIBEROXS_CORE")) && !getenv("LIBEROXS_GUI");
+		return 1;
 	case 5:	/* done */
 		restore();
 		fflush(stdout);

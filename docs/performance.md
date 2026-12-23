@@ -146,6 +146,26 @@ PowerShell 7 (`tools/liberoxs --pwsh -Command ...`, already on the disk):
 4.1–4.5 s in all (two runs), 26 s at first. The desktop (`--desktop`, first
 start of a new disk) is on screen between 6 and 9 s after the start.
 
+### Core mode
+
+`tools/liberoxs --core` starts only what a terminal needs. Whole time from starting `kstart` to its end, two
+processors, a disk that had started before, ten runs of each in turn (23 Dec 2026, M4 Pro, otherwise idle):
+
+| | normal | `--core` |
+|---|---|---|
+| `cmd /c ver` | 1.09 s (1.04–1.13) | 0.69 s (0.68–0.70) |
+| PowerShell 7, `-Command 2+3` | 1.92 s (1.90–1.96) | 1.57 s (1.55–1.58) |
+
+When each program starts, in ms from the start of the process:
+
+| | session manager | csrss | terminal helper | `cmd` | end |
+|---|---|---|---|---|---|
+| normal | 298 | 457 | 935 | 955 | 1087 |
+| `--core` | 297 | 459 | 558 | 582 | 688 |
+
+A Windows already started and waiting for its command (a trial,
+`LIBEROXS_STANDBY`, see [plan.md](plan.md)) shows the first text after 0.05 s and is done after 0.16 s.
+
 ## Typing
 
 `LIBEROXS_GUI=headless LIBEROXS_TYPE="the quick brown fox jumps over the lazy
@@ -234,3 +254,5 @@ What costs most now is described under
 | `LIBEROXS_KEYTIMES=1` | With `LIBEROXS_TYPE`: each key's times |
 | `LIBEROXS_CHECK=1` | After every TLB invalidation and register write, check every mirror against the kernel's page tables (slow) |
 | `LIBEROXS_SHOWMISSING=1` | More detail on accesses done one by one |
+| `LIBEROXS_TIMES=1` | When start-up reaches each program, in ms. `=N`: also each system call or exception that took N ms or more |
+| `LIBEROXS_STANDBY=FILE` | A trial: start, then wait until FILE exists and run the command in it |
