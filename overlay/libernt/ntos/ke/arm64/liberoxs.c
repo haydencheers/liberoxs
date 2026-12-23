@@ -296,6 +296,54 @@ static const HAL_ARM64_REAL_TIME_CLOCK LiberoxsClock = { "liberoxs host (the Mac
  */
 static __typeof__(((PLIBEROXS_BOOT)0)->Zone) LiberoxsZone;
 
+/*
+ * The sound card (drivers/wdm/audio/drivers/lxaudio): a root device, which Plug and
+ * Play then installs from lxaudio.inf. Made here and not in the image's registry, so
+ * that a disk made earlier gets it too (tools/liberoxs --update keeps its registry).
+ */
+static VOID
+LiberoxsAddSoundCard(VOID)
+{
+    static const PCWSTR Paths[] =
+    {
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Enum\\Root\\LXAUDIO",
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Enum\\Root\\LXAUDIO\\0000",
+    };
+    static const WCHAR Id[] = L"ROOT\\LXAUDIO\0", Description[] = L"liberoxs Sound";
+    UNICODE_STRING Path, IdName = RTL_CONSTANT_STRING(L"HardwareID"), DescriptionName = RTL_CONSTANT_STRING(L"DeviceDesc");
+    UNICODE_STRING ServiceName = RTL_CONSTANT_STRING(L"Service"), FlagsName = RTL_CONSTANT_STRING(L"ConfigFlags");
+    struct { KEY_VALUE_PARTIAL_INFORMATION Info; UCHAR Room[64]; } Value;
+    ULONG Length;
+    OBJECT_ATTRIBUTES Attributes;
+    ULONG i, Disposition = 0;
+    HANDLE Key;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    for (i = 0; i < RTL_NUMBER_OF(Paths); i++)
+    {
+        RtlInitUnicodeString(&Path, Paths[i]);
+        InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+        Status = ZwCreateKey(&Key, KEY_ALL_ACCESS, &Attributes, 0, NULL, REG_OPTION_NON_VOLATILE, &Disposition);
+        if (!NT_SUCCESS(Status))
+            break;
+        if (i == 1 && Disposition == REG_CREATED_NEW_KEY)
+        {
+            Status = ZwSetValueKey(Key, &IdName, 0, REG_MULTI_SZ, (PVOID)Id, sizeof(Id));
+            if (NT_SUCCESS(Status))
+                Status = ZwSetValueKey(Key, &DescriptionName, 0, REG_SZ, (PVOID)Description, sizeof(Description));
+        }
+        else if (i == 1 && !NT_SUCCESS(ZwQueryValueKey(Key, &ServiceName, KeyValuePartialInformation, &Value, sizeof(Value), &Length)))
+        {
+            /* No driver yet. An update starts the old disk with this kernel before the
+             * driver is on it; Windows then marks the device as failed for ever. Look again. */
+            ZwDeleteValueKey(Key, &FlagsName);
+        }
+        ZwClose(Key);
+    }
+    if (!NT_SUCCESS(Status))
+        DbgPrint("liberoxs: the sound card was not added (0x%08lx)\n", Status);
+}
+
 VOID
 NTAPI
 KeLiberoxsSetTimeZone(VOID)
@@ -308,6 +356,7 @@ KeLiberoxsSetTimeZone(VOID)
     NTSTATUS Status;
     ULONG i;
 
+    LiberoxsAddSoundCard();    /* the first moment the registry can be written */
     if (!LiberoxsZone.Valid)
         return;
     InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);

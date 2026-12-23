@@ -485,7 +485,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
      patch 0040), set at each start; a zone chosen inside Windows lasts until then.
    - The network libraries asked for the adapter list for each entry (patch 0039): less
      than half the calls, about 5-10% less CPU with Firefox open.
-   Not tried: video, sound, downloads, signing in, long sessions.
+   Not tried: video, downloads, signing in, long sessions.
    kernel32 tests: 309 of 330 pass. `WerCrashReport` failed once in the full run, then
    passed 18 times of 18.
 0. Updating a disk without erasing it (Hayden, 23 Dec 2026): done [V].
@@ -507,7 +507,23 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    setup instead (no room for the command in the registry).
    Test programs are not in the optimised image: the kernel32 run copied them
    from the `-O0` one onto a copy of the disk.
-0. The screen size following the window; sound; the clipboard. Speed still to
+0. Sound (Hayden, 23 Dec 2026): done [V], except by ear. Windows' sound system is
+   LiberNT's own; new are a sound card (`lxaudio.sys`: the Windows half of LiberNT's
+   `k1xaudio` driver over calls to the host), the clock that reads its buffer
+   (`host/ksound.c`) and the player (`host/lxsound.c`, a program of its own).
+   Checked by recording (`LIBEROXS_SOUND=FILE.wav`) and measuring: a 440/660 Hz tone comes
+   out at the right pitch, level, side and length with no breaks, from an Arm and an
+   Intel program, at 44.1 and 48 kHz, two programs at once, with Windows busy, and in
+   Firefox (a file and Web Audio); volume and mute work. On the Mac's real output, with a
+   tone too quiet to hear: 25 s with Windows busy, no gap, 25 ms kept ready.
+   To know: the driver is installed by Plug and Play, which waits for Windows' first
+   start of the desktop, so a disk that has only been used in the terminal has no sound.
+   The first sound of a session starts about 0.8 s late (the Mac's output wakes up).
+   Not tried: video, changing the Mac's output while it plays, the Mac sleeping.
+   Left: the microphone (needs the owner's permission in macOS).
+   kernel32 tests: 309 of 330 pass. `ThreadKernelStack` fails now and then (6 of 60 runs;
+   also in runs before sound): it counts memory committed in all of Windows.
+0. The screen size following the window; the clipboard. Speed still to
    gain: windows (3.8 times QEMU), writing to disk (2.9 times), and TLB
    invalidations and address-space switches (about 1.2 and 0.7 million traps in
    20 s of thread starts).
@@ -640,7 +656,7 @@ runs through FEX in the VM.
 | # | Task | Who | Needs | Status |
 |---|---|---|---|---|
 | 7.1 | Network through the host (as linoxs) | Claude | R4 | done [V]: lxnet + libslirp; faster downloads (one-by-one accesses) and port forwarding to do |
-| 7.2 | Sound to Core Audio (as linoxs) | Claude | R6 | to do |
+| 7.2 | Sound to Core Audio (as linoxs) | Claude | R6 | done [V] 23 Dec 2026: `lxaudio` + `ksound.c` + `lxsound`; the microphone to do |
 | 7.3 | Clipboard with macOS | Claude | R6 | to do |
 | 7.4 | Dock and menu bar for Windows programs | Claude | R6 | to do |
 | 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | done [V] 23 Dec 2026: `tools/bench.sh`, `performance.md` |

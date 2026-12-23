@@ -17,4 +17,5 @@ void kirq_start(const kirq_targets *t);
 void kirq_raise(unsigned line);
 void kirq_level(unsigned line, int (*asserted)(void));	/* one level-triggered line: raised again while asserted() */	/* raise a device line (any thread) */
 #define KIRQ_INPUT_LINE 48
+#define KIRQ_SOUND_LINE 50	/* the end of a period of sound (ksound.c, overlay lxaudio.cpp) */
 #define KIRQ_NET_LINE 49	/* the network adapter: frames waiting (knet.c, overlay lxnet.c) */	/* the window's keyboard and mouse (lxinput.c) */

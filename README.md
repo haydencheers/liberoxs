@@ -46,8 +46,10 @@ system drive](docs/first-desktop.png)
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
   over 50 MB/s from a nearby server. Nothing can connect in to Windows.
 - Firefox for Arm browses the web: a page is on screen about 4 s after starting
-  liberoxs (8 s the first time). Tried on a handful of sites; not yet with video,
-  sound or downloads.
+  liberoxs (8 s the first time). Tried on a handful of sites; not yet with video
+  or downloads.
+- Sound: what Windows plays comes out of the Mac's current output, with
+  Windows' own volume control. There is no microphone.
 - Windows' clock and time zone are the Mac's.
 - Of the 330 `kernel32_apitest` tests that report a result, 309 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down

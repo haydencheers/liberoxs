@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 11:15:29 +1100
+Subject: [PATCH] [LIBEROXS] Build the sound card driver for the Mac's speakers
+
+lxaudio (liberoxs's overlay) uses k1xaudio's Windows side.
+---
+ drivers/wdm/audio/drivers/CMakeLists.txt | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/wdm/audio/drivers/CMakeLists.txt b/drivers/wdm/audio/drivers/CMakeLists.txt
+index 18ac2e0f..b186988c 100644
+--- a/drivers/wdm/audio/drivers/CMakeLists.txt
++++ b/drivers/wdm/audio/drivers/CMakeLists.txt
+@@ -6,6 +6,10 @@ if((ARCH STREQUAL "arm64") AND APPLE_SILICON_SUPPORT)
+ endif()
+ add_subdirectory(CMIDriver)
+ add_subdirectory(hdaudio)
++if(LIBEROXS)
++    # the Mac's speakers, behind k1xaudio's Windows side (overlay)
++    add_subdirectory(lxaudio)
++endif()
+ if(RPI4_SUPPORT OR RPI5_SUPPORT)
+     add_subdirectory(rpi5hdmi)
+ endif()

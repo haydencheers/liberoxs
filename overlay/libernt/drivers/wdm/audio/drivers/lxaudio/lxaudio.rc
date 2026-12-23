@@ -1,0 +1,15 @@
+/*
+ * PROJECT:     liberoxs (LiberNT's kernel in a macOS process)
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ */
+
+#include <windows.h>
+#include <ntverp.h>
+
+#define VER_FILETYPE                    VFT_DRV
+#define VER_FILESUBTYPE                 VFT2_DRV_SOUND
+#define VER_FILEDESCRIPTION_STR         "liberoxs Sound Driver"
+#define VER_INTERNALNAME_STR            "lxaudio"
+#define VER_ORIGINALFILENAME_STR        "lxaudio.sys"
+
+#include "common.ver"

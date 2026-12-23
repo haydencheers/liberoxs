@@ -159,6 +159,7 @@ through a `brk` instruction (a call the host answers itself).
 | Screen | LiberNT's basic display driver, on a frame buffer the host describes as the firmware's | `host/kscreen.c` and `lxview` |
 | Keyboard and mouse | `lxinput.c`: a keyboard and a mouse as win32k finds them; the host raises interrupt 48 while events wait | `lxview` sends events to `kstart` |
 | Mac folder (`--share`) | `lxshare.c`: a file system driver for drive `M:` | `host/kshare.c`: the Mac folder, read and written in place |
+| Sound | `lxaudio.sys`: the Windows half of LiberNT's `k1xaudio` driver with a liberoxs backend. The kernel adds the device at start (`liberoxs.c`), Plug and Play installs it | `host/ksound.c`: a clock that reads the buffer every 10 ms and raises interrupt 50; `lxsound`, a program of its own, plays it |
 | Random numbers | LiberNT's `ksecdd.sys` | (seeded from the kernel's own entropy sources) |
 | Network | `lxnet.sys`: LiberNT's simple Ethernet adapter (`basicnet`) with a liberoxs backend, set up in the registry as an installed adapter with TCP/IP bound to it; the host raises interrupt 49 when frames arrive for a quiet adapter | `host/knet.c`: libslirp as the router |
 
@@ -169,6 +170,14 @@ the Mac's would (VPN included), and answers DNS with the Mac's resolver. Nothing
 connects in to Windows, and Windows can't reach services on the Mac's
 loopback address. The address is fixed in the registry, since the image has
 no DHCP service.
+
+Windows' mixer expects a sound chip to read its buffer at a steady pace. The
+chip here is a thread in `kstart` with macOS's real-time priority. It takes
+10 ms at a time into a ring shared with `lxsound`, which hands it to the Mac's
+current output (Audio Queue Services). The two clocks are never quite equal,
+so the thread runs up to 0.5% faster or slower to keep about 25 ms ready.
+`lxsound` is separate so that macOS's sound framework stays out of the process
+that is Windows' kernel; it starts with the first sound and ends with liberoxs.
 
 ## The fork
 
