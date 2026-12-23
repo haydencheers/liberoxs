@@ -68,7 +68,44 @@ static uint64_t kreg(uint32_t op1, uint32_t crn, uint32_t crm, uint32_t op2)
 	return *ksys_reg(KSYS_ENC(3, op1, crn, crm, op2));
 }
 
-static long svc_count[4096];	/* system calls by service number */
+static long svc_count[8192];	/* system calls by service number: from 0x1000 the window manager's */
+/* the same for each program (LIBEROXS_SYSCALLS) */
+static int svc_programs;
+static struct program { uint64_t process; char name[16]; long total; int count[8192]; } *programs;
+#define PROGRAMS 64
+static void svc_program(unsigned number)
+{
+	static __thread uint64_t root; static __thread struct program *mine;
+	uint64_t now = kreg(0, 2, 0, 0);
+	if (now != root || !mine) {
+		uint64_t thread = 0, process = 0;
+		if (!km_rw(kcpu_pcr() + 0x988, &thread, 8, 0) || !km_rw(thread + 0x240, &process, 8, 0)) return;
+		root = now;
+		kcpu_lock();
+		for (mine = programs; mine < programs + PROGRAMS - 1 && mine->process && mine->process != process; mine++) ;
+		if (!mine->process) { mine->process = process; km_rw(process + 0x328, mine->name, 15, 0); }
+		kcpu_unlock();
+	}
+	mine->total++; mine->count[number]++;
+}
+static void svc_top(void)
+{
+	for (int k = 0; k < 6; k++) {
+		struct program *p = programs;
+		for (int i = 1; i < PROGRAMS; i++) if (programs[i].total > p->total) p = &programs[i];
+		if (p->total <= 0) return;
+		fprintf(stderr, "system calls: %s: %ld:", p->name, p->total);
+		for (int j = 0; j < 40; j++) {
+			int best = 0;
+			for (int i = 1; i < 8192; i++) if (p->count[i] > p->count[best]) best = i;
+			if (p->count[best] <= 0) break;
+			fprintf(stderr, " 0x%x:%d", best, p->count[best]);
+			p->count[best] = 0;
+		}
+		fprintf(stderr, "\n");
+		p->total = 0;
+	}
+}
 /* for one service (LIBEROXS_SYSCALL_WATCH=number): its first argument and the caller's return address */
 static int svc_watch = -1;
 static struct { uint64_t v; long n; } svc_args[64], svc_lrs[64], svc_lrs2[64], svc_lrs3[64];
@@ -101,6 +138,7 @@ static int wide_asid;	/* the VM has 16-bit ASIDs, like the CPU the kernel sees *
 int kuser_init(void *ram, uint64_t ram_phys, uint64_t ram_bytes)
 {
 	if (getenv("LIBEROXS_SYSCALL_WATCH")) svc_watch = (int)strtol(getenv("LIBEROXS_SYSCALL_WATCH"), NULL, 0);
+	if (getenv("LIBEROXS_SYSCALLS") && (programs = calloc(PROGRAMS, sizeof *programs))) svc_programs = 1;
 	hv_vm_config_t cfg = hv_vm_config_create();
 	uint32_t max_ipa = 0;
 	hv_vm_config_get_max_ipa_size(&max_ipa);
@@ -390,8 +428,9 @@ again:;
 				continue;
 			}
 			if (ec == 0x15) {	/* svc #imm: the service number */
-				kuser_stats.svc++; svc_count[esr & 0xFFF]++;
-				if ((esr & 0xFFF) == svc_watch) {	/* the caller, and two frames above it (x29 chain) */
+				kuser_stats.svc++; svc_count[esr & 0x1FFF]++;
+				if (svc_programs) svc_program(esr & 0x1FFF);
+				if ((int)(esr & 0x1FFF) == svc_watch) {	/* the caller, and two frames above it (x29 chain) */
 					uint64_t fr[2] = { 0, 0 }, fr2[2] = { 0, 0 };
 					svc_arg_note(cur.x[0]); svc_lr_note(cur.x[30]);
 					if (km_rw(cur.x[29], fr, 16, 0)) { svc_lr2_note(fr[1]); if (km_rw(fr[0], fr2, 16, 0)) svc_lr3_note(fr2[1]); }
@@ -447,12 +486,13 @@ void kuser_report(void)
 		fprintf(stderr, "user mode: system calls by number:");
 		for (int k = 0; k < 12; k++) {
 			int best = -1;
-			for (int i = 0; i < 4096; i++) if (svc_count[i] > 0 && (best < 0 || svc_count[i] > svc_count[best])) best = i;
+			for (int i = 0; i < 8192; i++) if (svc_count[i] > 0 && (best < 0 || svc_count[i] > svc_count[best])) best = i;
 			if (best < 0) break;
 			fprintf(stderr, " 0x%x:%ld", best, svc_count[best]);
 			svc_count[best] = -svc_count[best];
 		}
 		fprintf(stderr, "\n");
+		if (svc_programs) svc_top();
 		if (svc_watch >= 0) { svc_show("first argument", svc_args); svc_show("caller", svc_lrs); svc_show("caller's caller", svc_lrs2); svc_show("third frame", svc_lrs3); }
 	}
 	for (int i = 0; i < KCPUS; i++) {

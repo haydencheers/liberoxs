@@ -7,7 +7,6 @@
 extern struct kx_targets {
 	uint64_t handler, restore_irql, unused;
 	uint64_t thread_startup_exit, irq_dispatch, irq_save_debug, irq_load_debug;
-	uint64_t trap_return;	/* KiTrapReturn, where the host puts brk #0x5ec5 */
 } kx_targets;
 /* make the interrupted kernel context take an exception: esr and far as the
  * hardware would report them for the current EL; returns 0 if impossible */
@@ -19,7 +18,8 @@ extern struct ktrap_stats { long delivered, resumed, from_user, irq_from_user, t
 void ktrap_thread_user(void *uc, uint64_t trap);
 extern int ktrap_verbose;	/* print each exception delivered */
 
-/* the instruction the host puts at the start of KiTrapReturn */
-#define KTRAP_BRK_TRAP_RETURN 0xD42BD8A0u	/* brk #0x5ec5 */
+/* KiTrapReturn(TrapFrame, ExceptionFrame), called from the kernel's C code (NtContinue, an exception's
+ * exit, a callback into a program): the host's version, which the host makes the kernel's jump to */
+extern void kx_trap_return(void);
 void ktrap_history(const char *(*name)(uint64_t va, uint64_t *off));	/* the last exceptions delivered */
 uint64_t ktrap_last_far(void);	/* this processor's last one's address */

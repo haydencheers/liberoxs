@@ -35,7 +35,6 @@ int ktrap_verbose;
 extern void kx_sync_trampoline(void);
 extern void kx_irq_trampoline(void);
 extern void kx_thread_user(void);
-extern void kx_trap_return(void);
 extern __attribute__((noreturn)) void kx_enter(uint64_t at, void (*fn)(void));
 
 /* ARM64_EARLY_SYNC_CONTEXT (ntos/ke/arm64/trapc.c), then the host's own save area */
@@ -354,15 +353,17 @@ static int resume_irq(ucontext_t *uc, uint64_t at)
 }
 
 /* from ktrap_asm.S, on the host's stack and not in a signal handler: back to the
- * program from the frame at `at` (irq: an interrupt's). A signal costs 2 to 3
+ * program from the frame at `at` (kind 1: an interrupt's, 2: a trap frame, with its
+ * exception frame at ex). A signal costs 2 to 3
  * microseconds, and every system call came through here with one. */
-void ktrap_to_user(uint64_t at, int irq)
+void ktrap_to_user(uint64_t at, int kind, uint64_t ex)
 {
 	OWN(struct __darwin_mcontext64, mc_, 1);
 	OWN(ucontext_t, uc_, 1);
 #define mc (*mc_)
 #define uc (*uc_)
 	const uint8_t *kx_fp = kcpu_me()->fp;
+	int irq = kind == 1;
 	kcpu_me()->in_host = 1;
 	if (ktrap_slow_ms && !irq) slow_end();
 	check_irql(irq ? "returning from an interrupt to a program" : "returning to a program", at);
@@ -370,7 +371,7 @@ void ktrap_to_user(uint64_t at, int irq)
 	memcpy(&mc.__ns.__v[8], kx_fp, 128);
 	mc.__ns.__fpcr = (uint32_t)U64(kx_fp, 128);
 	mc.__ns.__fpsr = (uint32_t)U64(kx_fp, 136);
-	if (!(irq ? resume_irq(&uc, at) : resume(&uc, at))) {
+	if (!(irq ? resume_irq(&uc, at) : kind == 2 ? resume_frames(&uc, at, ex, NULL) : resume(&uc, at))) {
 		fprintf(stderr, "ktrap: cannot return to the program from the kernel's frames\n");
 		exit(70);
 	}
@@ -508,12 +509,6 @@ int ktrap_brk(void *ctx, uint32_t imm)
 		if (resume_irq(uc, uc->uc_mcontext->__ss.__x[19])) return 1;
 		fprintf(stderr, "ktrap: cannot return from an interrupt to user mode\n");
 		return 0;
-	}
-	if (imm == 0x5ec5 && uc->uc_mcontext->__ss.__pc == kx_targets.trap_return) {
-		/* KiTrapReturn(TrapFrame, ExceptionFrame), called from C (NtContinue, an
-		 * exception's exit, a user-mode callback): the host's version of it */
-		uc->uc_mcontext->__ss.__pc = (uint64_t)kx_trap_return;
-		return 1;
 	}
 	if (imm == 0x5ec6) {	/* from kx_trap_return: x19 = trap frame, x20 = exception frame */
 		if (resume_frames(uc, uc->uc_mcontext->__ss.__x[19], uc->uc_mcontext->__ss.__x[20], NULL)) return 1;

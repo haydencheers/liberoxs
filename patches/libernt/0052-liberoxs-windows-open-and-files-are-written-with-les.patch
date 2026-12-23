@@ -1,0 +1,505 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Thu, 24 Dec 2026 09:40:33 +1100
+Subject: [PATCH] liberoxs: windows open and files are written with less work
+
+- imm32 reads a thread's own input contexts, and user32 an IME window's state, from the memory
+  Windows shares with programs: about 110 system calls fewer for each window.
+- The mouse move after windows come, go or change is sent once for all changes within 10 ms, by the
+  raw input thread, not at once for each: the desktop's thread was woken nine times a window.
+- The registry keys of the language settings stay open.
+- win32k's memcpy, memmove and memset are the kernel's, which the host helps along.
+- The file cache does not touch pages that are there.
+- timer.c builds without LIBEROXS again.
+---
+ ntos/cc/backing/mmbacking.c                  |  4 ++
+ ntos/ex/exlocale.c                           | 59 +++++++++++++++++++-
+ subsystems/win/win32k/CMakeLists.txt         |  4 ++
+ subsystems/win/win32k/user/imm32/imm.c       |  9 +++
+ subsystems/win/win32k/user/imm32/precomp.h   |  1 +
+ subsystems/win/win32k/user/imm32/utils.c     | 42 +++++++++++++-
+ subsystems/win/win32k/user/ntuser/input.c    | 27 ++++++++-
+ subsystems/win/win32k/user/ntuser/msgqueue.c | 50 +++++++++++++++++
+ subsystems/win/win32k/user/ntuser/msgqueue.h |  4 ++
+ subsystems/win/win32k/user/ntuser/timer.c    |  2 +
+ subsystems/win/win32k/user/ntuser/window.c   |  7 +--
+ subsystems/win/win32k/user/ntuser/winpos.c   |  7 +--
+ subsystems/win/win32k/user/user32/misc/imm.c | 20 ++++++-
+ 13 files changed, 217 insertions(+), 19 deletions(-)
+
+diff --git a/ntos/cc/backing/mmbacking.c b/ntos/cc/backing/mmbacking.c
+index 071e49e7..07333be2 100644
+--- a/ntos/cc/backing/mmbacking.c
++++ b/ntos/cc/backing/mmbacking.c
+@@ -198,6 +198,10 @@ CcMmMakeViewResident(
+         while (Address < End)
+         {
+             MI_FAULT_READ_AHEAD() = (ULONG)(((End - 1) >> PAGE_SHIFT) - (Address >> PAGE_SHIFT));
++#if defined(LIBEROXS)
++            /* liberoxs: a touch makes the host map the page, which nothing needs if it is there */
++            if (!MmIsAddressValid((PVOID)Address))
++#endif
+             (VOID)*(volatile UCHAR *)Address;
+             Address = (Address | (PAGE_SIZE - 1)) + 1;
+         }
+diff --git a/ntos/ex/exlocale.c b/ntos/ex/exlocale.c
+index 7c2faa26..b1c78dd6 100644
+--- a/ntos/ex/exlocale.c
++++ b/ntos/ex/exlocale.c
+@@ -80,6 +80,48 @@ ExpOpenLocaleKey(
+                      &ObjectAttributes);
+ }
+ 
++/*
++ * The keys stay open once they have been read: every window made asks for these values, and
++ * opening and closing a key means going to the System process and back each time.
++ */
++static HANDLE ExpLocaleUserKey, ExpLocaleSystemKey;
++
++static
++NTSTATUS
++ExpKeepLocaleKey(
++    _Out_ PHANDLE Key,
++    _In_ PCWSTR Path,
++    _In_opt_ HANDLE Stale)
++{
++    HANDLE *Kept = !wcscmp(Path, EXP_LOCALE_USER_KEY) ? &ExpLocaleUserKey : &ExpLocaleSystemKey;
++    HANDLE Opened;
++    NTSTATUS Status;
++
++    PAGED_CODE();
++
++    *Key = ReadPointerAcquire((PVOID volatile *)Kept);
++    if ((*Key != NULL) && (*Key != Stale))
++    {
++        return STATUS_SUCCESS;
++    }
++
++    Status = ExpOpenLocaleKey(&Opened, Path, FALSE);
++    if (!NT_SUCCESS(Status))
++    {
++        return Status;
++    }
++
++    /* A key that was deleted stays open: somebody may be reading through it. */
++    *Key = InterlockedCompareExchangePointer(Kept, Opened, Stale);
++    if (*Key != Stale)
++    {
++        ZwClose(Opened);
++        return STATUS_SUCCESS;
++    }
++    *Key = Opened;
++    return STATUS_SUCCESS;
++}
++
+ static
+ NTSTATUS
+ ExpReadLocaleValue(
+@@ -98,7 +140,7 @@ ExpReadLocaleValue(
+ 
+     PAGED_CODE();
+ 
+-    Status = ExpOpenLocaleKey(&Key, Path, FALSE);
++    Status = ExpKeepLocaleKey(&Key, Path, NULL);
+     if (!NT_SUCCESS(Status))
+     {
+         return Status;
+@@ -107,7 +149,6 @@ ExpReadLocaleValue(
+     Value = ExAllocatePoolZero(PagedPool, Size, EXP_LOCALE_TAG);
+     if (Value == NULL)
+     {
+-        ZwClose(Key);
+         return STATUS_INSUFFICIENT_RESOURCES;
+     }
+ 
+@@ -120,7 +161,19 @@ ExpReadLocaleValue(
+                              Size,
+                              &Returned);
+ 
+-    ZwClose(Key);
++    if (Status == STATUS_KEY_DELETED)
++    {
++        Status = ExpKeepLocaleKey(&Key, Path, Key);
++        if (NT_SUCCESS(Status))
++        {
++            Status = ZwQueryValueKey(Key,
++                                     &Name,
++                                     KeyValuePartialInformation,
++                                     Value,
++                                     Size,
++                                     &Returned);
++        }
++    }
+ 
+     if (NT_SUCCESS(Status))
+     {
+diff --git a/subsystems/win/win32k/CMakeLists.txt b/subsystems/win/win32k/CMakeLists.txt
+index b3916fd9..10b81a47 100644
+--- a/subsystems/win/win32k/CMakeLists.txt
++++ b/subsystems/win/win32k/CMakeLists.txt
+@@ -254,6 +254,10 @@ if(KDBG)
+     list(APPEND SOURCE gdi/ntgdi/gdikdbgext.c)
+ endif()
+ 
++if(LIBEROXS)
++    list(APPEND ASM_SOURCE arm64/lxcopy.S)
++endif()
++
+ add_asm_files(win32k_asm ${ASM_SOURCE})
+ 
+ add_library(win32k MODULE
+diff --git a/subsystems/win/win32k/user/imm32/imm.c b/subsystems/win/win32k/user/imm32/imm.c
+index 9a833a81..8bb622a0 100644
+--- a/subsystems/win/win32k/user/imm32/imm.c
++++ b/subsystems/win/win32k/user/imm32/imm.c
+@@ -960,6 +960,15 @@ ImmLockClientImc(_In_ HIMC hImc)
+     if (!hImc)
+         return NULL;
+ 
++    /* one of this thread's own, which nearly all are: no need to ask the kernel */
++    pClientImc = Imm32GetOwnClientImc(hImc);
++    if (pClientImc)
++    {
++        if (pClientImc->dwFlags & CLIENTIMC_DESTROY)
++            return NULL;
++        goto Finish;
++    }
++
+     if (NtUserQueryInputContext(hImc, QIC_INPUTPROCESSID) != GetCurrentProcessId())
+         return NULL;
+ 
+diff --git a/subsystems/win/win32k/user/imm32/precomp.h b/subsystems/win/win32k/user/imm32/precomp.h
+index 9682ed29..3334dd06 100644
+--- a/subsystems/win/win32k/user/imm32/precomp.h
++++ b/subsystems/win/win32k/user/imm32/precomp.h
+@@ -110,6 +110,7 @@ LPINPUTCONTEXT Imm32InternalLockIMC(HIMC hIMC, BOOL fSelect);
+ BOOL Imm32ReleaseIME(_In_ HKL hKL);
+ BOOL Imm32IsSystemJapaneseOrKorean(VOID);
+ BOOL Imm32IsCrossThreadAccess(HIMC hIMC);
++PCLIENTIMC Imm32GetOwnClientImc(HIMC hIMC);
+ BOOL Imm32IsCrossProcessAccess(HWND hWnd);
+ BOOL Imm32IsImcAnsi(HIMC hIMC);
+ BOOL Imm32LoadImeVerInfo(_Out_ PIMEINFOEX pImeInfoEx);
+diff --git a/subsystems/win/win32k/user/imm32/utils.c b/subsystems/win/win32k/user/imm32/utils.c
+index 6366ba71..2e7aba7c 100644
+--- a/subsystems/win/win32k/user/imm32/utils.c
++++ b/subsystems/win/win32k/user/imm32/utils.c
+@@ -24,8 +24,12 @@ PTHREADINFO FASTCALL Imm32CurrentPti(VOID)
+ 
+ BOOL Imm32IsCrossThreadAccess(HIMC hIMC)
+ {
+-    DWORD_PTR dwImeThreadId = NtUserQueryInputContext(hIMC, QIC_INPUTTHREADID);
++    DWORD_PTR dwImeThreadId;
+     DWORD_PTR dwCurrentThreadId = GetCurrentThreadId();
++
++    if (Imm32GetOwnClientImc(hIMC))
++        return FALSE;
++    dwImeThreadId = NtUserQueryInputContext(hIMC, QIC_INPUTTHREADID);
+     return dwImeThreadId != dwCurrentThreadId;
+ }
+ 
+@@ -243,6 +247,42 @@ LPVOID FASTCALL ValidateHandleNoErr(HANDLE hObject, UINT uType)
+     return ptr;
+ }
+ 
++/*
++ * The client side of an input context of the calling thread, read from the handle table and the
++ * desktop heap. NULL if it is another thread's, is not a context or has no client side yet: the
++ * caller asks the kernel then. The input contexts are locked and unlocked dozens of times for
++ * each window made.
++ */
++PCLIENTIMC Imm32GetOwnClientImc(HIMC hIMC)
++{
++#ifndef _WIN64
++    return NULL;
++#else
++    PUSER_HANDLE_TABLE ht = gSharedInfo.aheList;
++    PUSER_HANDLE_ENTRY he;
++    PCLIENTINFO pci = GetWin32ClientInfo();
++    PDESKTOPINFO pdi = pci->pDeskInfo;
++    INT index = (LOWORD(hIMC) - FIRST_USER_HANDLE) >> 1;
++    PIMC pIMC;
++
++    if (!IS_IMM_MODE() || !ht || !gSharedInfo.ulSharedDelta || !pdi || index < 0 || (UINT)index >= ht->nb_handles)
++        return NULL;
++
++    he = (PUSER_HANDLE_ENTRY)((ULONG_PTR)ht->handles - gSharedInfo.ulSharedDelta) + index;
++    if (he->type != TYPE_INPUTCONTEXT || (he->flags & HANDLEENTRY_DESTROY) || he->generation != HIWORD(hIMC))
++        return NULL;
++
++    pIMC = he->ptr;
++    if ((PVOID)pIMC < pdi->pvDesktopBase || (PVOID)pIMC >= pdi->pvDesktopLimit)
++        return NULL;
++    pIMC = (PIMC)((ULONG_PTR)pIMC - pci->ulClientDelta);
++    if (!NtCurrentTeb()->Win32ThreadInfo || pIMC->head.pti != NtCurrentTeb()->Win32ThreadInfo)
++        return NULL;
++
++    return (PCLIENTIMC)pIMC->dwClientImcData;
++#endif
++}
++
+ LPVOID FASTCALL ValidateHandle(HANDLE hObject, UINT uType)
+ {
+     LPVOID pvObj = ValidateHandleNoErr(hObject, uType);
+diff --git a/subsystems/win/win32k/user/ntuser/input.c b/subsystems/win/win32k/user/ntuser/input.c
+index d8f3d6d7..d3d91f44 100644
+--- a/subsystems/win/win32k/user/ntuser/input.c
++++ b/subsystems/win/win32k/user/ntuser/input.c
+@@ -1084,7 +1084,7 @@ VOID NTAPI
+ RawInputThreadMain(VOID)
+ {
+     NTSTATUS Status;
+-    PVOID WaitObjects[7 + HIDINPUT_MAX_DEVICES + HIDINPUT_MAX_RAW_DEVICES + TOUCHINPUT_MAX_DEVICES + 2 + INPUT_MAX_DEVICES + 2];
++    PVOID WaitObjects[8 + HIDINPUT_MAX_DEVICES + HIDINPUT_MAX_RAW_DEVICES + TOUCHINPUT_MAX_DEVICES + 2 + INPUT_MAX_DEVICES + 2];
+     PVOID pSignaledObject = NULL;
+     KWAIT_BLOCK WaitBlockArray[RTL_NUMBER_OF(WaitObjects)];
+     ULONG cWaitObjects = 0, cExpectedWaitObjects;
+@@ -1137,6 +1137,7 @@ RawInputThreadMain(VOID)
+     ConsoleInputApply();
+ 
+     AssistKey = AssistKeyOpen();
++    gfMouseMoveThread = TRUE;
+     PoRequestShutdownEvent(&ShutdownEvent);
+     for (;;)
+     {
+@@ -1147,6 +1148,7 @@ RawInputThreadMain(VOID)
+         WaitObjects[cWaitObjects++] = ShutdownEvent;
+         WaitObjects[cWaitObjects++] = MasterTimer;
+         WaitObjects[cWaitObjects++] = &gConsoleInputChange->Request;
++        WaitObjects[cWaitObjects++] = gpMouseMoveTimer;
+         if (AssistKey)
+             WaitObjects[cWaitObjects++] = AssistKey;
+         cExpectedWaitObjects = cWaitObjects;
+@@ -1193,6 +1195,11 @@ RawInputThreadMain(VOID)
+                     ConsoleInputApply();
+                     continue;
+                 }
++                else if (pSignaledObject == gpMouseMoveTimer)
++                {
++                    co_MsqWindowsChangedDue();
++                    continue;
++                }
+                 else if (pSignaledObject == AssistKey)
+                 {
+                     UserEnterExclusive();
+@@ -1227,6 +1234,7 @@ RawInputThreadMain(VOID)
+             SynchronizeDriver(GCAPS2_SYNCTIMER);
+     }
+ 
++    gfMouseMoveThread = FALSE;
+     InputDevicesStop();
+     HidInputStop();
+     TouchInputStop();
+@@ -1255,9 +1263,19 @@ InitInputImpl(
+         return STATUS_UNSUCCESSFUL;
+     }
+     KeInitializeTimer(MasterTimer);
++    gpMouseMoveTimer = ExAllocatePoolWithTag(NonPagedPool, sizeof(KTIMER), USERTAG_SYSTEM);
++    if (!gpMouseMoveTimer)
++    {
++        ExFreePoolWithTag(MasterTimer, USERTAG_SYSTEM);
++        MasterTimer = NULL;
++        return STATUS_INSUFFICIENT_RESOURCES;
++    }
++    KeInitializeTimerEx(gpMouseMoveTimer, SynchronizationTimer);
+     gConsoleInputChange = ExAllocatePoolWithTag(NonPagedPool, sizeof(*gConsoleInputChange), USERTAG_SYSTEM);
+     if (!gConsoleInputChange)
+     {
++        ExFreePoolWithTag(gpMouseMoveTimer, USERTAG_SYSTEM);
++        gpMouseMoveTimer = NULL;
+         ExFreePoolWithTag(MasterTimer, USERTAG_SYSTEM);
+         MasterTimer = NULL;
+         return STATUS_INSUFFICIENT_RESOURCES;
+@@ -1278,6 +1296,13 @@ FreeInputImpl(VOID)
+         ExFreePoolWithTag(MasterTimer, USERTAG_SYSTEM);
+         MasterTimer = NULL;
+     }
++    if (gpMouseMoveTimer)
++    {
++        gfMouseMoveThread = FALSE;
++        KeCancelTimer(gpMouseMoveTimer);
++        ExFreePoolWithTag(gpMouseMoveTimer, USERTAG_SYSTEM);
++        gpMouseMoveTimer = NULL;
++    }
+     if (gConsoleInputChange)
+     {
+         ExFreePoolWithTag(gConsoleInputChange, USERTAG_SYSTEM);
+diff --git a/subsystems/win/win32k/user/ntuser/msgqueue.c b/subsystems/win/win32k/user/ntuser/msgqueue.c
+index 294d915c..38c4b137 100644
+--- a/subsystems/win/win32k/user/ntuser/msgqueue.c
++++ b/subsystems/win/win32k/user/ntuser/msgqueue.c
+@@ -804,6 +804,56 @@ MsqCancelMouseTrackingForMove(PDESKTOP pDesk, PUSER_MESSAGE_QUEUE MessageQueue)
+    pDesk->spwndTrack = NULL;
+ }
+ 
++/*
++ * Windows came, went or moved: what is under the pointer may have changed, so whoever is there
++ * now gets a mouse move. Not at once for each change: a program that opens or closes windows
++ * would wake the desktop's thread up to nine times for each, and each time that thread waits
++ * for the lock the program holds. The raw input thread sends one for all the changes of a
++ * moment. Before that thread reads input, and in a session without a display, at once.
++ */
++#define MOUSE_MOVE_DELAY 100000 /* 10 ms */
++PKTIMER gpMouseMoveTimer;
++volatile LONG gfMouseMoveThread;
++static volatile LONG gfMouseMoveWanted;
++
++static VOID
++co_MsqMouseMoveNow(VOID)
++{
++   MSG msg;
++
++   msg.message = WM_MOUSEMOVE;
++   msg.wParam = UserGetMouseButtonsState();
++   msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
++   msg.pt = gpsi->ptCursor;
++   co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
++}
++
++VOID FASTCALL
++co_MsqWindowsChanged(VOID)
++{
++   LARGE_INTEGER DueTime;
++
++   if (!gfMouseMoveThread)
++   {
++      co_MsqMouseMoveNow();
++      return;
++   }
++   if (InterlockedExchange(&gfMouseMoveWanted, TRUE))
++      return;
++   DueTime.QuadPart = -MOUSE_MOVE_DELAY;
++   KeSetTimer(gpMouseMoveTimer, DueTime, NULL);
++}
++
++/* the raw input thread, when the timer is due */
++VOID FASTCALL
++co_MsqWindowsChangedDue(VOID)
++{
++   UserEnterExclusive();
++   if (InterlockedExchange(&gfMouseMoveWanted, FALSE))
++      co_MsqMouseMoveNow();
++   UserLeave();
++}
++
+ BOOL FASTCALL
+ co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook)
+ {
+diff --git a/subsystems/win/win32k/user/ntuser/msgqueue.h b/subsystems/win/win32k/user/ntuser/msgqueue.h
+index 10d383f0..f4911229 100644
+--- a/subsystems/win/win32k/user/ntuser/msgqueue.h
++++ b/subsystems/win/win32k/user/ntuser/msgqueue.h
+@@ -231,6 +231,10 @@ VOID FASTCALL IntCoalesceMouseMove(PTHREADINFO);
+ LRESULT FASTCALL IntDispatchMessage(MSG* Msg);
+ BOOL FASTCALL IntTranslateKbdMessage(LPMSG lpMsg, UINT flags);
+ BOOL FASTCALL co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook);
++extern PKTIMER gpMouseMoveTimer;
++extern volatile LONG gfMouseMoveThread;
++VOID FASTCALL co_MsqWindowsChanged(VOID);
++VOID FASTCALL co_MsqWindowsChangedDue(VOID);
+ BOOL FASTCALL MsqIsClkLck(LPMSG Msg, BOOL Remove);
+ BOOL FASTCALL MsqIsDblClk(LPMSG Msg, BOOL Remove);
+ HWND FASTCALL MsqSetStateWindow(PTHREADINFO pti, ULONG Type, HWND hWnd);
+diff --git a/subsystems/win/win32k/user/ntuser/timer.c b/subsystems/win/win32k/user/ntuser/timer.c
+index a0ea8eac..05d36818 100644
+--- a/subsystems/win/win32k/user/ntuser/timer.c
++++ b/subsystems/win/win32k/user/ntuser/timer.c
+@@ -23,8 +23,10 @@ static LONG TimeLast = 0;
+  * not flushed: a driver that says when it has such (cdd) needs none while there is nothing.
+  */
+ volatile LONG gfTimerSyncWanted = TRUE;    /* the display driver wants the timer event (gdibatch.c) */
++#if defined(LIBEROXS)
+ static volatile LONG DisplayDamage = -1;   /* 1: something waits for it, 0: nothing, -1: the driver does not say */
+ static volatile LONG MasterTimerLong;      /* the timer was set for later than 10 ms */
++#endif
+ 
+ VOID
+ APIENTRY
+diff --git a/subsystems/win/win32k/user/ntuser/window.c b/subsystems/win/win32k/user/ntuser/window.c
+index 537b6225..596bf794 100644
+--- a/subsystems/win/win32k/user/ntuser/window.c
++++ b/subsystems/win/win32k/user/ntuser/window.c
+@@ -3289,7 +3289,6 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
+    HWND hWnd;
+    PWND pwndTemp;
+    PTHREADINFO ti;
+-   MSG msg;
+    PWND Window = Object;
+ 
+    ASSERT_REFS_CO(Window); // FIXME: Temp HACK?
+@@ -3446,11 +3445,7 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
+     }
+ 
+     /* Generate mouse move message for the next window */
+-    msg.message = WM_MOUSEMOVE;
+-    msg.wParam = UserGetMouseButtonsState();
+-    msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
+-    msg.pt = gpsi->ptCursor;
+-    co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
++    co_MsqWindowsChanged();
+ 
+    IntNotifyWinEvent(EVENT_OBJECT_DESTROY, Window, OBJID_WINDOW, CHILDID_SELF, 0);
+ 
+diff --git a/subsystems/win/win32k/user/ntuser/winpos.c b/subsystems/win/win32k/user/ntuser/winpos.c
+index 63761d95..655c04be 100644
+--- a/subsystems/win/win32k/user/ntuser/winpos.c
++++ b/subsystems/win/win32k/user/ntuser/winpos.c
+@@ -3356,12 +3356,7 @@ co_WinPosBatchChanged(PWINPOS_ENTRY Entry)
+    if ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)
+    {
+       /* Generate mouse move message */
+-      MSG msg;
+-      msg.message = WM_MOUSEMOVE;
+-      msg.wParam = UserGetMouseButtonsState();
+-      msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
+-      msg.pt = gpsi->ptCursor;
+-      co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
++      co_MsqWindowsChanged();
+    }
+ 
+    if (Window && IntIsWindow(WinPos.hwnd) &&
+diff --git a/subsystems/win/win32k/user/user32/misc/imm.c b/subsystems/win/win32k/user/user32/misc/imm.c
+index be3005d4..73ba0418 100644
+--- a/subsystems/win/win32k/user/user32/misc/imm.c
++++ b/subsystems/win/win32k/user/user32/misc/imm.c
+@@ -161,6 +161,22 @@ static BOOL User32CanSetImeWindowToImc(HIMC hIMC, HWND hImeWnd)
+     return !hwnd || hwnd == hImeWnd || !IsWindow(hwnd);
+ }
+ 
++/*
++ * The state of a window as its program sees it, without a call into the kernel: this is asked
++ * for every message to an IME window, and every window with a frame has one.
++ */
++static BOOL User32GetImeWindowState(HWND hwnd, PROS_WINDOWINFO info)
++{
++    PWND pWnd = ValidateHwndNoErr(hwnd);
++
++    if (!pWnd)
++        return FALSE;
++    info->state = pWnd->state;
++    info->state2 = pWnd->state2;
++    info->fnid = pWnd->fnid;
++    return TRUE;
++}
++
+ static BOOL User32GetImeWindowInfo(HWND hwnd, PROS_WINDOWINFO info)
+ {
+     return NtUserCallHwndParam(hwnd, (DWORD_PTR)info, HWNDPARAM_ROUTINE_ROS_GETWINDOWINFO) != 0;
+@@ -170,7 +186,7 @@ static BOOL User32IsImeWindowAlive(HWND hwnd)
+ {
+     ROS_WINDOWINFO info;
+ 
+-    return User32GetImeWindowInfo(hwnd, &info) && !(info.state & WNDS_DESTROYED) && !(info.state2 & WNDS2_INDESTROY);
++    return User32GetImeWindowState(hwnd, &info) && !(info.state & WNDS_DESTROYED) && !(info.state2 & WNDS2_INDESTROY);
+ }
+ 
+ static BOOL User32GetImeShowStatus(VOID)
+@@ -996,7 +1012,7 @@ ImeWndProc_common(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, BOOL unicod
+     PIMEUI pimeui;
+     LRESULT ret;
+ 
+-    if (!User32GetImeWindowInfo(hwnd, &info))
++    if (!User32GetImeWindowState(hwnd, &info))
+     {
+         ERR("hwnd was %p\n", hwnd);
+         return 0;

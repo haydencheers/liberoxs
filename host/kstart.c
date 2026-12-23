@@ -268,6 +268,19 @@ static const char *module_at(uint64_t va, uint64_t *off)
 	return "?";
 }
 
+/* LIBEROXS_SYSCALLS: where the kernel's drivers are, for a profiler's addresses */
+static void modules(void)
+{
+	uint64_t head = sym("PsLoadedModuleList"), e = 0;
+	if (!head || !km_rw(head, &e, 8, 0)) return;
+	for (int n = 0; e && e != head && n < 1000; n++) {
+		uint64_t base = 0, off;
+		if (!km_rw(e + 0x30, &base, 8, 0)) break;
+		fprintf(stderr, "module: 0x%llx %s\n", (unsigned long long)base, module_at(base, &off));
+		if (!km_rw(e, &e, 8, 0)) break;
+	}
+}
+
 /* what the other processors are doing */
 static void others(void)
 {
@@ -438,8 +451,8 @@ static void sample_slow(uint64_t va, uint64_t pc, uint64_t lr, uint64_t fp)
 	for (int i = 0; i < 512; i++) {
 		if (rs[i].n && rs[i].r != r) continue;
 		rs[i].r = r;
-		if ((rs[i].n++ & 8191) == 0) {
-			int k = (int)((rs[i].n >> 13) % 6);
+		if ((rs[i].n++ & 1023) == 0) {
+			int k = (int)((rs[i].n >> 10) % 6);
 			rs[i].pc[k] = pc; rs[i].lr[k] = lr; rs[i].va[k] = va; rs[i].lr2[k] = fp ? ((uint64_t *)fp)[1] : 0;
 		}
 		return;
@@ -501,7 +514,7 @@ static uint64_t copy_entry(const char *name, const uint32_t *host)	/* the kernel
 static uint64_t copy_fwd, copy_bwd, copy_fill;
 static int is_copy_of_ours(uint64_t pc) { return pc == (uint64_t)kfast_copy_forward || pc == (uint64_t)kfast_copy_backward || pc == (uint64_t)kfast_fill_bytes; }
 
-static int copy_for_kernel(ucontext_t *uc)
+static int copy_for_kernel(ucontext_t *uc, uint64_t least)	/* least: not worth it if fewer bytes are left */
 {
 	static uint64_t fwd, bwd, fill, end;
 	if (!end) {
@@ -512,6 +525,7 @@ static int copy_for_kernel(ucontext_t *uc)
 	__uint64_t *x = uc->uc_mcontext->__ss.__x;
 	/* one of ours, at its start (kfast_undo): the same moment in the kernel's */
 	int ours = is_copy_of_ours(pc);
+	if ((ours || (pc >= fwd && pc < end)) && x[2] < least) return 0;
 	if (ours) {
 		pc = pc == (uint64_t)kfast_fill_bytes ? copy_fill : pc == (uint64_t)kfast_copy_backward ? copy_bwd : copy_fwd;
 		uc->uc_mcontext->__ss.__pc = pc;
@@ -631,12 +645,24 @@ static int fault(siginfo_t *si, ucontext_t *uc, uint32_t *esr_, uint64_t *fault_
 	uint64_t *mylost = &lost[kcpu_me()->no];
 	if (data && pc >= KM_KSEG0_BASE) { insn = *(uint32_t *)pc; uint32_t was = kfast_original(pc, insn); if (was != insn) moved = insn = was; }
 	kemul_insn = moved;
+	/* a file's data on its way into Windows' cache (CcNtMove): all of it now, from RAM to RAM. A mirror
+	 * for each 16 KiB costs a signal and two system calls, and as much again when it is written to
+	 * the disk. Not out of the cache: those mirrors stay, and the next read needs none of this */
+	static uint64_t move, move_end;
+	if (!move_end) {
+		uint64_t o;
+		move = move_end = sym("CcNtMove");
+		while (move && (sym_at(move_end, &o), move_end - o == move)) move_end += 4;
+		if (!move) move_end = 1;
+	}
+	uint64_t lr = uc->uc_mcontext->__ss.__lr;
+	if (write && lr >= move && lr < move_end && uc->uc_mcontext->__ss.__x[3] >= KM_KSEG0_BASE && copy_for_kernel(uc, 8192)) return 1;
 	int how = *mylost && (va & ~0x3FFFULL) == *mylost && data && !write && (insn & 0x3FC00000) == 0x08400000 && km_present(va) ? 2 : km_fault(va, write, !data);
 	if (how == 1) return 1;
 	if (how == 2) {
 		if (cm) { slow_cm++; km_last_kind = 3; sample_fn(pc); uc->uc_mcontext->__ss.__pc = pc + 4; return 1; }
 		kemul_fault_va = 0;
-		if (data && copy_for_kernel(uc)) return 1;
+		if (data && copy_for_kernel(uc, 0)) return 1;
 		if (ours) {	/* one of our copies, at a page that is not there: the kernel's, at its own routine */
 			*fault_va = km_stopped_va;	/* (not always the one that faulted: the other page may be the one missing) */
 			*esr_ = (esr & ~(1u << 6)) | (km_stopped_write ? 1u << 6 : 0);
@@ -884,6 +910,7 @@ static void report(void)
 	if (kcpu_count > 1) fprintf(stderr, "processors: the lock taken %ld times, waited for %ld; %ld times another's look-ups waited for (%ld stops), %ld flushes of programs' processors at once\n",
 		kcpu_stats.locks, kcpu_stats.slept, kcpu_stats.settled, kcpu_stats.stopped, kuser_stats.broadcasts);
 	kuser_report();
+	if (getenv("LIBEROXS_SYSCALLS")) modules();
 }
 
 /*
@@ -1224,8 +1251,10 @@ int main(int argc, char **argv)
 	}
 	*(uint32_t *)sym("KeBugCheckEx") = KSYS_BRK_BUGCHECK;	/* before the code goes read-only */
 	*(uint32_t *)sym("KdbPrompt") = KSYS_BRK_DEBUGGER;
-	kx_targets.trap_return = sym("KiTrapReturn");	/* it reads x18: the host returns to user mode instead */
-	*(uint32_t *)kx_targets.trap_return = KTRAP_BRK_TRAP_RETURN;
+	uint32_t *trap_return = (uint32_t *)sym("KiTrapReturn");	/* it reads x18: the host returns to user mode instead */
+	trap_return[0] = 0x58000050;	/* ldr x16, .+8; br x16; and the address */
+	trap_return[1] = 0xD61F0200;
+	memcpy(&trap_return[2], &(uint64_t){ (uint64_t)kx_trap_return }, 8);
 	ksys_on_bugcheck = on_bugcheck;
 	if (pe_protect(&k)) { perror("protect"); return 1; }
 	for (uint32_t i = 0; i < k.nsections; i++) {	/* and the same in the boot tables */

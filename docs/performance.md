@@ -48,34 +48,35 @@ article is scrolled a page a second, the processor is idle more than half the ti
 
 ## Everyday tasks, against LiberNT in QEMU
 
-Both sides here are the `-O0` build; the comparison has not been repeated with
-optimised ones.
+`tools/bench.sh qemu` and `tools/bench.sh liberoxs` (`bench/bench.c`), one after the other
+on an idle Mac, 24 Dec 2026. Both run a debug build of the same LiberNT source, compiled with
+the same optimisation (`-O2`, kernel UBSan off), with one processor and 2 GB; QEMU uses the Mac's
+hypervisor. Microseconds, one run each; two more runs of liberoxs that day gave about the same,
+except starting a thread (115 to 363). "Before" is liberoxs on 23 Dec, before the work on
+windows and files below. The Mac copied memory about a fifth slower on the 24th.
 
-`tools/bench.sh qemu`, then `tools/bench.sh liberoxs` (`bench/bench.c`), one
-after the other on an idle Mac, 23 Dec 2026. Both run debug builds of the same
-LiberNT with one processor and 2 GB; QEMU uses the Mac's hypervisor. Times are
-in microseconds, one run each; an earlier pair of runs gave about the same.
+| Task | before | liberoxs | QEMU | ratio |
+|---|---|---|---|---|
+| Computing (1M steps) | 1,504 | 1,501 | 1,448 | 1.0 |
+| Copying 16 MB of memory | 595 | 741 | 633 | 1.2 |
+| Drawing a line of text | 13.5 | 14.3 | 9.3 | 1.5 |
+| Filling 800 × 600 pixels | 52.3 | 52.6 | 56.5 | 0.9 |
+| Copying 800 × 600 pixels to the screen | 59.4 | 63.2 | 63.3 | 1.0 |
+| Listing System32 | 257 | 263 | 277 | 0.9 |
+| Writing 16 MB to disk | 13,422 | 5,404 | 5,683 | 1.0 |
+| Reading 16 MB from the file cache | 624 | 606 | 609 | 1.0 |
+| Starting and ending a program | 4,847 | 5,377 | 3,296 | 1.6 |
+| Creating, writing and deleting a small file | 65.5 | 70.8 | 32.4 | 2.2 |
+| First touch of a page | 1.9 | 1.9 | 0.69 | 2.8 |
+| Creating and closing a window | 1,367 | 849 | 241 | 3.5 |
+| A message to another process and back | 7.5 | 7.7 | 1.9 | 4.1 |
+| Reading a registry value | 7.3 | 7.5 | 1.5 | 4.9 |
+| Starting and ending a thread | 320 | 334 | 18.3 | 18.2 |
+| A message to another thread and back | 5.6 | 5.8 | 0.57 | 10.1 |
+| Allocating and freeing 64 KB | 11.6 | 12.2 | 1.1 | 10.7 |
+| A system call | 1.8 | 1.9 | 0.08 | 24.5 |
 
-| Task | liberoxs | QEMU | ratio |
-|---|---|---|---|
-| Computing (1M steps) | 1,519 | 1,494 | 1.0 |
-| Copying 16 MB of memory | 623 | 614 | 1.0 |
-| Drawing a line of text | 48 | 48 | 1.0 |
-| Filling 800 × 600 pixels | 930 | 1,033 | 0.9 |
-| Copying 800 × 600 pixels to the screen | 67 | 64 | 1.0 |
-| Listing System32 | 690 | 680 | 1.0 |
-| Starting and ending a program | 13,961 | 10,334 | 1.4 |
-| Creating, writing and deleting a small file | 157 | 95 | 1.7 |
-| Reading a registry value | 17 | 6 | 2.8 |
-| Writing 16 MB to disk | 27,630 | 9,564 | 2.9 |
-| First touch of a page | 2.0 | 1.1 | 1.8 |
-| Creating and closing a window | 4,325 | 1,153 | 3.8 |
-| Allocating and freeing 64 KB | 16 | 3.3 | 4.8 |
-| A message to another process and back | 42 | 6.1 | 7.0 |
-| A message to another thread and back | 14 | 1.3 | 10 |
-| Starting and ending a thread | 256 | 38 | 6.7 |
-| A system call | 3.1 | 0.15 | 21 |
-| Reading 16 MB from the file cache | 836 | 688 | 1.2 |
+An older table here compared unoptimised builds: a window 3.8 times QEMU's time, writing 16 MB 2.9 times.
 
 What a program does by itself runs at full speed. The permanent cost is the
 crossing between a program and the kernel: macOS takes about 1.6 µs to enter
@@ -87,6 +88,25 @@ Before this work, on the same benchmark: a line of text took 537 µs, a window
 reading 16 MB 2.2 s. The last step (buffer checks by the page tables, and stacks
 in 16 KiB groups) took the read from 18,176 to 836 µs and a thread from 728 to
 256.
+
+### Windows and file writes (24 Dec 2026)
+
+Opening and closing a window (two, in fact: each has a hidden one for the input method) cost
+about 315 system calls, 44 switches between programs and well over 100 Mac signals. What went:
+
+- 84 calls that ask who owns an input context and 25 about a window's state: the answers are in memory that
+  Windows shares with the program (imm32, user32);
+- nine wake-ups of the desktop's thread, which each time waited for the lock that the program held: a
+  mouse move for whoever is under the pointer now, sent after each change. Now one for all changes within 10 ms;
+- two signals for each of 55 calls from Windows into the program (`KiTrapReturn`): the way back to a
+  program that system calls had already is now used here too;
+- a trap for every few bytes that win32k copied out of a DLL's memory.
+
+Left: about 200 calls at 1.8 µs or more each, and the desktop drawn again where the window was.
+
+Writing a file made a mirror (a signal and two system calls) for each 16 KiB of the file cache, twice, and took it away
+again for the write to the disk. The host now copies such data from RAM to RAM without one. Most of what is
+left is the Mac's own write and flush.
 
 ## Intel programs
 
@@ -304,6 +324,7 @@ What costs most now is described under
 | `LIBEROXS_DROP_ALL=1` | Drop every mirror on an address-space switch, as before |
 | `LIBEROXS_KEYTIMES=1` | With `LIBEROXS_TYPE`: each key's times |
 | `LIBEROXS_CHECK=1` | After every TLB invalidation and register write, check every mirror against the kernel's page tables (slow) |
+| `LIBEROXS_SYSCALLS=1` | At the end: the system calls of the busiest programs by number (win32k's from 0x1000), and where each driver was loaded |
 | `LIBEROXS_SHOWMISSING=1` | More detail on accesses done one by one |
 | `LIBEROXS_TIMES=1` | When start-up reaches each program, in ms. `=N`: also each system call or exception that took N ms or more |
 | `LIBEROXS_STANDBY=FILE` | A trial: start, then wait until FILE exists and run the command in it |

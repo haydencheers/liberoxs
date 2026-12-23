@@ -11,7 +11,7 @@ here=$(pwd)
 which=$1
 case $which in
 liberoxs) out=libernt/output-Clang-arm64-debug-liberoxs-O2 ;;
-qemu) out=libernt/output-Clang-arm64-debug ;;
+qemu) out=libernt/output-Clang-arm64-debug-O2 ;;	# ./configure.sh -a arm64 -DOPTIMIZE=5 -DENABLE_KERNEL_UBSAN=OFF, as liberoxs' own
 *) echo "usage: tools/bench.sh liberoxs | qemu" >&2; exit 2 ;;
 esac
 "$HOME/.local/opt/rosbe/llvm-mingw/bin/aarch64-w64-mingw32-clang" -O2 -Wall -nostdlib -fno-builtin -s \

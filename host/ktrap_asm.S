@@ -94,7 +94,8 @@ _kx_irq_trampoline:
 	b	_to_user
 
 // Back to the program: no signal needed, the host's C code takes over here on
-// its own stack (ktrap.c, ktrap_to_user). x19 = the frame, w1 = 1 for an IRQ's.
+// its own stack (ktrap.c, ktrap_to_user). x19 = the frame, w1 = 1 for an IRQ's,
+// 2 for a trap frame with its exception frame in x20.
 // q8-q15, FPCR and FPSR are the thread's; the rest is in the frames.
 	.p2align 2
 _to_user:
@@ -112,6 +113,7 @@ _to_user:
 	stp	x2, x3, [x16, #128]
 	ldr	x16, [x17, #0x28]		// kcpu.stack_top
 	mov	x0, x19
+	mov	x2, x20
 	mov	sp, x16
 	mov	x29, #0
 	mov	x30, #0
@@ -127,7 +129,8 @@ _kx_enter:
 	br	x1
 
 // KiTrapReturn(TrapFrame, ExceptionFrame), called from the kernel's C code: the
-// IRQL as it restores it, then the host returns to the frames (brk #0x5ec6).
+// IRQL as it restores it, then to a program as above; to the kernel's own code (brk #0x5ec6)
+// with a signal. Two of each window's callbacks' microseconds were signals here.
 	.p2align 2
 	.globl _kx_trap_return
 _kx_trap_return:
@@ -142,7 +145,13 @@ _kx_trap_return:
 	b.eq	1f
 	ldr	x16, [x16, #8]			// KiRestoreTrapFrameIrql
 	blr	x16
-1:	brk	#0x5ec6
+1:	cbz	x20, 2f
+	ldr	w0, [x19, #0x90]		// TfSpsr
+	tst	w0, #0xF
+	b.ne	2f
+	mov	w1, #2
+	b	_to_user
+2:	brk	#0x5ec6
 
 // MSR TTBR0_EL1 / TTBR1_EL1 from a stub (kpatch.c), without a signal: the return address
 // and the value are at [sp], [sp, #8]. The host's C code runs on the host's own stack, which nothing

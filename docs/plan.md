@@ -796,6 +796,15 @@ After it: `tests/terms.py` twice, Intel, two minutes of soak, two minutes of Fir
 `kernel32_apitest`: 320 of 330 clean. It was so before too: the 321 noted above missed `ProcessorFeatures`, whose text the terminal had split;
 it wants three registers of the kernel's (`SCTLR_EL1`, `MAIR_EL1`, `ID_AA64DFR0_EL1`) that a kernel in a Mac process does not have.
 
+### 24 Dec 2026: opening windows and writing files
+
+Done [V] (LiberNT patch 0052, the overlay's `win32k/arm64/lxcopy.S`, and the host's `KiTrapReturn` and file cache copies; what and why in
+`performance.md`, "Windows and file writes"): a window opened and closed 1.37 to 0.85 ms, 16 MB written and flushed 13.4 to 5.4 ms.
+Against the same LiberNT with the same optimisation in QEMU: files are equal, a window still takes 3.5 times as long.
+Tried and left out: a second flush with nothing new since the first (half of them are) can be skipped, which gained nothing.
+After it: `login.py`, `files.py`, `terms.py` twice, timers twice and Intel 0 failures; `kernel32_apitest` 320 of 330 as before; three minutes of
+soak and three of Firefox (0 wrong), 36 starts of 36, idle 2.7%.
+
 ### 24 Dec 2026: environments by name
 
 Done [V], all in `tools/liberoxs`: `--env NAME`, `--from`, `--envs`, `--remove`; how in `getting-started.md`. Tried: a file written in one is
