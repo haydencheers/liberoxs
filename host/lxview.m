@@ -16,6 +16,7 @@
  *
  *   lxview <memory fd> <its bytes> <socket fd> <pixels in a point> [full | windows]
  *                         windows: the screen itself is not shown; each window in it is one of the Mac's (Pieces, below)
+ *   lxview <the same four> program <left> <top> <number>    the Mac app of one program then: Hub, below, starts it
  *   lxview size [full | windows]    prints the room for a window's content, or the whole screen, in points, its
  *                         pixels in a point, and the size of the largest screen in points
  *   lxview icon <folder>  draws the app's icon into it (tools/viewer.sh)
@@ -28,7 +29,11 @@
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <fcntl.h>
+#include <spawn.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <math.h>
 
 #include "kagent.h"
@@ -40,16 +45,20 @@ static size_t memory;
 static size_t width, height;	/* of the picture shown now */
 static double density = 1;	/* Windows' pixels for each point */
 static int sock = -1;
+extern char **environ;
 static int apart;		/* a window of the Mac's for each of Windows' */
+static int memory_fd;
+static int hub;			/* apart: this one only starts the programs' apps */
+static uint32_t mine;		/* apart: the program whose app this is */
 static NSRect area;		/* where Windows' screen is on the Mac's then */
 
 typedef struct { uint16_t kind, flags, code, buttons; int32_t x, y; int16_t wheel; uint16_t reserved; } input_event;
 
-static void send_bytes(const void *p, size_t n)
+static void send_bytes_to(int fd, const void *p, size_t n)
 {
 	const char *at = p;
 	while (n) {
-		ssize_t w = write(sock, at, n);
+		ssize_t w = write(fd, at, n);
 		if (w < 0 && errno == EINTR) continue;
 		if (w <= 0) return;	/* kstart is gone; the socket watcher ends us */
 		at += w;
@@ -57,6 +66,7 @@ static void send_bytes(const void *p, size_t n)
 	}
 }
 
+static void send_bytes(const void *p, size_t n) { send_bytes_to(sock, p, n); }
 static void send_event(input_event e) { send_bytes(&e, sizeof e); }
 
 static void send_message(uint32_t type, NSData *data)
@@ -64,6 +74,24 @@ static void send_message(uint32_t type, NSData *data)
 	if (data.length > AGENT_MOST) return;
 	send_event((input_event){ .kind = 4, .code = (uint16_t)type, .x = (int32_t)data.length });
 	send_bytes(data.bytes, data.length);
+}
+
+static void send_number(uint32_t type, uint32_t n) { send_message(type, [NSData dataWithBytes:&n length:4]); }
+
+/* the records that are whole; those of kind 4 have bytes after them */
+static void records(NSMutableData *in, void (^each)(input_event e, NSData *d))
+{
+	size_t at = 0;
+	const uint8_t *p = in.bytes;
+	while (in.length - at >= sizeof(input_event)) {
+		input_event e;
+		memcpy(&e, p + at, sizeof e);
+		size_t bytes = e.kind == 4 ? (uint32_t)e.x : 0;
+		if (in.length - at - sizeof e < bytes) break;
+		each(e, [in subdataWithRange:NSMakeRange(at + sizeof e, bytes)]);
+		at += sizeof e + bytes;
+	}
+	if (at) [in replaceBytesInRange:NSMakeRange(0, at) withBytes:NULL length:0];
 }
 
 static void send_paths(uint8_t what, NSArray<NSURL *> *files)
@@ -109,6 +137,7 @@ static NSData *bmp(CGImageRef image)
 /* something new on the Mac's clipboard? Then Windows gets it. Looked at only while this app is in front. */
 static void look_at_board(void)
 {
+	if (apart && !hub) { send_message(VIEW_LOOK, NSData.data); return; }	/* one for all programs: Hub */
 	if (!board || board.changeCount == seen) return;
 	seen = board.changeCount;
 	NSArray *files = [board readObjectsForClasses:@[ NSURL.class ] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
@@ -415,10 +444,12 @@ static NSUInteger wcslen16(const uint16_t *s, NSUInteger most) { NSUInteger n = 
 
 /* ---- a window of the Mac's for each of Windows' ----
  * Windows' screen is as large as the Mac's room beside the menu bar and the Dock, and nobody sees it. lxagent
- * tells where the windows are in it (AGENT_WINDOWS); each is a borderless window here, at the same place, that shows
+ * tells where the windows are in it (AGENT_WINDOWS); each is a borderless window of its program's app (Hub, below), at the same place, that shows
  * that part of the screen. What covers it there covers it here as well, so the part is right wherever it can be seen. */
 @interface Piece : NSWindow
 @property BOOL tip;	/* a menu or the like */
+@property BOOL minimised;	/* in Windows, as far as we know */
+@property (strong) NSData *shown;	/* its pixels */
 @end
 @implementation Piece
 - (BOOL)canBecomeKeyWindow { return !self.tip; }
@@ -428,40 +459,82 @@ static NSUInteger wcslen16(const uint16_t *s, NSUInteger most) { NSUInteger n = 
 
 @interface Pieces : NSObject <NSWindowDelegate>
 @property (strong) NSMutableDictionary<NSNumber *, Piece *> *all;
-@property (strong) NSArray<NSNumber *> *order;	/* the top one first */
+@property (strong) NSArray<NSNumber *> *order;	/* Windows', the top one first */
 @property (strong) NSCursor *pointer;
-@property uint32_t front;	/* Windows' */
+@property uint32_t front;	/* Windows', if it is one of this program's */
+@property (strong) NSData *waiting;	/* a list from before Windows did what we asked, perhaps */
+@property double quiet;		/* until then */
+@property uint32_t asked;	/* the window we asked to be in front */
 @end
 @implementation Pieces
 - (void)show	/* the screen changed, or the windows did */
 {
-	if (head[1] != width || head[2] != height || !self.all.count) return;
-	CGImageRef image = picture_now();
+	if (head[1] != width || head[2] != height) return;
+	static CGColorSpaceRef space;
+	if (!space) space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
 	[CATransaction begin];
 	CATransaction.disableActions = YES;
-	for (Piece *w in self.all.objectEnumerator) {
-		ScreenView *v = (ScreenView *)w.contentView;
-		if (w.miniaturized) continue;
+	for (Piece *p in self.all.objectEnumerator) {
+		ScreenView *v = (ScreenView *)p.contentView;
+		NSRect c = v.piece, on = NSIntersectionRect(c, NSMakeRect(0, 0, width, height));
+		size_t w = (size_t)c.size.width, h = (size_t)c.size.height, row = (size_t)on.size.width * 4;
+		if (p.miniaturized || !w || !h || w > 32768 || h > 32768) continue;
+		size_t from = ((size_t)on.origin.y * width + (size_t)on.origin.x) * 4;
+		size_t to = ((size_t)(on.origin.y - c.origin.y) * w + (size_t)(on.origin.x - c.origin.x)) * 4;
+		size_t rows = (size_t)on.size.height, y = 0;
+		if (p.shown.length == w * h * 4) {	/* only what changed costs the Mac's compositor anything */
+			const uint8_t *old = p.shown.bytes;
+			while (y < rows && !memcmp(old + to + y * w * 4, pixels + from + y * width * 4, row)) y++;
+			if (y == rows) continue;
+		}
+		NSMutableData *d = [NSMutableData dataWithLength:w * h * 4];	/* a copy: the screen keeps changing */
+		if (!d) continue;
+		for (y = 0; y < rows; y++) memcpy((uint8_t *)d.mutableBytes + to + y * w * 4, pixels + from + y * width * 4, row);
+		CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)d);
+		CGImageRef image = CGImageCreate(w, h, 8, 32, w * 4, space, kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, provider, NULL, false, kCGRenderingIntentDefault);
 		v.layer.contents = (__bridge id)image;
-		v.layer.contentsRect = CGRectMake(v.piece.origin.x / width, v.piece.origin.y / height, v.piece.size.width / width, v.piece.size.height / height);
+		p.shown = d;
+		CGImageRelease(image);
+		CGDataProviderRelease(provider);
 	}
 	[CATransaction commit];
-	CGImageRelease(image);
+}
+/* we told Windows something: a list from before that would undo it here */
+- (void)ask:(uint32_t)n { self.asked = n; self.quiet = CACurrentMediaTime() + (n ? 0.5 : 0.3); }
+- (void)later
+{
+	NSData *d = self.waiting;
+	self.waiting = nil;
+	if (d) [self take:d];
 }
 - (void)take:(NSData *)d
 {
 	const struct agent_window *list = d.bytes;
 	NSUInteger n = d.length / sizeof *list;
+	uint32_t front = 0;
+	for (NSUInteger i = 0; i < n; i++) if (list[i].is & 1) front = list[i].number;
+	double left = self.quiet - CACurrentMediaTime();
+	if (left > 0 && !(self.asked && front == self.asked)) {
+		if (!self.waiting) [self performSelector:@selector(later) withObject:nil afterDelay:left + 0.01 inModes:@[ NSRunLoopCommonModes ]];
+		self.waiting = d;
+		return;
+	}
+	self.quiet = 0;
+	self.waiting = nil;
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(later) object:nil];
+	self.front = front;
 	NSMutableArray<NSNumber *> *order = [NSMutableArray new];
-	uint32_t was = self.front;
-	self.front = 0;
-	for (NSUInteger i = 0; i < n; i++) if (list[i].is & 1) self.front = list[i].number;
 	for (NSUInteger i = 0; i < n; i++) {
 		const struct agent_window *a = &list[i];
 		NSNumber *key = @(a->number);
 		Piece *w = self.all[key];
+		BOOL small = (a->is & 4) != 0;
+		if (small && !w) continue;	/* it is seen for the first time when it is restored */
 		[order addObject:key];
-		if ((a->is & 4) && w) { if (!w.miniaturized) [w miniaturize:nil]; continue; }
+		if (small) {
+			if (!w.minimised) { w.minimised = YES; [w miniaturize:nil]; }
+			continue;
+		}
 		NSRect at = NSMakeRect(area.origin.x + a->x / density, NSMaxY(area) - (a->y + a->h) / density, a->w / density, a->h / density);
 		if (!w) {
 			w = [[Piece alloc] initWithContentRect:at styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
@@ -477,42 +550,73 @@ static NSUInteger wcslen16(const uint16_t *s, NSUInteger most) { NSUInteger n = 
 			v.pointer = self.pointer;
 			[v registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
 			w.contentView = v;
+			[v sharpness];
 			[w makeFirstResponder:v];
 			self.all[key] = w;
 		}
-		if (w.miniaturized) [w deminiaturize:nil];
+		if (w.minimised) { w.minimised = NO; [w deminiaturize:nil]; }
 		NSString *t = [NSString stringWithCharacters:a->title length:wcslen16(a->title, 64)];
 		if (![w.title isEqualToString:t]) { w.title = t; if (!w.tip && t.length) [NSApp changeWindowsItem:w title:t filename:NO]; }
 		((ScreenView *)w.contentView).piece = NSMakeRect(a->x, a->y, a->w, a->h);
 		if (!NSEqualRects(w.frame, at)) [w setFrame:at display:NO];
 	}
 	for (NSNumber *key in self.all.allKeys) if (![order containsObject:key]) { [self.all[key] orderOut:nil]; self.all[key].delegate = nil; [self.all removeObjectForKey:key]; }
-	[self show];
-	if (![order isEqual:self.order]) {
-		/* in Windows' order. While another app is in front only new ones are put on the screen, behind nothing of its own */
-		Piece *above = nil;
-		for (NSNumber *key in order) {
-			Piece *w = self.all[key];
-			if (w.miniaturized || (!NSApp.active && w.visible)) continue;
-			if (above) [w orderWindow:NSWindowBelow relativeTo:above.windowNumber]; else [w orderFront:nil];
-			above = w;
-		}
-	}
 	self.order = order;
-	static int begun;	/* macOS gives the keyboard to an app only once it has a window */
-	if (!begun && self.front) { begun = 1; [NSApp activateIgnoringOtherApps:YES]; }
-	if (self.front != was || !NSApp.keyWindow) [self keyboard];
+	[self show];
+	[self arrange];
+	[self keyboard];
 }
-- (void)keyboard { if (self.front && NSApp.active) [self.all[@(self.front)] makeKeyWindow]; }	/* to the one that has it in Windows */
+/* on the Mac in Windows' order. While another app is in front, only new ones are put on the screen */
+- (void)arrange
+{
+	NSMutableArray<Piece *> *want = [NSMutableArray new], *have = [NSMutableArray new];
+	for (NSNumber *key in self.order) if (!self.all[key].miniaturized && !self.all[key].minimised) [want addObject:self.all[key]];
+	for (NSWindow *w in NSApp.orderedWindows) if ([want containsObject:(Piece *)w] && w.visible) [have addObject:(Piece *)w];
+	if ([want isEqual:have]) return;
+	Piece *above = nil;
+	for (Piece *w in want) {
+		BOOL new = !w.visible;
+		if (new || NSApp.active) {
+			if (above) [w orderWindow:NSWindowBelow relativeTo:above.windowNumber]; else [w orderFront:nil];
+		}
+		if (new) {
+			uint32_t n[2] = { ((ScreenView *)w.contentView).number, (uint32_t)w.windowNumber };
+			send_message(VIEW_MADE, [NSData dataWithBytes:n length:8]);
+		}
+		above = w;
+	}
+}
+- (void)keyboard	/* to the window that has it in Windows */
+{
+	Piece *w = self.front ? self.all[@(self.front)] : nil;
+	if (w && NSApp.active && !w.keyWindow && !w.miniaturized) [w makeKeyWindow];
+}
+- (void)tell:(uint32_t)n { [self ask:n]; send_number(VIEW_FRONT, n); }
+- (void)activated	/* a click on one of the windows, or the Dock or Cmd-Tab: then all of them are in front of other programs' */
+{
+	Piece *w = (Piece *)NSApp.keyWindow;
+	if ([w isKindOfClass:Piece.class]) send_number(VIEW_FRONT, ((ScreenView *)w.contentView).number);
+	else [self keyboard];
+}
 - (void)windowDidBecomeKey:(NSNotification *)note	/* by a click Windows sees too, or from the Dock, the Window menu, Mission Control */
 {
 	uint32_t n = ((ScreenView *)((NSWindow *)note.object).contentView).number;
-	if (n != self.front) send_message(AGENT_FRONT, [NSData dataWithBytes:&n length:4]);
+	if (n != self.front) [self tell:n];
+}
+- (void)windowDidMiniaturize:(NSNotification *)note
+{
+	Piece *w = note.object;
+	if (w.minimised) return;
+	w.minimised = YES;
+	[self ask:0];
+	send_number(AGENT_SMALL, ((ScreenView *)w.contentView).number);
 }
 - (void)windowDidDeminiaturize:(NSNotification *)note
 {
-	uint32_t n = ((ScreenView *)((NSWindow *)note.object).contentView).number;
-	send_message(AGENT_FRONT, [NSData dataWithBytes:&n length:4]);
+	Piece *w = note.object;
+	if (!w.minimised) return;
+	w.minimised = NO;
+	[self tell:((ScreenView *)w.contentView).number];
 }
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; release_keys(); }
 - (void)setCursor:(NSCursor *)c
@@ -521,6 +625,21 @@ static NSUInteger wcslen16(const uint16_t *s, NSUInteger most) { NSUInteger n = 
 	for (Piece *w in self.all.objectEnumerator) { ((ScreenView *)w.contentView).pointer = c; [w invalidateCursorRectsForView:w.contentView]; }
 }
 @end
+
+static void script(NSString *all, void (^run)(NSString *))
+{
+	for (NSString *one in [all componentsSeparatedByString:@";"]) {
+		NSString *c = [one stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+		if ([c componentsSeparatedByString:@" "].count < 2) continue;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(c.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ run(c); });
+	}
+}
+
+static void open_link(NSData *d)
+{
+	NSURL *u = [NSURL URLWithString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @""];
+	if ([@[ @"http", @"https" ] containsObject:u.scheme.lowercaseString ?: @""]) [NSWorkspace.sharedWorkspace openURL:u];
+}
 
 @interface Viewer : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (strong) NSWindow *window;
@@ -543,7 +662,7 @@ static NSSize room(void)
 	return full ? s.frame.size : [NSWindow contentRectForFrameRect:s.visibleFrame styleMask:STYLE].size;
 }
 
-static NSString *app_name(void) { return @"liberoxs"; }
+static NSString *app_name(void) { return (apart ? NSBundle.mainBundle.infoDictionary[@"CFBundleName"] : nil) ?: @"liberoxs"; }
 static NSString *title(void)	/* with the environment's name (tools/liberoxs --env) */
 {
 	const char *n = getenv("LIBEROXS_NAME");
@@ -561,13 +680,14 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 	[app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@""];
 	[app addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
 	[app addItem:NSMenuItem.separatorItem];
-	[app addItemWithTitle:@"Shut Down Windows" action:@selector(shutDown:) keyEquivalent:@"q"];
+	if (apart) [app addItemWithTitle:[@"Quit " stringByAppendingString:name] action:@selector(terminate:) keyEquivalent:@"q"];
+	else [app addItemWithTitle:@"Shut Down Windows" action:@selector(shutDown:) keyEquivalent:@"q"];
 	[app addItemWithTitle:@"Stop Windows Now" action:@selector(stopNow:) keyEquivalent:@""];
 	[view addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"].keyEquivalentModifierMask =
 		NSEventModifierFlagCommand | NSEventModifierFlagControl;
-	[window addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
-	[window addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
-	for (NSMenu *m in @[ app, view, window ]) [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""].submenu = m;
+	[window addItemWithTitle:@"Minimize" action:apart ? @selector(miniaturize:) : @selector(performMiniaturize:) keyEquivalent:@"m"];
+	if (!apart) [window addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
+	for (NSMenu *m in apart ? @[ app, window ] : @[ app, view, window ]) [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""].submenu = m;
 	NSApp.mainMenu = bar;
 	NSApp.windowsMenu = window;
 }
@@ -598,14 +718,12 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 - (void)applicationDidFinishLaunching:(NSNotification *)note
 {
 	if (apart) {
-		NSRect v = NSScreen.mainScreen.visibleFrame;
-		area = NSMakeRect(v.origin.x, NSMaxY(v) - height / density, width / density, height / density);
 		self.pieces = [Pieces new];
 		self.pieces.all = [NSMutableDictionary new];
 	} else [self oneWindow];
 	[self menus];
 	[self.window makeKeyAndOrderFront:nil];
-	[NSApp activateIgnoringOtherApps:YES];
+	if (!apart) [NSApp activateIgnoringOtherApps:YES];	/* else when it is told to */
 	if (full) [self.window toggleFullScreen:nil];
 
 	[NSTimer scheduledTimerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *t) {
@@ -623,42 +741,26 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 	dispatch_source_set_event_handler(gone, ^{
 		static char b[1 << 16];
 		ssize_t n = read(sock, b, sizeof b);
-		if (n <= 0) { [NSApp terminate:nil]; return; }
+		if (n <= 0) { self.closing = YES; [NSApp terminate:nil]; return; }
 		[self.in appendBytes:b length:(NSUInteger)n];
 		[self take];
 	});
 	dispatch_resume(gone);
 	self.gone = gone;	/* kept while the app runs */
-	if (getenv("LIBEROXS_VIEW_SCRIPT")) [self script:@(getenv("LIBEROXS_VIEW_SCRIPT"))];
+	if (apart) return;	/* the rest is Hub's */
+	if (getenv("LIBEROXS_VIEW_SCRIPT")) script(@(getenv("LIBEROXS_VIEW_SCRIPT")), ^(NSString *one) { [self run:one]; });
 	send_layout();
 	[NSDistributedNotificationCenter.defaultCenter addObserverForName:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged
 		object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; send_layout(); }];
 }
 
-/* the records of kind 4 that are whole */
-- (void)take
-{
-	size_t at = 0;
-	const uint8_t *p = self.in.bytes;
-	while (self.in.length - at >= sizeof(input_event)) {
-		input_event e;
-		memcpy(&e, p + at, sizeof e);
-		size_t bytes = (uint32_t)e.x;
-		if (self.in.length - at - sizeof e < bytes) break;
-		NSData *d = [self.in subdataWithRange:NSMakeRange(at + sizeof e, bytes)];
-		at += sizeof e + bytes;
-		if (e.kind == 4) [self message:e.code data:d];
-	}
-	if (at) [self.in replaceBytesInRange:NSMakeRange(0, at) withBytes:NULL length:0];
-}
+- (void)take { records(self.in, ^(input_event e, NSData *d) { if (e.kind == 4) [self message:e.code data:d]; }); }
 
 - (void)message:(uint32_t)type data:(NSData *)d
 {
 	if (type == AGENT_TEXT || type == AGENT_PICTURE || type == AGENT_FILES) to_board(type, d);
-	else if (type == AGENT_LINK) {
-		NSURL *u = [NSURL URLWithString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @""];
-		if ([@[ @"http", @"https" ] containsObject:u.scheme.lowercaseString ?: @""]) [NSWorkspace.sharedWorkspace openURL:u];
-	} else if (type == AGENT_HELLO) {
+	else if (type == AGENT_LINK) open_link(d);
+	else if (type == AGENT_HELLO) {
 		if (apart) return;
 		if (!self.follows) {
 			self.follows = YES;
@@ -668,6 +770,12 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 		[self askSize];
 	} else if (type == VIEW_POINTER) [self pointer:d];
 	else if (type == AGENT_WINDOWS && apart) [self.pieces take:d];
+	else if (type == VIEW_YIELD && d.length == 4) {
+		NSRunningApplication *other = [NSRunningApplication runningApplicationWithProcessIdentifier:*(const pid_t *)d.bytes];
+		if (other) [NSApp yieldActivationToApplication:other];
+		send_message(VIEW_YIELD, d);
+	} else if (type == VIEW_RAISE) { [NSApp activateIgnoringOtherApps:YES]; [self.pieces keyboard]; }
+	else if (type == VIEW_SCRIPT) [self run:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]];
 }
 
 - (void)pointer:(NSData *)d
@@ -723,25 +831,27 @@ static int32_t asked_w, asked_h;
 	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(askSize) object:nil];
 }
 
-- (void)script:(NSString *)all
+- (void)run:(NSString *)one
 {
-	for (NSString *one in [all componentsSeparatedByString:@";"]) {
-		NSArray<NSString *> *w = [[one stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] componentsSeparatedByString:@" "];
-		if (w.count < 2) continue;
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(w[0].doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+			NSArray<NSString *> *w = [one componentsSeparatedByString:@" "];
 			if ([w[1] isEqual:@"windows"] && w.count == 3) {	/* each window: where it is, and its picture in FOLDER */
 				for (NSNumber *key in self.pieces.order) {
 					Piece *p = self.pieces.all[key];
 					ScreenView *v = (ScreenView *)p.contentView;
 					NSRect f = p.frame, c = v.piece;
-					fprintf(stderr, "lxview: window %x \"%s\" at %g,%g %gx%g, shows %g,%g %gx%g, key %d, seen %d, minimised %d, number %ld\n", key.unsignedIntValue, p.title.UTF8String,
+					fprintf(stderr, "lxview: %s%s: window %x \"%s\" at %g,%g %gx%g, shows %g,%g %gx%g, key %d, seen %d, minimised %d, number %ld\n", app_name().UTF8String, NSApp.active ? " (active)" : "", key.unsignedIntValue, p.title.UTF8String,
 						f.origin.x, f.origin.y, f.size.width, f.size.height, c.origin.x, c.origin.y, c.size.width, c.size.height, p.keyWindow, p.visible, p.miniaturized, (long)p.windowNumber);
-					CGImageRef i = (__bridge CGImageRef)v.layer.contents, part = i ? CGImageCreateWithImageInRect(i, c) : NULL;
-					if (part) [[[[NSBitmapImageRep alloc] initWithCGImage:part] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%@/%x.png", w[2], key.unsignedIntValue] atomically:NO];
-					if (part) CGImageRelease(part);
+					CGImageRef i = (__bridge CGImageRef)v.layer.contents;
+					if (i) [[[[NSBitmapImageRep alloc] initWithCGImage:i] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%@/%x.png", w[2], key.unsignedIntValue] atomically:NO];
 				}
 			}
 			else if ([w[1] isEqual:@"restore"]) { for (Piece *p in self.pieces.all.objectEnumerator) if (p.miniaturized) [p deminiaturize:nil]; }	/* as from the Dock */
+			else if ([w[1] isEqual:@"minimise"]) [NSApp.keyWindow miniaturize:nil];
+			else if ([w[1] isEqual:@"quit"] && [one hasSuffix:app_name()]) [NSApp terminate:nil];
+			else if ([w[1] isEqual:@"key"] && w.count == 3) { for (Piece *p in self.pieces.all.objectEnumerator) if ([p.title isEqual:w[2]]) {	/* as from the Window menu */
+				[p makeKeyAndOrderFront:nil];
+				if (!NSApp.active) [self.pieces tell:((ScreenView *)p.contentView).number];	/* the Mac may be locked: at least what follows from it */
+			} }
 			else if ([w[1] isEqual:@"size"] && w.count == 4) [self.window setContentSize:NSMakeSize(w[2].doubleValue, w[3].doubleValue)];
 			else if ([w[1] isEqual:@"full"]) [self.window toggleFullScreen:nil];
 			else if ([w[1] isEqual:@"close"]) [self.window performClose:nil];
@@ -759,8 +869,6 @@ static int32_t asked_w, asked_h;
 				CGImageRef i = (__bridge CGImageRef)self.view.layer.contents;
 				if (i) [[[[NSBitmapImageRep alloc] initWithCGImage:i] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:w[2] atomically:NO];
 			}
-		});
-	}
 }
 
 /* closing: Windows shuts down, and asks about what is not saved; a second time: at once */
@@ -779,14 +887,344 @@ static int32_t asked_w, asked_h;
 	return NO;
 }
 - (void)shutDown:(id)sender { (void)sender; if (apart) send_event((input_event){ .kind = 3 }); else [self.window performClose:nil]; }
-- (void)stopNow:(id)sender { (void)sender; [NSApp terminate:nil]; }
-- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app { (void)app; return NSTerminateNow; }
+- (void)stopNow:(id)sender { (void)sender; if (apart) send_event((input_event){ .kind = 3 }); else [NSApp terminate:nil]; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app
+{
+	(void)app;
+	/* a program closes its windows, asks about what is not saved, and Hub ends this app after the last one; not when the user logs out */
+	if (!apart || self.closing || [NSAppleEventManager.sharedAppleEventManager.currentAppleEvent attributeDescriptorForKeyword:kAEQuitReason]) return NSTerminateNow;
+	send_number(AGENT_CLOSE, mine);
+	return NSTerminateCancel;
+}
 
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls { (void)app; send_paths(AGENT_OPEN, urls); }
-- (void)applicationDidBecomeActive:(NSNotification *)note { (void)note; look_at_board(); if (!NSApp.keyWindow) [self.pieces keyboard]; }
-- (void)applicationDidResignActive:(NSNotification *)note { (void)note; if (awaited) send_message(AGENT_WANT, NSData.data); }
+- (void)applicationDidBecomeActive:(NSNotification *)note { (void)note; look_at_board(); if (apart) { send_number(VIEW_ACTIVE, 1); [self.pieces activated]; } }
+- (void)applicationDidResignActive:(NSNotification *)note { (void)note; if (apart) send_number(VIEW_ACTIVE, 0); if (awaited) send_message(AGENT_WANT, NSData.data); }
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; release_keys(); }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { (void)app; return !apart; }
+@end
+
+/* ---- an app of the Mac's for each program ----
+ * This process then has no window and is not in the Dock. For each program with windows it makes an app with the program's
+ * name and icon (build/programs), a copy of this one, and starts it with a socket of its own: what comes from kstart goes to the
+ * app it is for, what the apps send goes to kstart. The clipboard, web addresses and the keyboard's layout stay here. */
+@interface Program : NSObject
+@property uint32_t number;
+@property (strong) NSString *app;	/* what to start */
+@property pid_t pid;
+@property int fd;			/* -1: it does not run */
+@property int ends;			/* how often it ended by itself */
+@property (strong) dispatch_source_t from;
+@property (strong) dispatch_queue_t to;
+@property (strong) NSMutableData *in;
+@property NSUInteger windows;
+@property (strong) NSMutableDictionary<NSNumber *, NSNumber *> *numbers;	/* the Mac's of each window: Windows' */
+@end
+@implementation Program
+- (void)send:(uint32_t)type data:(NSData *)d	/* never wait for an app here */
+{
+	int fd = self.fd;
+	if (fd < 0) return;
+	dispatch_async(self.to, ^{
+		input_event e = { .kind = 4, .code = (uint16_t)type, .x = (int32_t)d.length };
+		send_bytes_to(fd, &e, sizeof e);
+		send_bytes_to(fd, d.bytes, d.length);
+	});
+}
+@end
+
+/* an icon of this many pixels to draw on, 1024 wide: the ground of liberoxs' own and of every program's, in the shape of the Mac's icons */
+static NSBitmapImageRep *icon_body(int px)
+{
+	NSBitmapImageRep *r = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:px pixelsHigh:px bitsPerSample:8
+		samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+	NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:r];
+	NSAffineTransform *t = [NSAffineTransform transform];
+	[t scaleBy:px / 1024.0];
+	[t concat];
+	NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(100, 100, 824, 824) xRadius:185 yRadius:185];
+	[[[NSGradient alloc] initWithStartingColor:[NSColor colorWithSRGBRed:.05 green:.30 blue:.42 alpha:1]
+		endingColor:[NSColor colorWithSRGBRed:.16 green:.62 blue:.66 alpha:1]] drawInBezierPath:body angle:90];
+	return r;
+}
+
+/* the program's icon on liberoxs' ground: one sees that it is not an app of the Mac's own */
+static BOOL write_icns(const uint8_t *p, uint32_t side, NSString *file)
+{
+	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	NSMutableData *d = [NSMutableData dataWithBytes:p length:(size_t)side * side * 4];
+	CGContextRef c = CGBitmapContextCreate(d.mutableBytes, side, side, 8, side * 4, space, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+	CGImageRef image = c ? CGBitmapContextCreateImage(c) : NULL;
+	static const int sizes[] = { 16, 32, 128, 256, 512, 1024 };
+	CGImageDestinationRef to = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:file], CFSTR("com.apple.icns"), 6, NULL);
+	for (int i = 0; image && to && i < 6; i++) {
+		[NSGraphicsContext saveGraphicsState];
+		NSBitmapImageRep *r = icon_body(sizes[i]);
+		CGContextRef on = NSGraphicsContext.currentContext.CGContext;
+		CGContextSetInterpolationQuality(on, kCGInterpolationHigh);
+		CGContextSetShadowWithColor(on, CGSizeMake(0, -sizes[i] / 128.0), sizes[i] / 48.0, [NSColor colorWithWhite:0 alpha:.35].CGColor);
+		CGContextDrawImage(on, CGRectMake(222, 222, 580, 580), image);
+		CGImageDestinationAddImage(to, r.CGImage, NULL);
+		[NSGraphicsContext restoreGraphicsState];
+	}
+	BOOL good = image && to && CGImageDestinationFinalize(to);
+	if (to) CFRelease(to);
+	if (image) CGImageRelease(image);
+	if (c) CGContextRelease(c);
+	CGColorSpaceRelease(space);
+	return good;
+}
+
+/* the app for a program: made once, kept in a folder named after what is in it. nil: this one has to do */
+static NSString *make_app(NSData *d)
+{
+	const struct agent_program *p = d.bytes;
+	NSFileManager *fm = NSFileManager.defaultManager;
+	NSMutableCharacterSet *bad = [NSMutableCharacterSet characterSetWithCharactersInString:@"/:\\"];
+	[bad formUnionWithCharacterSet:NSCharacterSet.controlCharacterSet];
+	[bad formUnionWithCharacterSet:NSCharacterSet.illegalCharacterSet];
+	NSString *name = [[[NSString stringWithCharacters:p->name length:wcslen16(p->name, 64)] componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@" "];
+	name = [name stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" ."]];
+	if (!name.length) name = @"Windows";
+	uint64_t hash = 0xcbf29ce484222325;
+	for (size_t i = 4; i < d.length; i++) hash = (hash ^ ((const uint8_t *)d.bytes)[i]) * 0x100000001b3;	/* not its number */
+	NSString *own = NSBundle.mainBundle.bundlePath, *me = NSBundle.mainBundle.executablePath;
+	NSString *id = [NSString stringWithFormat:@"%016llx", hash], *dir = [NSString stringWithFormat:@"%@/programs/%@", own.stringByDeletingLastPathComponent, id];
+	NSString *app = [NSString stringWithFormat:@"%@/%@.app", dir, name], *exe = [app stringByAppendingString:@"/Contents/MacOS/liberoxs"];
+	if ([fm isExecutableFileAtPath:exe]) return exe;
+	NSString *new = [dir stringByAppendingFormat:@".%d", getpid()], *c = [NSString stringWithFormat:@"%@/%@.app/Contents", new, name];
+	[fm createDirectoryAtPath:[c stringByAppendingString:@"/MacOS"] withIntermediateDirectories:YES attributes:nil error:nil];
+	[fm createDirectoryAtPath:[c stringByAppendingString:@"/Resources"] withIntermediateDirectories:YES attributes:nil error:nil];
+	NSString *icon = [c stringByAppendingString:@"/Resources/icon.icns"];
+	if (!p->side || !write_icns(p->icon, p->side, icon))
+		[fm copyItemAtPath:[own stringByAppendingString:@"/Contents/Resources/liberoxs.icns"] toPath:icon error:nil];
+	NSDictionary *info = @{ @"CFBundleName": name, @"CFBundleDisplayName": name, @"CFBundleExecutable": @"liberoxs", @"CFBundleIconFile": @"icon",
+		@"CFBundleIdentifier": [@"io.github.haydencheers.liberoxs.program." stringByAppendingString:id], @"CFBundlePackageType": @"APPL",
+		@"CFBundleInfoDictionaryVersion": @"6.0", @"NSHighResolutionCapable": @YES, @"NSHumanReadableCopyright": @"A Windows program, run by liberoxs." };
+	NSError *e;
+	if (![info writeToURL:[NSURL fileURLWithPath:[c stringByAppendingString:@"/Info.plist"]] error:&e] ||
+	    ![fm copyItemAtPath:me toPath:[c stringByAppendingString:@"/MacOS/liberoxs"] error:&e]) {
+		fprintf(stderr, "lxview: no app for %s: %s\n", name.UTF8String, e.localizedDescription.UTF8String);
+		return nil;
+	}
+	const char *sign[] = { "/usr/bin/codesign", "--sign", "-", "--force", c.stringByDeletingLastPathComponent.fileSystemRepresentation, NULL };
+	posix_spawn_file_actions_t quiet;
+	posix_spawn_file_actions_init(&quiet);
+	posix_spawn_file_actions_addopen(&quiet, 2, "/dev/null", O_WRONLY, 0);
+	pid_t pid;
+	if (!posix_spawn(&pid, sign[0], &quiet, NULL, (char **)sign, environ)) waitpid(pid, NULL, 0);
+	posix_spawn_file_actions_destroy(&quiet);
+	if (rename(new.fileSystemRepresentation, dir.fileSystemRepresentation)) [fm removeItemAtPath:new error:nil];	/* another liberoxs was faster */
+	return [fm isExecutableFileAtPath:exe] ? exe : nil;
+}
+
+@interface Hub : NSObject <NSApplicationDelegate>
+@property (strong) dispatch_source_t gone;
+@property (strong) NSMutableData *in;
+@property (strong) NSMutableDictionary<NSNumber *, Program *> *programs;
+@property (strong) NSData *list, *pointer;	/* the last of each */
+@property uint32_t front;			/* the window in front in Windows */
+@property (strong) Program *active;		/* the one in front on the Mac */
+@property (strong) Program *wanted;		/* it should be in front, once it has a window */
+@end
+@implementation Hub
+- (void)applicationDidFinishLaunching:(NSNotification *)note
+{
+	(void)note;
+	NSRect v = NSScreen.mainScreen.visibleFrame;
+	area = NSMakeRect(v.origin.x, NSMaxY(v) - height / density, width / density, height / density);
+	[NSApp activateIgnoringOtherApps:YES];
+	self.programs = [NSMutableDictionary new];
+	self.in = [NSMutableData new];
+	self.gone = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, sock, 0, dispatch_get_main_queue());
+	dispatch_source_set_event_handler(self.gone, ^{
+		static char b[1 << 16];
+		ssize_t n = read(sock, b, sizeof b);
+		if (n <= 0) { [NSApp terminate:nil]; return; }	/* and the apps with it */
+		[self.in appendBytes:b length:(NSUInteger)n];
+		records(self.in, ^(input_event e, NSData *d) { if (e.kind == 4) [self message:e.code data:d]; });
+	});
+	dispatch_resume(self.gone);
+	if (getenv("LIBEROXS_VIEW_SCRIPT")) script(@(getenv("LIBEROXS_VIEW_SCRIPT")), ^(NSString *one) {
+		for (Program *p in self.programs.objectEnumerator) [p send:VIEW_SCRIPT data:[one dataUsingEncoding:NSUTF8StringEncoding]];
+	});
+	send_layout();
+	[NSDistributedNotificationCenter.defaultCenter addObserverForName:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged
+		object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; send_layout(); }];
+}
+
+- (void)message:(uint32_t)type data:(NSData *)d
+{
+	if (type == AGENT_TEXT || type == AGENT_PICTURE || type == AGENT_FILES) to_board(type, d);
+	else if (type == AGENT_LINK) open_link(d);
+	else if (type == VIEW_POINTER) {
+		self.pointer = d;
+		for (Program *p in self.programs.objectEnumerator) [p send:type data:d];
+	} else if (type == AGENT_PROGRAM) {
+		const struct agent_program *a = d.bytes;
+		if (d.length < sizeof *a || a->side > 1024 || d.length < sizeof *a + (size_t)a->side * a->side * 4) return;
+		Program *p = [Program new];
+		p.number = a->number;
+		p.fd = -1;
+		p.app = make_app(d) ?: NSBundle.mainBundle.executablePath;
+		self.programs[@(a->number)] = p;
+	} else if (type == AGENT_WINDOWS) {
+		self.list = d;
+		[self share];
+	}
+}
+
+/* to each app its program's windows */
+- (void)share
+{
+	const struct agent_window *list = self.list.bytes;
+	NSUInteger n = self.list.length / sizeof *list;
+	uint32_t front = 0;
+	Program *first = nil;
+	for (NSUInteger i = 0; i < n; i++) if (list[i].is & 1) { front = list[i].number; first = self.programs[@(list[i].program)]; }
+	for (Program *p in self.programs.objectEnumerator) {
+		NSMutableData *own = [NSMutableData new];
+		NSUInteger minimised = 0;
+		for (NSUInteger i = 0; i < n; i++) if (list[i].program == p.number) { [own appendBytes:&list[i] length:sizeof *list]; minimised += (list[i].is & 4) != 0; }
+		p.windows = own.length / sizeof *list;
+		if (p.windows > minimised && p.fd < 0) [self start:p];
+		[p send:AGENT_WINDOWS data:own];
+		if (!p.windows && p.fd >= 0)	/* a program may open its next window only after it closed the first */
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (!p.windows) [self end:p]; });
+	}
+	if (front != self.front) {
+		self.front = front;
+		if (first) [self raise:first];
+	}
+}
+
+/* Windows has turned to this program. The Mac does too, if it was at another of Windows' programs: never away from the user's other apps */
+- (void)raise:(Program *)p
+{
+	self.wanted = nil;
+	if (p == self.active) return;
+	if (p.fd < 0 || !p.numbers.count) { self.wanted = p; return; }
+	pid_t pid = p.pid;
+	/* macOS wants the app in front to give way; before the first program that is this one */
+	if (self.active) [self.active send:VIEW_YIELD data:[NSData dataWithBytes:&pid length:4]];
+	else if (NSApp.active) {
+		NSRunningApplication *other = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+		if (other) [NSApp yieldActivationToApplication:other];
+		[p send:VIEW_RAISE data:NSData.data];
+	}
+}
+
+- (void)start:(Program *)p
+{
+	int sv[2];
+	if (p.ends > 3 || socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) return;
+	char a[7][32];
+	snprintf(a[0], 32, "%d", memory_fd);
+	snprintf(a[1], 32, "%zu", memory);
+	snprintf(a[2], 32, "%d", sv[1]);
+	snprintf(a[3], 32, "%g", density);
+	snprintf(a[4], 32, "%g", area.origin.x);
+	snprintf(a[5], 32, "%g", NSMaxY(area));
+	snprintf(a[6], 32, "%u", p.number);
+	const char *argv[] = { p.app.fileSystemRepresentation, a[0], a[1], a[2], a[3], "program", a[4], a[5], a[6], NULL };
+	posix_spawn_file_actions_t files;
+	posix_spawnattr_t how;
+	posix_spawn_file_actions_init(&files);
+	posix_spawnattr_init(&how);
+	posix_spawnattr_setflags(&how, POSIX_SPAWN_CLOEXEC_DEFAULT);	/* no other app's socket */
+	for (int i = 0; i < 3; i++) posix_spawn_file_actions_addinherit_np(&files, i);
+	posix_spawn_file_actions_addinherit_np(&files, memory_fd);
+	posix_spawn_file_actions_addinherit_np(&files, sv[1]);
+	pid_t pid;
+	int bad = posix_spawn(&pid, argv[0], &files, &how, (char **)argv, environ);
+	posix_spawn_file_actions_destroy(&files);
+	posix_spawnattr_destroy(&how);
+	close(sv[1]);
+	if (bad) { fprintf(stderr, "lxview: %s: %s\n", argv[0], strerror(bad)); close(sv[0]); p.ends = 9; return; }
+	int fd = sv[0];
+	p.fd = fd;
+	p.pid = pid;
+	p.in = [NSMutableData new];
+	p.numbers = [NSMutableDictionary new];
+	p.to = dispatch_queue_create("program", DISPATCH_QUEUE_SERIAL);
+	dispatch_source_t from = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, fd, 0, dispatch_get_main_queue());
+	dispatch_queue_t to = p.to;
+	dispatch_source_set_cancel_handler(from, ^{ dispatch_async(to, ^{ close(fd); }); });
+	dispatch_source_set_event_handler(from, ^{
+		static char b[1 << 16];
+		ssize_t n = read(fd, b, sizeof b);
+		if (n <= 0) {
+			dispatch_source_cancel(from);
+			dispatch_async(dispatch_get_global_queue(0, 0), ^{ waitpid(pid, NULL, 0); });
+			if (p.fd != fd) return;
+			p.fd = -1;
+			if (self.active == p) self.active = nil;
+			if (!p.windows) return;
+			/* the user made it stop, or it failed: its windows close, and one that asks something is shown again */
+			p.ends++;
+			send_number(AGENT_CLOSE, p.number);
+			[self share];
+			return;
+		}
+		[p.in appendBytes:b length:(NSUInteger)n];
+		records(p.in, ^(input_event e, NSData *d) { [self from:p event:e data:d]; });
+	});
+	dispatch_resume(from);
+	p.from = from;
+	if (self.pointer) [p send:VIEW_POINTER data:self.pointer];
+}
+
+- (void)end:(Program *)p
+{
+	if (p.fd < 0) return;
+	int fd = p.fd;
+	dispatch_async(p.to, ^{ shutdown(fd, SHUT_RDWR); });	/* it ends, and so does our reading */
+	p.fd = -1;
+	if (self.active == p) self.active = nil;
+}
+
+- (void)from:(Program *)p event:(input_event)e data:(NSData *)d
+{
+	const uint32_t *v = d.bytes;
+	if (e.kind != 4) send_event(e);
+	else if (e.code == VIEW_LOOK) look_at_board();
+	else if (e.code == VIEW_ACTIVE && d.length == 4) {
+		if (v[0]) self.active = p;
+		else {
+			if (self.active == p) self.active = nil;
+			if (awaited) send_message(AGENT_WANT, NSData.data);
+		}
+	} else if (e.code == VIEW_MADE && d.length == 8) {
+		p.numbers[@(v[1])] = @(v[0]);
+		if (self.wanted == p) [self raise:p];
+	} else if (e.code == VIEW_FRONT && d.length == 4) {
+		uint32_t n = v[0];
+		/* once the Mac has the windows in their new order */
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self order:n]; });
+	} else if (e.code == VIEW_YIELD && d.length == 4) {
+		for (Program *o in self.programs.objectEnumerator) if (o.fd >= 0 && (uint32_t)o.pid == v[0]) [o send:VIEW_RAISE data:NSData.data];
+	} else send_message(e.code, d);
+}
+
+/* Windows' windows in the order they have on the Mac, this one in front */
+- (void)order:(uint32_t)number
+{
+	NSMutableDictionary<NSNumber *, NSNumber *> *whose = [NSMutableDictionary new];
+	for (Program *p in self.programs.objectEnumerator) if (p.fd >= 0) [whose addEntriesFromDictionary:p.numbers];
+	const struct agent_window *list = self.list.bytes;
+	NSUInteger n = self.list.length / sizeof *list;
+	NSMutableArray<NSNumber *> *now = [NSMutableArray new], *want = [NSMutableArray arrayWithObject:@(number)];
+	for (NSUInteger i = 0; i < n; i++) if (!(list[i].is & 6)) [now addObject:@(list[i].number)];
+	NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));	/* the top one first */
+	for (NSDictionary *w in all) {
+		NSNumber *of = whose[w[(__bridge id)kCGWindowNumber]];
+		if (of && [now containsObject:of] && ![want containsObject:of]) [want addObject:of];
+	}
+	if (self.front == number && [want isEqual:now]) return;
+	NSMutableData *d = [NSMutableData new];
+	for (NSNumber *one in want) { uint32_t v = one.unsignedIntValue; [d appendBytes:&v length:4]; }
+	send_message(AGENT_FRONT, d);
+}
 @end
 
 /* the icon: a window on a desk, in the shape of the Mac's icons */
@@ -795,15 +1233,7 @@ static int draw_icons(const char *folder)
 	static const int sizes[] = { 16, 32, 64, 128, 256, 512, 1024 };
 	for (unsigned n = 0; n < sizeof sizes / sizeof *sizes; n++) {
 		int px = sizes[n];
-		NSBitmapImageRep *r = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:px pixelsHigh:px bitsPerSample:8
-			samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
-		NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:r];
-		NSAffineTransform *t = [NSAffineTransform transform];
-		[t scaleBy:px / 1024.0];
-		[t concat];
-		NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(100, 100, 824, 824) xRadius:185 yRadius:185];
-		[[[NSGradient alloc] initWithStartingColor:[NSColor colorWithSRGBRed:.05 green:.30 blue:.42 alpha:1]
-			endingColor:[NSColor colorWithSRGBRed:.16 green:.62 blue:.66 alpha:1]] drawInBezierPath:body angle:90];
+		NSBitmapImageRep *r = icon_body(px);
 		NSBezierPath *w = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(240, 280, 544, 440) xRadius:36 yRadius:36];
 		[NSColor.whiteColor set];
 		[w fill];
@@ -833,7 +1263,9 @@ static int draw_icons(const char *folder)
 int main(int argc, char **argv)
 {
 	full = !strcmp(argv[argc - 1], "full");
-	apart = !strcmp(argv[argc - 1], "windows");
+	hub = !strcmp(argv[argc - 1], "windows");
+	int program = argc == 9 && !strcmp(argv[5], "program");
+	apart = hub || program;
 	if (argc > 1 && !strcmp(argv[1], "size")) {
 		@autoreleasepool {
 			NSSize s = room();
@@ -844,11 +1276,11 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc == 3 && !strcmp(argv[1], "icon")) { @autoreleasepool { return draw_icons(argv[2]); } }
-	if (argc != 5 + full + apart) {
+	if (!program && argc != 5 + full + hub) {
 		fprintf(stderr, "usage: lxview <memory fd> <its bytes> <socket fd> <pixels in a point> [full | windows]\n");
 		return 2;
 	}
-	int fd = atoi(argv[1]);
+	int fd = memory_fd = atoi(argv[1]);
 	memory = strtoul(argv[2], NULL, 10);
 	sock = atoi(argv[3]);
 	density = MAX(1, atof(argv[4]));
@@ -858,14 +1290,18 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	pixels = (const uint8_t *)head + HEADER;
+	if (program) {
+		area = NSMakeRect(atof(argv[6]), atof(argv[7]) - height / density, width / density, height / density);
+		mine = (uint32_t)strtoul(argv[8], NULL, 10);
+	}
 	signal(SIGPIPE, SIG_IGN);
 	@autoreleasepool {
 		const char *off = getenv("LIBEROXS_CLIPBOARD"), *name = getenv("LIBEROXS_PASTEBOARD");
-		if (!off || strcmp(off, "0")) board = name ? [NSPasteboard pasteboardWithName:@(name)] : NSPasteboard.generalPasteboard;
+		if (!program && (!off || strcmp(off, "0"))) board = name ? [NSPasteboard pasteboardWithName:@(name)] : NSPasteboard.generalPasteboard;
 		seen = -1;
 		NSApplication *app = [NSApplication sharedApplication];
-		app.activationPolicy = NSApplicationActivationPolicyRegular;
-		Viewer *viewer = [Viewer new];
+		app.activationPolicy = hub ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;
+		id viewer = hub ? [Hub new] : [Viewer new];
 		app.delegate = viewer;
 		[app run];
 	}

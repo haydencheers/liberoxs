@@ -291,9 +291,18 @@ keeps a borderless Mac window for each, at the same place, that shows its part o
 the frames, moves and sizes the windows; a Mac window that gets the keyboard by other ways than a click (the Dock, the Window menu) tells
 Windows to bring it to the front. Test: `tests/windows.c`, with `LIBEROXS_VIEW_SCRIPT="SECONDS windows FOLDER"`.
 
-What covers a window in Windows covers it on the Mac too, so its part of the picture is right wherever it is seen. Not in
+Each program is an app of its own on the Mac. `lxagent` tells the program of each window, by its file: the name in the file's description
+and its icon (`struct agent_program`). The `lxview` that kstart starts (`Hub` in `host/lxview.m`) then has no window and is not in the Dock. It makes an app
+for each program, a copy of itself with that name and that icon on liberoxs' green-blue ground (`build/programs`, made once), and
+starts it with a socket of its own. It gives each app its windows, and passes on what the apps send. The clipboard, web addresses and
+the keyboard's layout stay with the hub. Quit closes the program's windows as their X does, so the program can ask about what is not
+saved. An app that is forced to quit has its windows closed in Windows. When Windows turns to another program, the app in front gives
+way to that program's, but never when the user is at another app of the Mac's.
+
+The order of windows: when the user turns to a window on the Mac, the hub reads the Mac's order of all these windows and Windows takes it.
+What covers a window in Windows then covers it on the Mac too, so its part of the picture is right wherever it is seen. Not in
 Mission Control, nor in the Dock's small picture. For that each window needs a picture of its own, from Windows' compositor (`dwm`).
-One Mac screen only; all windows belong to the one app, liberoxs.
+One Mac screen only. The apps in `build/programs` cannot be started from the Dock yet.
 
 ## The fork
 

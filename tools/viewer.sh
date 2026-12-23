@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")/.."
 new=build/liberoxs.app.$$
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
-cc -O2 -Wall -fobjc-arc -o "$new/Contents/MacOS/liberoxs" host/lxview.m -framework Cocoa -framework QuartzCore -framework Carbon
+cc -O2 -Wall -fobjc-arc -o "$new/Contents/MacOS/liberoxs" host/lxview.m -framework Cocoa -framework QuartzCore -framework Carbon -framework ImageIO
 cat > "$new/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -32,5 +32,5 @@ mkdir "$new/liberoxs.iconset"
 iconutil -c icns -o "$new/Contents/Resources/liberoxs.icns" "$new/liberoxs.iconset"
 rm -r "$new/liberoxs.iconset"
 codesign --sign - --force "$new" 2>/dev/null
-rm -rf build/liberoxs.app
+rm -rf build/liberoxs.app build/programs	# the programs' apps are copies of it
 mv "$new" build/liberoxs.app

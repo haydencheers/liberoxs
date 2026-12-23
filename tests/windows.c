@@ -34,10 +34,11 @@ static void run(DWORD ms)
 int WINAPI WinMain(HINSTANCE i, HINSTANCE p, LPSTR a, int s)
 {
 	WNDCLASSW c = { .lpfnWndProc = proc, .lpszClassName = L"lxwindows", .hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW) };
-	(void)i; (void)p; (void)a; (void)s;
+	(void)i; (void)p; (void)s;
 	RegisterClassW(&c);
 	HWND one = make(L"One", WS_OVERLAPPEDWINDOW, 0, RGB(120, 190, 255), 200, 200, 700, 500);
 	HWND two = make(L"Two", WS_OVERLAPPEDWINDOW, 0, RGB(255, 200, 120), 600, 450, 700, 500);
+	if (*a) WinExec(a, SW_SHOW);	/* a second program beside this one */
 	run(3000);	/* 1: Two over One */
 	HWND tip = make(L"Tip", WS_POPUP | WS_BORDER, WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, RGB(255, 255, 160), 700, 550, 300, 120);
 	SetWindowPos(one, NULL, 300, 150, 700, 500, SWP_NOZORDER | SWP_NOACTIVATE);

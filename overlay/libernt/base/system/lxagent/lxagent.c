@@ -18,6 +18,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <winver.h>
 #include <winternl.h>
 #include "../lxcon/lxlogon.h"
 
@@ -47,6 +48,9 @@ NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTE
 #define AGENT_WANT    13
 #define AGENT_WINDOWS 14
 #define AGENT_FRONT   15
+#define AGENT_PROGRAM 16
+#define AGENT_CLOSE   17
+#define AGENT_SMALL   18
 
 #define PIECE 65536
 
@@ -777,7 +781,8 @@ static void ShutDown(void)
 }
 
 static void StartTelling(void);
-static void ToFront(HWND window);
+static void ToFront(const DWORD *numbers, SIZE_T count);
+static void CloseProgram(DWORD number);
 
 static void FromMac(void)
 {
@@ -827,7 +832,14 @@ static void FromMac(void)
                 StartTelling();
                 break;
             case AGENT_FRONT:
-                ToFront(ULongToHandle(*(DWORD *)message));
+                if (bytes >= sizeof(DWORD))
+                    ToFront((const DWORD *)message, bytes / sizeof(DWORD));
+                break;
+            case AGENT_CLOSE:
+                CloseProgram(*(DWORD *)message);
+                break;
+            case AGENT_SMALL:
+                PostMessageW(ULongToHandle(*(DWORD *)message), WM_SYSCOMMAND, SC_MINIMIZE, 0);
                 break;
             case AGENT_SHUTDOWN:
                 ShutDown();
@@ -844,6 +856,7 @@ typedef struct    /* host/kagent.h, struct agent_window */
     DWORD Number;
     LONG X, Y, Width, Height;
     DWORD Is;
+    DWORD Program;
     WCHAR Title[64];
 } SEEN;
 #define SEEN_MOST 128
@@ -852,8 +865,128 @@ static BOOL Telling, Changed;
 static SEEN Now[SEEN_MOST], Told[SEEN_MOST];
 static UINT NowCount, ToldCount = ~0u;
 
+/* the programs that have had a window, by their file */
+#define PROGRAMS 256
+#define ICON_SIDE 256
+static WCHAR *Programs[PROGRAMS];
+static DWORD ProgramCount;
+
+typedef struct    /* host/kagent.h, struct agent_program */
+{
+    DWORD Number;
+    WCHAR Name[64];
+    DWORD Side;
+    BYTE Icon[ICON_SIDE * ICON_SIDE * 4];
+} PROGRAM;
+
+/* what the file says the program is called, else the file's own name */
+static void NameOf(const WCHAR *path, WCHAR *name, int room)
+{
+    DWORD zero, bytes = GetFileVersionInfoSizeW(path, &zero);
+    BYTE *info = bytes ? HeapAlloc(GetProcessHeap(), 0, bytes) : NULL;
+    struct { WORD Language, CodePage; } *first;
+    WCHAR *text, query[64];
+    UINT length;
+
+    lstrcpynW(name, PathFindFileNameW(path), room);
+    PathRemoveExtensionW(name);
+    if (info && GetFileVersionInfoW(path, 0, bytes, info) &&
+        VerQueryValueW(info, L"\\VarFileInfo\\Translation", (void **)&first, &length) && length >= sizeof(*first))
+    {
+        wsprintfW(query, L"\\StringFileInfo\\%04x%04x\\FileDescription", first->Language, first->CodePage);
+        if (VerQueryValueW(info, query, (void **)&text, &length) && length > 1 && *text)
+            lstrcpynW(name, text, room);
+    }
+    if (info)
+        HeapFree(GetProcessHeap(), 0, info);
+}
+
+static BOOL IconOf(const WCHAR *path, BYTE *pixels)
+{
+    BITMAPINFO format = { { sizeof(BITMAPINFOHEADER), ICON_SIDE, -ICON_SIDE, 1, 32, BI_RGB } };
+    HICON icon = NULL;
+    HBITMAP bitmap;
+    HDC dc;
+    BYTE *bits;
+    BOOL seen = FALSE;
+    UINT id;
+    SIZE_T at;
+
+    if (PrivateExtractIconsW(path, 0, ICON_SIDE, ICON_SIDE, &icon, &id, 1, 0) != 1 || !icon)
+        return FALSE;
+    dc = CreateCompatibleDC(NULL);
+    bitmap = CreateDIBSection(dc, &format, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (bitmap)
+    {
+        HGDIOBJ old = SelectObject(dc, bitmap);
+
+        ZeroMemory(bits, ICON_SIDE * ICON_SIDE * 4);
+        DrawIconEx(dc, 0, 0, icon, ICON_SIDE, ICON_SIDE, 0, NULL, DI_NORMAL);
+        GdiFlush();
+        CopyMemory(pixels, bits, ICON_SIDE * ICON_SIDE * 4);
+        for (at = 3; at < ICON_SIDE * ICON_SIDE * 4 && !seen; at += 4)
+            seen = pixels[at] != 0;
+        /* an old icon has no transparency of its own: what it draws over white and over black alike is its */
+        if (!seen)
+        {
+            memset(bits, 0xFF, ICON_SIDE * ICON_SIDE * 4);
+            DrawIconEx(dc, 0, 0, icon, ICON_SIDE, ICON_SIDE, 0, NULL, DI_NORMAL);
+            GdiFlush();
+            for (at = 0; at < ICON_SIDE * ICON_SIDE * 4; at += 4)
+                pixels[at + 3] = memcmp(pixels + at, bits + at, 3) ? 0 : 0xFF;
+        }
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+    }
+    DeleteDC(dc);
+    DestroyIcon(icon);
+    return bitmap != NULL;
+}
+
+static DWORD ProgramOf(HWND window)
+{
+    static DWORD last, lastProgram;
+    WCHAR path[MAX_PATH] = L"Windows";
+    DWORD process = 0, length = MAX_PATH, i;
+    HANDLE handle;
+    PROGRAM *program;
+
+    GetWindowThreadProcessId(window, &process);
+    if (process == last)    /* (most have several windows) */
+        return lastProgram;
+    handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+    if (handle)
+    {
+        if (!QueryFullProcessImageNameW(handle, 0, path, &length))
+            lstrcpyW(path, L"Windows");
+        CloseHandle(handle);
+    }
+    for (i = 0; i < ProgramCount && lstrcmpiW(Programs[i], path); i++)
+        ;
+    if (i == ProgramCount)
+    {
+        if (ProgramCount == PROGRAMS)
+            return 0;
+        Programs[i] = StrDupW(path);
+        program = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*program));
+        if (!Programs[i] || !program)
+            return 0;
+        ProgramCount++;
+        program->Number = i;
+        NameOf(path, program->Name, ARRAYSIZE(program->Name));
+        if (IconOf(path, program->Icon))
+            program->Side = ICON_SIDE;
+        Give(AGENT_PROGRAM, program, program->Side ? sizeof(*program) : FIELD_OFFSET(PROGRAM, Icon));
+        HeapFree(GetProcessHeap(), 0, program);
+    }
+    last = process;
+    lastProgram = i;
+    return i;
+}
+
 static BOOL CALLBACK See(HWND window, LPARAM front)
 {
+    RECT screen = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) }, common;
     SEEN *seen = &Now[NowCount];
     LONG style = GetWindowLongW(window, GWL_STYLE), more = GetWindowLongW(window, GWL_EXSTYLE);
     BOOL iconic = IsIconic(window);
@@ -863,7 +996,10 @@ static BOOL CALLBACK See(HWND window, LPARAM front)
         return FALSE;
     if (!IsWindowVisible(window) || !GetWindowRect(window, &place) || IsRectEmpty(&place) || window == GetShellWindow())
         return TRUE;
+    if (!iconic && !IntersectRect(&common, &place, &screen))
+        return TRUE;
     ZeroMemory(seen, sizeof(*seen));
+    seen->Program = ProgramOf(window);
     seen->Number = HandleToULong(window);
     seen->X = place.left;
     seen->Y = place.top;
@@ -910,11 +1046,32 @@ static void StartTelling(void)
     Changed = TRUE;
 }
 
-static void ToFront(HWND window)
+/* the Mac has these on top now, in this order */
+static void ToFront(const DWORD *numbers, SIZE_T count)
 {
-    if (IsIconic(window))
-        ShowWindowAsync(window, SW_RESTORE);
-    SetForegroundWindow(window);
+    HWND first = ULongToHandle(numbers[0]);
+
+    while (count-- > 1)
+        SetWindowPos(ULongToHandle(numbers[count]), HWND_TOP, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    if (IsIconic(first))
+        ShowWindowAsync(first, SW_RESTORE);
+    if (!IsWindowEnabled(first))    /* it waits for a dialog of its own */
+        first = GetLastActivePopup(first);
+    if (GetForegroundWindow() != first)
+        SetForegroundWindow(first);
+    /* the Mac may have to put its windows back: tell in any case */
+    ToldCount = ~0u;
+    Changed = TRUE;
+}
+
+static void CloseProgram(DWORD number)
+{
+    UINT i;
+
+    for (i = 0; i < ToldCount && ToldCount <= SEEN_MOST; i++)
+        if (Told[i].Program == number && !(Told[i].Is & 2) && IsWindowEnabled(ULongToHandle(Told[i].Number)))
+            PostMessageW(ULongToHandle(Told[i].Number), WM_SYSCOMMAND, SC_CLOSE, 0);
 }
 
 static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)

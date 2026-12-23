@@ -43,7 +43,7 @@ void kagent_send(uint32_t type, const void *data, size_t bytes)
 	*m = (struct message){ .type = type, .bytes = bytes };
 	memcpy(m->data, data, bytes);
 	pthread_mutex_lock(&lock);
-	int all_kept = type == AGENT_OPEN || type == AGENT_DROP || type == AGENT_TERMINAL || type == AGENT_RUN;
+	int all_kept = type == AGENT_OPEN || type == AGENT_DROP || type == AGENT_TERMINAL || type == AGENT_RUN || type == AGENT_CLOSE || type == AGENT_SMALL;
 	struct message **at = &first;
 	while (*at) {
 		struct message *o = *at;

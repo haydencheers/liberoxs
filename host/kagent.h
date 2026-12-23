@@ -22,16 +22,34 @@ enum {
 	AGENT_RUN = 12,		/* to Windows: a program to start on the desktop: its command line, UTF-16 */
 	AGENT_WANT = 13,	/* to Windows: the user turns to the Mac: files of the clipboard are needed now */
 	AGENT_WINDOWS = 14,	/* to Windows: tell of each window from now on (a 32-bit 1); to the Mac: all of them, the top one first: struct agent_window */
-	AGENT_FRONT = 15,	/* to Windows: the user turned to this window on the Mac: its number, 32 bits */
+	AGENT_FRONT = 15,	/* to Windows: the user turned to a program on the Mac: its windows' numbers, 32 bits each, the top one first */
+	AGENT_PROGRAM = 16,	/* to the Mac, before its first window: struct agent_program */
+	AGENT_CLOSE = 17,	/* to Windows: close all windows of this program (a 32-bit number), as if each one's X were clicked */
+	AGENT_SMALL = 18,	/* to Windows: the user minimised this window on the Mac: its number, 32 bits */
 	/* between kstart and lxview only */
 	VIEW_POINTER = 20,	/* the pointer: five 32-bit numbers (visible, width, height, the point's x, y), then its pixels, B G R A */
 	VIEW_PATHS = 21,	/* from lxview: files: a byte (AGENT_OPEN, AGENT_DROP or AGENT_FILES), then Mac paths, UTF-8, each with a 0 */
+	/* between lxview and the Mac app of each program (LIBEROXS_WINDOWS=1) */
+	VIEW_LOOK = 22,		/* from the app: look at the Mac's clipboard */
+	VIEW_ACTIVE,		/* from the app: it is in front on the Mac (a 32-bit 1), or no longer (0) */
+	VIEW_MADE,		/* from the app: Windows' number of a window, the Mac's number of it */
+	VIEW_FRONT,		/* from the app: the user turned to this window */
+	VIEW_YIELD,		/* to the app: let the app of this process id come to the front, and answer the same */
+	VIEW_RAISE,		/* to the app: come to the front */
+	VIEW_SCRIPT,		/* to the app: a command of LIBEROXS_VIEW_SCRIPT */
 };
 struct agent_window {
 	uint32_t number;	/* its HWND */
 	int32_t x, y, w, h;	/* pixels of Windows' screen */
 	uint32_t is;		/* 1: in front, 2: a menu, a tip or the like: never takes the keyboard, 4: minimised */
+	uint32_t program;	/* struct agent_program's number */
 	uint16_t title[64];	/* UTF-16, ends with a 0 */
+};
+struct agent_program {
+	uint32_t number;	/* from 0 */
+	uint16_t name[64];	/* what it calls itself, UTF-16, ends with a 0 */
+	uint32_t side;		/* its icon: side x side pixels, B G R A, rows top to bottom; 0: none */
+	uint8_t icon[];
 };
 #define AGENT_MOST (256u << 20)	/* bytes in a message */
 

@@ -316,10 +316,17 @@ void kscreen_from_agent(uint32_t type, const void *data, size_t bytes)
 		const struct agent_window *w = data;
 		fprintf(stderr, "windows: %zu\n", bytes / sizeof *w);
 		for (size_t i = 0; i < bytes / sizeof *w; i++) {
-			fprintf(stderr, "windows:   %x at %d,%d %dx%d is %u \"", w[i].number, w[i].x, w[i].y, w[i].w, w[i].h, w[i].is);
+			fprintf(stderr, "windows:   %x at %d,%d %dx%d is %u of %u \"", w[i].number, w[i].x, w[i].y, w[i].w, w[i].h, w[i].is, w[i].program);
 			for (int k = 0; k < 64 && w[i].title[k]; k++) fputc(w[i].title[k] < 127 ? w[i].title[k] : '?', stderr);
 			fprintf(stderr, "\"\n");
 		}
+		return;
+	}
+	if (type == AGENT_PROGRAM) {
+		const struct agent_program *p = data;
+		fprintf(stderr, "program: %u, icon %u, \"", p->number, p->side);
+		for (int k = 0; k < 64 && p->name[k]; k++) fputc(p->name[k] < 127 ? p->name[k] : '?', stderr);
+		fprintf(stderr, "\"\n");
 		return;
 	}
 	if (type == AGENT_TEXT) {
