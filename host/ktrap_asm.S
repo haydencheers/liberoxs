@@ -155,9 +155,18 @@ _kx_trap_return:
 
 // MSR TTBR0_EL1 / TTBR1_EL1 from a stub (kpatch.c), without a signal: the return address
 // and the value are at [sp], [sp, #8]. The host's C code runs on the host's own stack, which nothing
-// uses while the kernel runs; every register the kernel's code may count on comes back.
+// uses while the kernel runs; every register the kernel's code may count on comes back. The same for
+// a TLBI and a DSB: these may run a virtual CPU, so q8-q15 too, which are the program's (C keeps half of each).
 	.p2align 2
-	.globl _kx_msr_ttbr0, _kx_msr_ttbr1
+	.globl _kx_msr_ttbr0, _kx_msr_ttbr1, _kx_tlbi, _kx_dsb
+_kx_tlbi:
+	stp	x0, x1, [sp, #-16]!
+	mov	w1, #2
+	b	1f
+_kx_dsb:
+	stp	x0, x1, [sp, #-16]!
+	mov	w1, #3
+	b	1f
 _kx_msr_ttbr0:
 	stp	x0, x1, [sp, #-16]!
 	mov	w1, #0
@@ -200,7 +209,23 @@ _kx_msr_ttbr1:
 	stp	q28, q29, [sp, #480]
 	stp	q30, q31, [sp, #512]
 	mov	x29, #0
+	tbnz	w1, #1, 2f
 	bl	_km_msr_root
+	b	3f
+2:	stp	q8, q9, [sp, #-144]!
+	stp	q10, q11, [sp, #32]
+	stp	q12, q13, [sp, #64]
+	stp	q14, q15, [sp, #96]
+	mrs	x2, fpcr
+	str	x2, [sp, #128]
+	bl	_km_direct
+	ldr	x2, [sp, #128]
+	msr	fpcr, x2
+	ldp	q14, q15, [sp, #96]
+	ldp	q12, q13, [sp, #64]
+	ldp	q10, q11, [sp, #32]
+	ldp	q8, q9, [sp], #144
+3:
 	ldp	q0, q1, [sp, #160]
 	ldp	q2, q3, [sp, #192]
 	ldp	q4, q5, [sp, #224]

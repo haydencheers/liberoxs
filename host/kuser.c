@@ -5,12 +5,13 @@
 // physical memory is the kernel's RAM, at the same physical addresses, so the
 // page tables LiberNT builds for a process (in that RAM) are the VM's TTBR0 as
 // they are. TTBR1 holds one page of the host's: a vector table whose every
-// entry is an HVC, so whatever takes the thread out of user mode (a system
-// call, a fault, an interrupt) stops the VM with the user registers untouched
-// and ELR/SPSR/ESR/FAR set by the CPU. The host hands that to the kernel as the
+// entry stores the thread's registers in a page shared with the host and does an
+// HVC, so whatever takes the thread out of user mode (a system call, a fault, an
+// interrupt) stops the VM. (Asking for each register by hv_vcpu_get_reg and
+// giving it back took longer than the way in and out of the VM.) The host hands that to the kernel as the
 // CPU would have (ktrap.c), and the kernel's way back to user mode comes here.
 //
-// Entering goes through a stub at EL1 in the same page that ERETs to the thread.
+// Entering goes through a stub at EL1 in the same page that loads them and ERETs to the thread.
 // The kernel changes page tables and code from outside the VM, so the stub first
 // empties the TLB if the kernel did a TLBI or changed TTBR0 since the last entry,
 // and the I-cache if it did an IC (km_changed, set by kpatch.c and kmem.c). The timer stops the VM with hv_vcpus_exit.
@@ -36,28 +37,128 @@ int kuser_verbose;
 #define STUB_OFF	0x800	/* I-cache and TLB */
 #define STUB_TLB	(STUB_OFF + 4)
 #define STUB_PLAIN	(STUB_OFF + 8)
-#define STUB_FLUSH	(STUB_OFF + 20)
+#define STUB_FLUSH	0x900
+#define SAVE_OFF	0xA00
+#define SAVE_SIZE	0x4000ULL	/* a macOS page for each processor; the VM sees its first 4 KiB, at */
+#define SAVE_IPA(n)	(SHIM_IPA + 0x10000 + (n) * SAVE_SIZE)
+#define SAVE_SLOT(n)	(509 - (n))	/* in the same L3 table; a gap below the code */
+#define SAVE_VA(n)	(SHIM_VA - (511 - SAVE_SLOT(n)) * 0x1000ULL)
 #define ATTR_NORMAL	0	/* AttrIndx of Normal write-back memory in NT's MAIR */
 #define NT_MAIR		0x444400FF444400FFULL	/* ARM64_NT_MAIR_VALUE (ke/arm64/boot.c) */
 
 static int ready;
+/* shared with the VM: its SP_EL1 points here while a program runs */
+struct save {
+	kuser_regs regs;
+	uint64_t esr, far, vector;	/* 800, 808, 816 */
+};
+_Static_assert(__builtin_offsetof(kuser_regs, sp) == 248 && __builtin_offsetof(kuser_regs, pc) == 256 && __builtin_offsetof(kuser_regs, fpcr) == 272 &&
+	       __builtin_offsetof(kuser_regs, tpidr) == 280 && __builtin_offsetof(kuser_regs, v) == 288 && __builtin_offsetof(struct save, esr) == 800, "kuser_shim knows these");
+
+/* the VM's code at EL1, copied to SHIM_VA */
+extern const uint8_t kuser_shim[], kuser_shim_end[];
+__asm__(
+"	.text\n	.p2align 4\n	.globl _kuser_shim, _kuser_shim_end\n_kuser_shim:\n"
+"	.set i, 0\n	.rept 8\n"		/* from EL1 itself: never expected, and the thread's registers are in the page */
+"	.org _kuser_shim + i * 0x80\n	hvc #i\n	b .\n	.set i, i + 1\n	.endr\n"
+"	.rept 8\n"				/* from the program */
+"	.org _kuser_shim + i * 0x80\n	stp x0, x1, [sp]\n	mov x0, #i\n	b 9f\n	.set i, i + 1\n	.endr\n"
+"	.org _kuser_shim + 0x800\n"		/* STUB_OFF */
+"	ic ialluis\n"				/* on every core, macOS moves the VM about */
+"	tlbi vmalle1is\n"			/* STUB_TLB */
+"	dsb ish\n	isb\n"			/* STUB_PLAIN */
+"	ldp x0, x1, [sp, #256]\n	and x1, x1, #~0x1f\n	msr elr_el1, x0\n	msr spsr_el1, x1\n"	/* EL0t */
+"	ldr x0, [sp, #248]\n	msr sp_el0, x0\n"
+"	ldr w0, [sp, #272]\n	ldr w1, [sp, #276]\n	msr fpcr, x0\n	msr fpsr, x1\n"
+"	ldr x0, [sp, #280]\n	msr tpidr_el0, x0\n"
+"	ldp q0, q1, [sp, #288]\n"
+"	ldp q2, q3, [sp, #320]\n"
+"	ldp q4, q5, [sp, #352]\n"
+"	ldp q6, q7, [sp, #384]\n"
+"	ldp q8, q9, [sp, #416]\n"
+"	ldp q10, q11, [sp, #448]\n"
+"	ldp q12, q13, [sp, #480]\n"
+"	ldp q14, q15, [sp, #512]\n"
+"	ldp q16, q17, [sp, #544]\n"
+"	ldp q18, q19, [sp, #576]\n"
+"	ldp q20, q21, [sp, #608]\n"
+"	ldp q22, q23, [sp, #640]\n"
+"	ldp q24, q25, [sp, #672]\n"
+"	ldp q26, q27, [sp, #704]\n"
+"	ldp q28, q29, [sp, #736]\n"
+"	ldp q30, q31, [sp, #768]\n"
+"	ldp x2, x3, [sp, #16]\n"
+"	ldp x4, x5, [sp, #32]\n"
+"	ldp x6, x7, [sp, #48]\n"
+"	ldp x8, x9, [sp, #64]\n"
+"	ldp x10, x11, [sp, #80]\n"
+"	ldp x12, x13, [sp, #96]\n"
+"	ldp x14, x15, [sp, #112]\n"
+"	ldp x16, x17, [sp, #128]\n"
+"	ldp x18, x19, [sp, #144]\n"
+"	ldp x20, x21, [sp, #160]\n"
+"	ldp x22, x23, [sp, #176]\n"
+"	ldp x24, x25, [sp, #192]\n"
+"	ldp x26, x27, [sp, #208]\n"
+"	ldp x28, x29, [sp, #224]\n"
+"	ldr x30, [sp, #240]\n	ldp x0, x1, [sp]\n	eret\n"
+"	.org _kuser_shim + 0x900\n"		/* STUB_FLUSH: all of it, for everybody */
+"	ic ialluis\n	tlbi vmalle1is\n	dsb ish\n	isb\n	hvc #0x40\n	b .\n"
+"	.org _kuser_shim + 0xa00\n"		/* SAVE_OFF */
+"9:	stp x2, x3, [sp, #16]\n"
+"	stp x4, x5, [sp, #32]\n"
+"	stp x6, x7, [sp, #48]\n"
+"	stp x8, x9, [sp, #64]\n"
+"	stp x10, x11, [sp, #80]\n"
+"	stp x12, x13, [sp, #96]\n"
+"	stp x14, x15, [sp, #112]\n"
+"	stp x16, x17, [sp, #128]\n"
+"	stp x18, x19, [sp, #144]\n"
+"	stp x20, x21, [sp, #160]\n"
+"	stp x22, x23, [sp, #176]\n"
+"	stp x24, x25, [sp, #192]\n"
+"	stp x26, x27, [sp, #208]\n"
+"	stp x28, x29, [sp, #224]\n"
+"	mrs x1, sp_el0\n	stp x30, x1, [sp, #240]\n"
+"	mrs x1, elr_el1\n	mrs x2, spsr_el1\n	stp x1, x2, [sp, #256]\n"
+"	mrs x1, fpcr\n	mrs x2, fpsr\n	str w1, [sp, #272]\n	str w2, [sp, #276]\n"
+"	mrs x1, tpidr_el0\n	str x1, [sp, #280]\n"
+"	stp q0, q1, [sp, #288]\n"
+"	stp q2, q3, [sp, #320]\n"
+"	stp q4, q5, [sp, #352]\n"
+"	stp q6, q7, [sp, #384]\n"
+"	stp q8, q9, [sp, #416]\n"
+"	stp q10, q11, [sp, #448]\n"
+"	stp q12, q13, [sp, #480]\n"
+"	stp q14, q15, [sp, #512]\n"
+"	stp q16, q17, [sp, #544]\n"
+"	stp q18, q19, [sp, #576]\n"
+"	stp q20, q21, [sp, #608]\n"
+"	stp q22, q23, [sp, #640]\n"
+"	stp q24, q25, [sp, #672]\n"
+"	stp q26, q27, [sp, #704]\n"
+"	stp q28, q29, [sp, #736]\n"
+"	stp q30, q31, [sp, #768]\n"
+"	mrs x1, esr_el1\n	mrs x2, far_el1\n	str x1, [sp, #800]\n	str x2, [sp, #808]\n	str x0, [sp, #816]\n	hvc #8\n	b .\n"
+"_kuser_shim_end:\n");
 /* each processor's: */
 static struct own {
 	hv_vcpu_t vcpu;
 	hv_vcpu_exit_t *vexit;
-	kuser_regs cur;		/* the thread in user mode */
+	struct save *save;	/* the thread in user mode */
 	uint64_t cur_kernel_sp;
 	int stub_cut;		/* stopped in the stub, before the ERET */
 	uint64_t last_root, last_asid;
 	int64_t set; int have;	/* the virtual counter's offset */
 	volatile int tlb, code;	/* others changed something since it last emptied them (kuser_flush) */
-	int loaded;		/* its system registers have been set */
+	int loaded;		/* its system registers have been set, to these: */
+	uint64_t mair, tcr, ttbr0, sctlr, cntkctl;
 } owns[KCPUS];
 static uint8_t host_stack[KCPUS][256 << 10] __attribute__((aligned(16)));
 #define MINE struct own *u = &owns[kcpu_me()->no]
 #define vcpu (u->vcpu)
 #define vexit (u->vexit)
-#define cur (u->cur)
+#define cur (u->save->regs)
 #define cur_kernel_sp (u->cur_kernel_sp)
 
 #define HV(x) do { hv_return_t r_ = (x); if (r_ != HV_SUCCESS) { \
@@ -159,21 +260,14 @@ int kuser_init(void *ram, uint64_t ram_phys, uint64_t ram_bytes)
 		t[l * 512 + (l == 0 ? 255 : 511)] = (SHIM_IPA + (l + 1) * 0x1000) | 3;
 	t[3 * 512 + 511] = (SHIM_IPA + 0x4000) | 3 | (ATTR_NORMAL << 2) | (3 << 8) | (1 << 10) |
 			   (1ULL << 7) /* EL1 read-only */ | (1ULL << 54) /* UXN */;
-	uint32_t *code = (uint32_t *)(shim + 0x4000);
-	for (int i = 0; i < 16; i++) {	/* vector i: hvc #i; b . */
-		code[i * 32] = 0xD4000002 | (i << 5);
-		code[i * 32 + 1] = 0x14000000;
-	}
-	static const uint32_t stub[] = {
-		0xD508711F,	/* ic ialluis: on every core, macOS moves the VM about */
-		0xD508831F,	/* tlbi vmalle1is (STUB_TLB) */
-		0xD5033B9F,	/* dsb ish (STUB_PLAIN) */
-		0xD5033FDF,	/* isb */
-		0xD69F03E0,	/* eret */
-		0xD508711F, 0xD508831F, 0xD5033B9F, 0xD5033FDF, 0xD4000802,	/* STUB_FLUSH: all of it, for everybody; hvc #0x40 */
-	};
-	memcpy((uint8_t *)code + STUB_OFF, stub, sizeof stub);
+	for (int n = 0; n < KCPUS; n++)	/* EL1 read and write, no code, not for programs */
+		t[3 * 512 + SAVE_SLOT(n)] = SAVE_IPA(n) | 3 | (ATTR_NORMAL << 2) | (3 << 8) | (1 << 10) | (3ULL << 53);
+	memcpy(shim + 0x4000, kuser_shim, (size_t)(kuser_shim_end - kuser_shim));
 	HV(hv_vm_map(shim, SHIM_IPA, SHIM_SIZE, HV_MEMORY_READ | HV_MEMORY_EXEC));
+	uint8_t *saves = mmap(NULL, KCPUS * SAVE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (saves == MAP_FAILED) { perror("kuser: registers"); return 0; }
+	HV(hv_vm_map(saves, SAVE_IPA(0), KCPUS * SAVE_SIZE, HV_MEMORY_READ | HV_MEMORY_WRITE));
+	for (int n = 0; n < KCPUS; n++) owns[n].save = (struct save *)(saves + n * SAVE_SIZE);
 
 	kuser_cpu();
 	MINE;
@@ -195,6 +289,11 @@ void kuser_cpu(void)
 	kcpu_me()->stack_top = host_stack[kcpu_me()->no] + sizeof host_stack[0];
 	u->last_root = ~0ULL;
 	HV(hv_vcpu_create(&vcpu, &vexit, NULL));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SP_EL1, SAVE_VA(kcpu_me()->no)));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TTBR1_EL1, SHIM_IPA));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_CPACR_EL1, 3ULL << 20));	/* FP/SIMD at EL0 */
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_VBAR_EL1, SHIM_VA));
+	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TPIDRRO_EL0, (uint64_t)kcpu_me()->no));	/* the processor number */
 }
 
 /* the kernel's settings, read again each entry: they are the kernel's to change */
@@ -211,58 +310,33 @@ static void load_system(void)
 	uint64_t mair = kreg(0, 10, 2, 0);
 	static int said;
 	if (kuser_verbose && !said++) fprintf(stderr, "kuser: the kernel's MAIR_EL1 is %#llx\n", (unsigned long long)mair);
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_MAIR_EL1, mair ? mair : NT_MAIR));
+	if (!mair) mair = NT_MAIR;
 	uint64_t ttbr0 = kreg(0, 2, 0, 0) & 0x0000FFFFFFFFFFFEULL;
 	if (kcpu_count > 1) {	/* two virtual CPUs may take turns on one core, whose TLB does not tell them apart: the ASID does */
 		if (wide_asid) tcr |= 1ULL << 36;
 		ttbr0 |= kreg(0, 2, 0, 1) & 0xFFFF000000000000ULL;
 	}
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TCR_EL1, tcr));
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TTBR0_EL1, ttbr0));
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TTBR1_EL1, SHIM_IPA));
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SCTLR_EL1, sctlr));
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_CPACR_EL1, 3ULL << 20));	/* FP/SIMD at EL0 */
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_CNTKCTL_EL1, kreg(0, 14, 1, 0) | 2));	/* EL0 reads CNTVCT */
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_VBAR_EL1, SHIM_VA));
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TPIDRRO_EL0, (uint64_t)kcpu_me()->no));	/* the processor number */
+	uint64_t cntkctl = kreg(0, 14, 1, 0) | 2;	/* EL0 reads CNTVCT */
+	/* only what changed: nothing in the VM writes these */
+#define SET(reg, field, v) do { if (!u->loaded || u->field != (v)) { HV(hv_vcpu_set_sys_reg(vcpu, reg, v)); u->field = (v); } } while (0)
+	SET(HV_SYS_REG_MAIR_EL1, mair, mair);
+	SET(HV_SYS_REG_TCR_EL1, tcr, tcr);
+	SET(HV_SYS_REG_TTBR0_EL1, ttbr0, ttbr0);
+	SET(HV_SYS_REG_SCTLR_EL1, sctlr, sctlr);
+	SET(HV_SYS_REG_CNTKCTL_EL1, cntkctl, cntkctl);
+#undef SET
 	u->loaded = 1;
 }
 
-static void put_regs(const kuser_regs *r)
-{
-	MINE;
-	for (int i = 0; i < 31; i++) HV(hv_vcpu_set_reg(vcpu, HV_REG_X0 + i, r->x[i]));
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SP_EL0, r->sp));
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, r->pc));
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SPSR_EL1, r->pstate & ~0x1FULL));	/* EL0t */
-	HV(hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3C5));	/* EL1h, masked */
-	HV(hv_vcpu_set_reg(vcpu, HV_REG_FPCR, r->fpcr));
-	HV(hv_vcpu_set_reg(vcpu, HV_REG_FPSR, r->fpsr));
-	/* TPIDR_EL0, the thread's own register: the kernel keeps it in the processor's block
-	 * (the Mac thread's own TPIDR_EL0 is macOS's, which rewrites it) */
-	HV(hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_TPIDR_EL0, kcpu_me()->tpidr));
-	for (int i = 0; i < 32; i++) {
-		hv_simd_fp_uchar16_t q;
-		memcpy(&q, r->v[i], 16);
-		HV(hv_vcpu_set_simd_fp_reg(vcpu, HV_SIMD_FP_REG_Q0 + i, q));
-	}
-}
-
-/* the registers as the thread left them; pc and pstate from the CPU (for an
- * interrupted thread) or from ELR/SPSR (for one that took an exception) */
-static void get_regs(kuser_regs *r, int exception)
+/* the registers of a thread that hv_vcpus_exit stopped in the middle of the program */
+static void get_regs(kuser_regs *r)
 {
 	MINE;
 	uint64_t v;
 	for (int i = 0; i < 31; i++) HV(hv_vcpu_get_reg(vcpu, HV_REG_X0 + i, &r->x[i]));
 	HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SP_EL0, &r->sp));
-	if (exception) {
-		HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, &r->pc));
-		HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SPSR_EL1, &r->pstate));
-	} else {
-		HV(hv_vcpu_get_reg(vcpu, HV_REG_PC, &r->pc));
-		HV(hv_vcpu_get_reg(vcpu, HV_REG_CPSR, &r->pstate));
-	}
+	HV(hv_vcpu_get_reg(vcpu, HV_REG_PC, &r->pc));
+	HV(hv_vcpu_get_reg(vcpu, HV_REG_CPSR, &r->pstate));
 	HV(hv_vcpu_get_reg(vcpu, HV_REG_FPCR, &v)); r->fpcr = (uint32_t)v;
 	HV(hv_vcpu_get_reg(vcpu, HV_REG_FPSR, &v)); r->fpsr = (uint32_t)v;
 	HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TPIDR_EL0, &v)); kcpu_me()->tpidr = v;	/* back where the kernel keeps it */
@@ -363,7 +437,6 @@ static __attribute__((noreturn)) void run(void)
 	MINE;
 	kcpu *c = kcpu_me();
 	c->in_host = 1;
-	put_regs(&cur);
 	for (;;) {
 		load_system();
 		if (kirq_poll() && !(cur.pstate & 0x80)) {
@@ -375,6 +448,8 @@ static __attribute__((noreturn)) void run(void)
 		c->in_guest = 1;
 		__atomic_thread_fence(__ATOMIC_SEQ_CST);
 		if (kcpu_count > 1 && kirq_poll() && !(cur.pstate & 0x80)) { c->in_guest = 0; continue; }	/* another processor's, just now */
+		cur.tpidr = c->tpidr;	/* the kernel keeps it in the processor's block (the Mac thread's own is macOS's, which rewrites it) */
+		HV(hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3C5));	/* EL1h, masked */
 		HV(hv_vcpu_set_reg(vcpu, HV_REG_PC, SHIM_VA + entry_point()));
 again:;
 		/* in_guest stays set on every way back to `again`: a page taken away in between would only
@@ -382,18 +457,19 @@ again:;
 		hv_return_t r = hv_vcpu_run(vcpu);
 		if (r != HV_SUCCESS) { fprintf(stderr, "kuser: hv_vcpu_run failed: 0x%x\n", (unsigned)r); exit(70); }
 		uint64_t cpsr = 0, pc = 0;
-		HV(hv_vcpu_get_reg(vcpu, HV_REG_CPSR, &cpsr));
-		HV(hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc));
+		if (vexit->reason != HV_EXIT_REASON_EXCEPTION || (vexit->exception.syndrome >> 26) != 0x16) {
+			HV(hv_vcpu_get_reg(vcpu, HV_REG_CPSR, &cpsr));
+			HV(hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc));
+		}
 		if (vexit->reason == HV_EXIT_REASON_CANCELED) {
 			kuser_stats.kicks++;
 			/* The thread took an exception and the vector's HVC has not run yet:
-			 * let it. Its registers are only in the VM; starting again from cur
+			 * let it. Its registers are still in the VM, or half of them; starting again from cur
 			 * would do everything since the last entry a second time. */
-			if ((cpsr & 0xF) != 0 && pc - SHIM_VA < STUB_OFF) { kuser_stats.kicks_in_vector++; goto again; }
+			if ((cpsr & 0xF) != 0 && (pc - SHIM_VA < STUB_OFF || pc - SHIM_VA >= SAVE_OFF)) { kuser_stats.kicks_in_vector++; goto again; }
 			c->in_guest = 0;
-			if ((cpsr & 0xF) == 0) get_regs(&cur, 0);
-			else stub_cut = 1;	/* still in the stub: run it again */
-			put_regs(&cur);
+			if ((cpsr & 0xF) == 0) get_regs(&cur);
+			else stub_cut = 1;	/* still in the stub, which only reads cur: run it again */
 			continue;
 		}
 		if (vexit->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
@@ -410,10 +486,14 @@ again:;
 			exit(70);
 		}
 		unsigned vec = syn & 0xFFFF;
-		uint64_t esr = 0, far = 0;
-		get_regs(&cur, 1);
-		HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ESR_EL1, &esr));
-		HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_FAR_EL1, &far));
+		uint64_t esr, far;
+		if (vec == 8) { vec = (unsigned)u->save->vector; esr = u->save->esr; far = u->save->far; }
+		else {	/* a fault in the VM's own code */
+			HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ESR_EL1, &esr));
+			HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_FAR_EL1, &far));
+			HV(hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, &cur.pc));
+		}
+		c->tpidr = cur.tpidr;
 		if (vec == 8) {	/* synchronous, from EL0 */
 			uint32_t ec = (uint32_t)(esr >> 26);
 			/* a liberoxs program calling the host (kcon.c): done here, the kernel never sees it */
@@ -424,7 +504,6 @@ again:;
 				kcpu_devices(0);
 				if (!go) exit(kcon_exit_code);	/* the report comes from atexit */
 				cur.pc += 4;
-				put_regs(&cur);
 				continue;
 			}
 			if (ec == 0x15) {	/* svc #imm: the service number */

@@ -78,8 +78,31 @@ static int run(uint32_t imm, int *shift, int *ones)
 	return (imm >> *shift) == (1u << *ones) - 1;
 }
 
-extern uint32_t kx_msr_ttbr0[], kx_msr_ttbr1[];
+extern uint32_t kx_msr_ttbr0[], kx_msr_ttbr1[], kx_tlbi[], kx_dsb[];
 static int direct;	/* -1: LIBEROXS_NODIRECT, such an instruction traps as before (to compare) */
+
+/* the host's code, called where it is: no signal. rt: what it gets */
+static void call_host(const uint32_t *code, int rt)
+{
+	PUSH(30, rt);
+	put_address(30, (uint64_t)code);
+	put(0xD63F0000 | 30 << 5);		/* blr x30 */
+	POP(30, rt);
+}
+/* an interrupt that came meanwhile was put off (kirq.c, take): let it in now, as a trap would have */
+static void call_host_then_interrupts(const uint32_t *code, int rt, int a, int b)
+{
+	call_host(code, rt);
+	PUSH(a, b);
+	LDR_CPU(b, a, KCPU_WAITING);
+	uint32_t *none = at; put(0);		/* cbz xb, over the trap */
+	POP(a, b);
+	put(0xD50340DF);			/* msr daifset, #0: traps, changes nothing */
+	uint32_t *over = at; put(0);
+	*none = 0xB4000000 | ((uint32_t)(at - none) & 0x7FFFF) << 5 | b;
+	POP(a, b);
+	*over = branch(over, at);
+}
 
 /* the stub for one instruction, up to its branch back; 0 if it has to trap */
 static int stub(uint32_t insn, const kpatch_vars *v)
@@ -137,12 +160,7 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 			}
 			POP(a, b);
 			if (rt == 30 || direct < 0) put(insn);
-			else {	/* the host's code, called where it is: no signal */
-				PUSH(30, rt);
-				put_address(30, (uint64_t)(root == 1 ? kx_msr_ttbr0 : kx_msr_ttbr1));
-				put(0xD63F0000 | 30 << 5);		/* blr x30 */
-				POP(30, rt);
-			}
+			else call_host(root == 1 ? kx_msr_ttbr0 : kx_msr_ttbr1, rt);
 			uint32_t *over = at; put(0);
 			*same = 0xB4000000 | ((uint32_t)(at - same) & 0x7FFFF) << 5 | b;
 			if (empty) *empty = 0xB4000000 | ((uint32_t)(at - empty) & 0x7FFFF) << 5 | b;
@@ -181,7 +199,7 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 		put(0x78607800 | b << 16 | a << 5 | b);			/* ldrh wb, [xa, xb, lsl #1] */
 		uint32_t *none = at; put(0);				/* cbz wb, end */
 		POP(a, b);
-		put(insn);
+		if (rt == 30 || direct < 0) put(insn); else call_host_then_interrupts(kx_tlbi, rt, a, b);
 		uint32_t *over = at; put(0);
 		*none = 0x34000000 | ((uint32_t)(at - none) & 0x7FFFF) << 5 | b;
 		POP(a, b);
@@ -194,7 +212,8 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 		LDR_CPU(b, a, KCPU_TLBI);
 		uint32_t *none = at; put(0);				/* cbz xb, end */
 		POP(a, b);
-		put(0xD4200000 | 0x5ece << 5);				/* the host: kuser_flush */
+		if (direct < 0) put(0xD4200000 | 0x5ece << 5);		/* the host: kuser_flush */
+		else call_host_then_interrupts(kx_dsb, 31, a, b);
 		uint32_t *over = at; put(0);
 		*none = 0xB4000000 | ((uint32_t)(at - none) & 0x7FFFF) << 5 | b;
 		POP(a, b);
@@ -234,7 +253,7 @@ long kpatch_code(uint32_t *code, uint64_t bytes, const kpatch_vars *v)
 		at = stubs = km_va(stub_page);
 		end = stubs + STUB_PAGES * 1024;
 	}
-	if (!direct) direct = getenv("LIBEROXS_NODIRECT") ? -1 : 1;
+	if (!direct) direct = getenv("LIBEROXS_NODIRECT") || getenv("LIBEROXS_CHECK") ? -1 : 1;
 	for (uint32_t *p = code; p < code + bytes / 4; p++) {
 		uint32_t insn = *p;
 		if ((insn & 0xFFF8F01F) == 0xD500401F && !(((insn >> 16) & 7) == 3 && (((insn >> 5) & 7) == 6 || ((insn >> 5) & 7) == 7))) {
@@ -244,7 +263,7 @@ long kpatch_code(uint32_t *code, uint64_t bytes, const kpatch_vars *v)
 		}
 		if ((insn & 0xFFFFFBFF) != 0xD508711F && (insn & 0xFFFFF000) != 0xD5088000 && (insn & 0xFFD00000) != 0xD5100000 && (insn & 0xFFF8F01F) != 0xD500401F &&
 		    insn != 0xD5033B9F && insn != 0xD5033F9F) continue;
-		if (end - at < 40 || llabs(at - p) > (120 << 20) / 4) break;
+		if (end - at < 64 || llabs(at - p) > (120 << 20) / 4) break;
 		uint32_t *start = at;
 		if (!stub(insn, v)) { at = start; continue; }
 		*at = branch(at, p + 1); at++;

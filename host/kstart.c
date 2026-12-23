@@ -954,7 +954,9 @@ int main(int argc, char **argv)
 	kcpu_init();
 	kcpu_count = getenv("LIBEROXS_CPUS") ? atoi(getenv("LIBEROXS_CPUS")) : 2;
 	if (kcpu_count < 1 || kcpu_count > KCPUS) { fprintf(stderr, "liberoxs: LIBEROXS_CPUS is 1 to %d\n", KCPUS); return 2; }
-	if (kcpu_count > 1) setenv("LIBEROXS_NOUSERMIRROR", "1", 1);	/* each processor has another program's memory */
+	/* programs' memory is looked up, not mapped here: with several processors each has another program's,
+	 * and with one every switch between programs threw the mirrors away (LIBEROXS_USERMIRROR=1: the old way, one processor) */
+	if (kcpu_count > 1 || !getenv("LIBEROXS_USERMIRROR")) setenv("LIBEROXS_NOUSERMIRROR", "1", 1);
 	/* the terminal's standard output is the Windows console's alone (kcon.c);
 	 * the host's own messages go to standard error */
 	if (kcon_wanted() && !getenv("LIBEROXS_GUI")) kcon_init();

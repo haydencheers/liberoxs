@@ -3,7 +3,7 @@
 # How long everyday things take (bench/bench.c), on liberoxs and on LiberNT in QEMU.
 #   tools/bench.sh liberoxs | qemu     results in build/bench-liberoxs.txt, build/bench-qemu.txt
 # The benchmark takes the place of setup.exe in a copy of the image, which Windows
-# starts by itself the first time. One processor each (SMP=n for more in QEMU).
+# starts by itself the first time. One processor each (SMP=n for more, in either).
 # Run the two one after the other, with the Mac otherwise idle.
 set -e
 cd "$(dirname "$0")/.."
@@ -32,7 +32,7 @@ log=build/bench-$which.log
 last='RESULT window_create_destroy [0-9]'	# the last line, once it is on the disk
 if [ $which = liberoxs ]; then
 	disk=$img
-	LIBEROXS_GUI=headless LIBEROXS_DISK=$img LIBEROXS_DISK_KEEP=1 LIBEROXS_LOG=0 LIBEROXS_TIMEOUT=${LIMIT:-70} \
+	LIBEROXS_CPUS=${SMP:-1} LIBEROXS_GUI=headless LIBEROXS_DISK=$img LIBEROXS_DISK_KEEP=1 LIBEROXS_LOG=0 LIBEROXS_TIMEOUT=${LIMIT:-70} \
 		tools/run-kstart.sh </dev/null >"$log" 2>&1 || true
 else
 	disk=build/qemu/overlay.qcow2

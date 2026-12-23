@@ -3,11 +3,12 @@
 #pragma once
 #include <stdint.h>
 
-/* a thread's user-mode registers */
+/* a thread's user-mode registers. The VM's own code loads and stores them (kuser.c, kuser_shim): keep the offsets */
 typedef struct {
 	uint64_t x[31], sp, pc, pstate;
-	uint32_t fpcr, fpsr;
-	uint8_t v[32][16];
+	uint32_t fpcr, fpsr;	/* 272 */
+	uint64_t tpidr;		/* 280: only on the way in and out; the kernel's is kcpu.tpidr */
+	uint8_t v[32][16];	/* 288 */
 } kuser_regs;
 
 /* create the VM with the kernel's RAM (host address, physical address, bytes)

@@ -805,6 +805,14 @@ Tried and left out: a second flush with nothing new since the first (half of the
 After it: `login.py`, `files.py`, `terms.py` twice, timers twice and Intel 0 failures; `kernel32_apitest` 320 of 330 as before; three minutes of
 soak and three of Firefox (0 wrong), 36 starts of 36, idle 2.7%.
 
+### 24 Dec 2026: threads, memory and every system call
+
+Done [V] (host only; what and why in `performance.md`, "Threads, memory and every system call"): with two processors a system call 1.9 to 1.1 µs,
+a thread started and ended 335 to 101, 64 KB allocated and freed 12.0 to 7.1, a program 5.1 to 3.1 ms (QEMU 3.3), a window 0.88 to 0.67.
+Windows is up in 0.95 s (1.1 before), core mode in 0.62. `tools/bench.sh` ran liberoxs with two processors against QEMU with one; now the same (`SMP=n`).
+After it: `login.py`, `files.py`, `terms.py` twice, timers twice, Intel and two updates of older disks 0 failures; `kernel32_apitest` 320 of 330 as before;
+four minutes of soak with one and with four processors, and of Firefox (0 wrong); 36 starts of 36; idle 3.0%.
+
 ### 24 Dec 2026: environments by name
 
 Done [V], all in `tools/liberoxs`: `--env NAME`, `--from`, `--envs`, `--remove`; how in `getting-started.md`. Tried: a file written in one is

@@ -868,6 +868,17 @@ void km_msr_root(uint64_t value, int upper)
 	__atomic_store_n(&c->in_host, 0, __ATOMIC_SEQ_CST);
 }
 
+/* TLBI of one address (2) and the DSB after TLBIs (3), from a stub without a signal (kpatch.c) */
+void km_direct(uint64_t value, int what)
+{
+	kcpu *c = kcpu_me();
+	c->in_host = 1;
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	if (what == 2) km_tlbi(0xD5088320, value);	/* (VAE1IS: all forms do the same here) */
+	else { c->tlbi = 0; kuser_flush(0); }
+	__atomic_store_n(&c->in_host, 0, __ATOMIC_SEQ_CST);
+}
+
 static void msr(uint32_t enc, uint64_t old, uint64_t value)
 {
 	if ((enc == KSYS_ENC(3, 0, 2, 0, 0) || enc == KSYS_ENC(3, 0, 2, 0, 1)) && old != value) {

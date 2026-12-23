@@ -81,8 +81,8 @@ A group gets one protection from macOS, though its four pages may differ:
   the group is mirrored writable once the data is written. A stray write by
   the kernel to those constants would then not be caught.
 
-With several processors (the default, below), or `LIBEROXS_NOUSERMIRROR=1`,
-the memory of programs is never mirrored. One address means another page for each
+The memory of programs is never mirrored (with one processor `LIBEROXS_USERMIRROR=1` still does
+it, to compare: each switch between programs then throws those mirrors away). One address means another page for each
 program, and a Mac process has one meaning for an address, so two processors
 could not run the kernel for two programs at once. Instead an instruction that
 keeps needing the host is replaced by a branch to a small stub, which looks the page up
@@ -111,8 +111,10 @@ and drop only the ones that are no longer right.
 **Privileged instructions are rewritten at load** (`host/kpatch.c`). Each would
 trap, at a few microseconds. Reads and writes of most system registers become
 loads and stores in memory the host shares; invalidating a page first looks in
-a table of what is mirrored, and calls the host only if that page might be.
-What needs the host still traps. `LIBEROXS_NOPATCH=1` turns this off.
+a table of what is mirrored or looked up, and only if that page might be there
+calls the host. For this, and for a new page-table root, the host's C code is called where it is, on
+its own stack, without a signal (`ktrap_asm.S`; `LIBEROXS_NODIRECT=1` for the trap).
+What else needs the host still traps. `LIBEROXS_NOPATCH=1` turns this off.
 
 **Code is never run from a mirror.** macOS keeps one type per physical page,
 and a page used as code in the Mac process must not also be RAM the VM uses
@@ -127,7 +129,9 @@ User mode runs in a Hypervisor.framework VM on the kernel's own thread
 tables are the process's own, and it enters at the program's code at EL0.
 
 When the program makes a system call, faults, or an interrupt is due, the VM
-exits. The host hands the event to the kernel as the trap it would have been on
+exits. A few instructions of the host's in the VM (`kuser_shim`), at EL1, store the thread's registers in a page
+the two share, and load them on the way in: asking macOS for each of some 70 registers, and giving
+each back, took longer than entering and leaving the VM. The host hands the event to the kernel as the trap it would have been on
 real hardware, and the kernel handles it on its own stack. When the kernel
 returns to user mode, the host enters the VM again with the thread's
 registers.
