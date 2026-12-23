@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 20:55:55 +1100
+Subject: [PATCH] liberoxs: addresses near the drivers that only the host uses
+
+The host's stubs (host/kfast.c) lie within a branch's reach of the drivers.
+A page of code can always be read, so the kernel must never use the place.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ ntos/mm/include/misys.h |  3 +++
+ ntos/mm/nt/ntimgload.c  |  4 ++++
+ ntos/mm/nt/ntinit.c     |  3 +++
+ ntos/mm/nt/ntsession.c  | 18 ++++++++++++++++++
+ ntos/mm/sys/syspte.c    | 40 ++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 68 insertions(+)
+
+diff --git a/ntos/mm/include/misys.h b/ntos/mm/include/misys.h
+index 03631653..683944fd 100644
+--- a/ntos/mm/include/misys.h
++++ b/ntos/mm/include/misys.h
+@@ -112,6 +112,9 @@ VOID MiSystemPtesAllowGrowth(_Inout_ PMI_SYSTEM System, _In_ ULONG64 PageLimit,
+ BOOLEAN MiSystemPtesContain(_In_ PMI_SYSTEM System, _In_ ULONG64 VirtualAddress, _In_ ULONG64 PageCount);
+ VOID MiSystemPtesUninitialize(_Inout_ PMI_SYSTEM System);
+ ULONG MiSystemPtesRefillTables(_Inout_ PMI_SYSTEM System);
++#if defined(LIBEROXS)
++VOID MiSystemPtesKeepHostRooms(_Inout_ PMI_SYSTEM System);
++#endif
+ ULONG64 MiReserveSystemPtes(_Inout_ PMI_SYSTEM System, _In_ ULONG PageCount);
+ NTSTATUS MiReserveSystemPtesEx(_Inout_ PMI_SYSTEM System, _In_ ULONG PageCount, _Out_ PULONG64 Base);
+ ULONG64 MiSystemPteCacheHits(_In_ PMI_SYSTEM System);
+diff --git a/ntos/mm/nt/ntimgload.c b/ntos/mm/nt/ntimgload.c
+index 669273b5..7cc8249a 100644
+--- a/ntos/mm/nt/ntimgload.c
++++ b/ntos/mm/nt/ntimgload.c
+@@ -14,7 +14,11 @@
+ 
+ BOOLEAN MmEnforceWriteProtection = TRUE;
+ 
++#if defined(LIBEROXS)
++static volatile LONG64 MiSessionImageCursor = MI_UM_ROOM_BYTES; /* the host's room is before the images (ntsession.c) */
++#else
+ static volatile LONG64 MiSessionImageCursor;
++#endif
+ 
+ static
+ NTSTATUS
+diff --git a/ntos/mm/nt/ntinit.c b/ntos/mm/nt/ntinit.c
+index 672c7e72..be9e7e0c 100644
+--- a/ntos/mm/nt/ntinit.c
++++ b/ntos/mm/nt/ntinit.c
+@@ -579,6 +579,9 @@ MiInitializePhase0(
+     Status = MiSystemPtesInitialize(&MiSystem, InitialPteBytes >> PAGE_SHIFT, MI_SYSPTE_CPU_CACHES);
+     if (!NT_SUCCESS(Status))
+         KeBugCheckEx(MEMORY_MANAGEMENT, 0x53505445, (ULONG_PTR)Status, 0, 0);
++#if defined(LIBEROXS)
++    MiSystemPtesKeepHostRooms(&MiSystem);
++#endif
+     if (SystemPteBytes > InitialPteBytes)
+         MiSystemPtesAllowGrowth(&MiSystem, SystemPteBytes >> PAGE_SHIFT, MI_SYSPTE_32BIT_GROW_BYTES >> PAGE_SHIFT);
+ 
+diff --git a/ntos/mm/nt/ntsession.c b/ntos/mm/nt/ntsession.c
+index 49d52e2c..0b00ec93 100644
+--- a/ntos/mm/nt/ntsession.c
++++ b/ntos/mm/nt/ntsession.c
+@@ -452,6 +452,24 @@ MmSessionCreate(
+         ExFreePoolWithTag(Session, 'eSmM');
+         return Status;
+     }
++#if defined(LIBEROXS)
++    if (Session->HasSpace)
++    {
++        /* the start of the range is the host's in every session (umframes.h): code of its own beside win32k */
++        ULONG64 Room = MiSystem.SessionStart, RoomBytes = MI_UM_ROOM_BYTES;
++
++        Status = MiAllocateVirtualMemory(&Session->Space, &Room, &RoomBytes, MI_MEM_RESERVE, MI_PROT_READONLY);
++        ASSERT(NT_SUCCESS(Status) || Status == STATUS_NO_MEMORY);
++        if (!NT_SUCCESS(Status))
++        {
++            MiSessionSpaceDestroy(&Session->Space);
++            ExFreePoolWithTag(Session, 'eSmM');
++            return Status;
++        }
++        MiUmHostRoom[0][1] = Room + RoomBytes;
++        MiUmHostRoom[0][0] = Room;
++    }
++#endif
+     Status = STATUS_SUCCESS;
+ 
+     MiSessionLockAcquire();
+diff --git a/ntos/mm/sys/syspte.c b/ntos/mm/sys/syspte.c
+index 884d8998..81097d08 100644
+--- a/ntos/mm/sys/syspte.c
++++ b/ntos/mm/sys/syspte.c
+@@ -253,6 +253,46 @@ MiSystemPtesAllowGrowth(
+     Ptes->GrowPages = GrowPages;
+ }
+ 
++#if defined(LIBEROXS)
++/*
++ * Before anything else is reserved: a few addresses for the host, so far apart
++ * that one is within a branch's reach of any driver (umframes.h).
++ */
++VOID
++MiSystemPtesKeepHostRooms(
++    _Inout_ PMI_SYSTEM System)
++{
++    PMI_SYSTEM_PTES Ptes = System->SystemPtes;
++    PMI_SYSPTE_CHUNK Chunk = &Ptes->Chunk[0];
++    ULONG i;
++
++    for (i = 1; i < MI_UM_ROOMS; i++)
++    {
++        ULONG64 Index = ((ULONG64)(i - 1) * (200ULL << 20)) >> PAGE_SHIFT, Pages = MI_UM_ROOM_BYTES >> PAGE_SHIFT;
++        PMI_VAD_NODE Node;
++        BOOLEAN Kept;
++        KIRQL OldIrql;
++
++        if (Index + Pages > Chunk->PageCount || (Node = MI_ALLOCATE(sizeof(*Node))) == NULL)
++            break;
++        RtlZeroMemory(Node, sizeof(*Node));
++        Node->StartingVpn = Index;
++        Node->EndingVpn = Index + Pages - 1;
++        MI_SPIN_ACQUIRE(&Ptes->Lock, &OldIrql);
++        Kept = MiVadInsert(&Chunk->Allocations, Node);
++        MI_SPIN_RELEASE(&Ptes->Lock, OldIrql);
++        if (!Kept)
++        {
++            MI_FREE(Node);
++            break;
++        }
++        MI_ATOMIC_ADD64(&Ptes->FreePages, -(LONG64)Pages);
++        MiUmHostRoom[i][1] = Chunk->Base + ((Index + Pages) << PAGE_SHIFT);
++        MiUmHostRoom[i][0] = Chunk->Base + (Index << PAGE_SHIFT);
++    }
++}
++#endif
++
+ BOOLEAN
+ MiSystemPtesContain(
+     _In_ PMI_SYSTEM System,

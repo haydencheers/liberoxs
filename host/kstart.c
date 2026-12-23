@@ -157,6 +157,7 @@ static uint64_t load_file(const char *path, uint8_t *dst, uint64_t room)
 
 static pe_image k;
 static void report(void);
+static uint32_t screen_w = 1024, screen_h = 768;	/* pixels (kscreen_size) */
 static struct { uint64_t va; char *name; } *syms;
 static int nsyms;
 
@@ -1019,6 +1020,16 @@ int main(int argc, char **argv)
 		/* what winlogon does: with SetupType 1 it runs Setup\CmdLine, before any
 		 * logon; with 0 it logs the user on. The hive keeps what an earlier run
 		 * was given, so each run says what it wants. */
+		if (getenv("LIBEROXS_GUI")) {
+			/* how large Windows draws, in every hardware profile the disk has */
+			uint32_t dpi;
+			kscreen_size(&screen_w, &screen_h, &dpi);
+			for (int set = 1; set <= 9; set++) for (int prof = 0; prof < 2; prof++) {
+				char path[80];
+				snprintf(path, sizeof path, "ControlSet00%d\\Hardware Profiles\\000%d\\Software\\Fonts", set, prof);
+				kcon_dword(km_va(pg), n, path, "LogPixels", &dpi, 1);
+			}
+		}
 		const char *run = NULL;
 		uint32_t type = 1, unfinished = 1;
 		if (!getenv("LIBEROXS_GUI")) {
@@ -1044,7 +1055,7 @@ int main(int argc, char **argv)
 	 * firmware's (UEFI GOP); LiberNT's Basic Display driver draws into it
 	 * and the host shows it (kscreen.c) */
 	if (getenv("LIBEROXS_GUI")) {
-		uint32_t w = 1024, h = 768;
+		uint32_t w = screen_w, h = screen_h;
 		uint64_t pg = km_take(((uint64_t)w * h * 4 + 4095) / 4096, 4, KM_SCREEN);
 		memset(km_va(pg), 0, (size_t)w * h * 4);
 		boot.ScreenPage = pg;
@@ -1136,6 +1147,7 @@ int main(int argc, char **argv)
 		copy_bwd = copy_entry("LxCopyBackward", kfast_copy_backward);
 		copy_fill = copy_entry("LxFill", kfast_fill_bytes);
 		kfast_start();
+		kfast_rooms = (const volatile uint64_t (*)[2])sym("MiUmHostRoom");
 	}
 	*(uint32_t *)sym("KeBugCheckEx") = KSYS_BRK_BUGCHECK;	/* before the code goes read-only */
 	*(uint32_t *)sym("KdbPrompt") = KSYS_BRK_DEBUGGER;

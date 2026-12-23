@@ -258,14 +258,23 @@ static uint32_t subkey(uint8_t *h, uint64_t n, uint32_t nk, const char *name)
 	return cnt ? subkey_in(h, n, list, name) : 0;
 }
 
-/* the value cell ("vk") called name in the hive's key Setup; NULL if none */
-static uint8_t *setup_value(uint8_t *h, uint64_t n, const char *name)
+/* the value cell ("vk") called name in the key at path (names split by '\\') of the hive; NULL if none */
+static uint8_t *value_at(uint8_t *h, uint64_t n, const char *path, const char *name)
 {
-	uint32_t root, setup, nval, vlist, cap;
+	uint32_t key, nval, vlist, cap;
+	char part[64];
 	if (n < 4096 || memcmp(h, "regf", 4)) return NULL;
-	memcpy(&root, h + 0x24, 4);
-	if (!(setup = subkey(h, n, root, "Setup"))) return NULL;
-	uint8_t *k = hcell(h, n, setup, NULL);
+	memcpy(&key, h + 0x24, 4);
+	while (*path) {
+		size_t l = strcspn(path, "\\");
+		if (l >= sizeof part) return NULL;
+		memcpy(part, path, l);
+		part[l] = 0;
+		if (!(key = subkey(h, n, key, part))) return NULL;
+		path += l + (path[l] != 0);
+	}
+	uint8_t *k = hcell(h, n, key, NULL);
+	if (!k) return NULL;
 	memcpy(&nval, k + 0x24, 4);
 	memcpy(&vlist, k + 0x28, 4);
 	uint8_t *vl = hcell(h, n, vlist, &cap);
@@ -284,7 +293,7 @@ static uint8_t *setup_value(uint8_t *h, uint64_t n, const char *name)
 
 int kcon_set_setup_cmdline(void *hive, uint64_t n, const char *value)
 {
-	uint8_t *h = hive, *v = setup_value(h, n, "CmdLine");
+	uint8_t *h = hive, *v = value_at(h, n, "Setup", "CmdLine");
 	uint32_t dl, doff, type, cap;
 	if (!v) return 0;
 	memcpy(&dl, v + 4, 4);
@@ -300,9 +309,9 @@ int kcon_set_setup_cmdline(void *hive, uint64_t n, const char *value)
 	return 1;
 }
 
-int kcon_setup_dword(void *hive, uint64_t n, const char *name, uint32_t *value, int set)
+int kcon_dword(void *hive, uint64_t n, const char *path, const char *name, uint32_t *value, int set)
 {
-	uint8_t *v = setup_value(hive, n, name);
+	uint8_t *v = value_at(hive, n, path, name);
 	uint32_t dl, type;
 	if (!v) return 0;
 	memcpy(&dl, v + 4, 4);
@@ -311,4 +320,9 @@ int kcon_setup_dword(void *hive, uint64_t n, const char *name, uint32_t *value, 
 	if (set) memcpy(v + 8, value, 4);
 	else memcpy(value, v + 8, 4);
 	return 1;
+}
+
+int kcon_setup_dword(void *hive, uint64_t n, const char *name, uint32_t *value, int set)
+{
+	return kcon_dword(hive, n, "Setup", name, value, set);
 }

@@ -4,8 +4,8 @@
  * With LIBEROXS_GUI the host puts a framebuffer in the kernel's RAM and
  * describes it as the firmware's (kstart.c); LiberNT's Basic Display driver
  * draws Windows into it: 32-bit pixels, blue, green, red, unused, rows top
- * to bottom. The host copies it about 60 times a second into memory shared
- * with lxview (lxview.m), which shows it in a Mac window; closing the window
+ * to bottom. About 60 times a second the host copies the rows that changed into
+ * memory shared with lxview (lxview.m), which shows it in a Mac window; closing the window
  * ends the run. LIBEROXS_GUI=headless: no window. At the end of a run the
  * host also saves it as a picture.
  */
@@ -21,6 +21,7 @@
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "kmem.h"
 #include "kuser.h"
@@ -30,14 +31,20 @@
 static const uint8_t *screen;
 static uint32_t screen_w, screen_h;
 
-static uint8_t *shared;
+static uint8_t *shared;		/* the pixels, then a count of the changes (32 bits) */
 static int sock = -1;
+static uint32_t density = 1;	/* pixels of Windows for each point of the Mac, across */
+static int full;		/* LIBEROXS_SCREEN=full: the window starts in full screen */
 
 static void *copier(void *arg)
 {
 	(void)arg;
 	for (;;) {
-		memcpy(shared, screen, (size_t)screen_w * screen_h * 4);
+		size_t row = (size_t)screen_w * 4;
+		int changed = 0;
+		for (size_t at = 0; at < row * screen_h; at += row)
+			if (memcmp(shared + at, screen + at, row)) { memcpy(shared + at, screen + at, row); changed = 1; }
+		if (changed) __atomic_fetch_add((uint32_t *)(void *)(shared + row * screen_h), 1, __ATOMIC_RELEASE);
 		usleep(16000);
 	}
 	return NULL;
@@ -243,11 +250,96 @@ static void *watcher(void *arg)
 	return NULL;
 }
 
+extern char **environ;
+
+/* the viewer lies beside this program */
+static int viewer_path(char *viewer, size_t room)
+{
+	char self[1024];
+	uint32_t n = sizeof self;
+	if (_NSGetExecutablePath(self, &n)) { fprintf(stderr, "kstart: cannot find lxview\n"); return 0; }
+	char *slash = strrchr(self, '/');
+	if (slash) *slash = 0;
+	snprintf(viewer, room, "%s/lxview", self);
+	return 1;
+}
+
+/* "lxview size" (or "size full"): the room on the Mac's screen, in points, and its pixels in a point */
+static int mac_room(uint32_t *w, uint32_t *h, uint32_t *d)
+{
+	char viewer[1100], line[64] = "";
+	int p[2];
+	pid_t pid;
+	if (!viewer_path(viewer, sizeof viewer) || pipe(p)) return 0;
+	char *argv[] = { viewer, "size", full ? "full" : NULL, NULL };
+	posix_spawn_file_actions_t fa;
+	posix_spawn_file_actions_init(&fa);
+	posix_spawn_file_actions_adddup2(&fa, p[1], 1);
+	posix_spawn_file_actions_addclose(&fa, p[0]);
+	posix_spawn_file_actions_addclose(&fa, p[1]);
+	int bad = posix_spawn(&pid, viewer, &fa, NULL, argv, environ);
+	posix_spawn_file_actions_destroy(&fa);
+	close(p[1]);
+	size_t have = 0;
+	ssize_t got;
+	while (!bad && have < sizeof line - 1 && (got = read(p[0], line + have, sizeof line - 1 - have)) > 0) have += got;
+	close(p[0]);
+	if (!bad) waitpid(pid, NULL, 0);
+	return sscanf(line, "%u %u %u", w, h, d) == 3;
+}
+
+static uint32_t number(const char *name, uint32_t least, uint32_t most, uint32_t usual)
+{
+	const char *s = getenv(name);
+	uint32_t v;
+	char end;
+	if (!s || !*s) return usual;
+	if (sscanf(s, "%u%c", &v, &end) == 1 && v >= least && v <= most) return v;
+	fprintf(stderr, "liberoxs: %s is a number from %u to %u, not \"%s\"\n", name, least, most, s);
+	exit(2);
+}
+
+/*
+ * How large Windows' screen is.
+ *   LIBEROXS_SCREEN=WIDTHxHEIGHT  in the Mac's points, or full; else the largest of the usual sizes with room for its window
+ *   LIBEROXS_SHARP=N              Windows' pixels for each point, across; else the Mac's own (2 on a Retina screen), so
+ *                                 that one of Windows' is one of the Mac's
+ *   LIBEROXS_SCALE=PERCENT        how large Windows draws; else 100 for each of LIBEROXS_SHARP: things keep their size
+ */
+#define MOST_W 5120
+#define MOST_H 2880
+void kscreen_size(uint32_t *width, uint32_t *height, uint32_t *dpi)
+{
+	static const uint16_t usual[][2] = { { 1920, 1200 }, { 1920, 1080 }, { 1680, 1050 }, { 1600, 900 }, { 1440, 900 },
+		{ 1360, 768 }, { 1280, 800 }, { 1280, 720 }, { 1024, 768 } };
+	const char *s = getenv("LIBEROXS_SCREEN"), *g = getenv("LIBEROXS_GUI");
+	uint32_t w = 1024, h = 768, rw = 0, rh = 0, d = 1;
+	char end;
+	full = s && !strcmp(s, "full");
+	int room = !(g && !strcmp(g, "headless")) && mac_room(&rw, &rh, &d);
+	if (s && *s && !full) {
+		if (sscanf(s, "%ux%u%c", &w, &h, &end) != 2 || w < 800 || h < 600 || w > MOST_W || h > MOST_H) {
+			fprintf(stderr, "liberoxs: LIBEROXS_SCREEN is WIDTHxHEIGHT, from 800x600 to %dx%d, or full; not \"%s\"\n", MOST_W, MOST_H, s);
+			exit(2);
+		}
+	} else if (room && full) {
+		if (rw >= 800 && rh >= 600) { w = rw; h = rh; }
+	} else if (room) {
+		for (unsigned i = 0; i < sizeof usual / sizeof *usual; i++)
+			if (usual[i][0] <= rw && usual[i][1] <= rh) { w = usual[i][0]; h = usual[i][1]; break; }
+	}
+	density = number("LIBEROXS_SHARP", 1, 3, d);
+	while (density > 1 && (w * density > MOST_W || h * density > MOST_H)) density--;
+	*width = w * density & ~7u;	/* rows of whole 32 bytes */
+	*height = h * density;
+	*dpi = number("LIBEROXS_SCALE", 100, 500, 100 * density) * 96 / 100;
+	fprintf(stderr, "screen: %ux%u pixels, %u for each point of the Mac; Windows draws at %u%%\n", *width, *height, density, *dpi * 100 / 96);
+}
+
 static void start_window(void)
 {
-	size_t bytes = (size_t)screen_w * screen_h * 4;
-	char name[64], self[1024], viewer[1100], a1[16], a2[16], a3[16], a4[16];
-	uint32_t n = sizeof self;
+	size_t bytes = (size_t)screen_w * screen_h * 4 + 4;
+	char name[64], viewer[1100], a1[16], a2[16], a3[16], a4[16], a5[16];
 	snprintf(name, sizeof name, "/liberoxs-screen-%d", (int)getpid());
 	int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
 	if (fd < 0) { perror("kstart: screen memory"); return; }
@@ -260,19 +352,16 @@ static void start_window(void)
 	}
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) { perror("kstart: socketpair"); return; }
-	if (_NSGetExecutablePath(self, &n)) { fprintf(stderr, "kstart: cannot find lxview\n"); return; }
-	char *slash = strrchr(self, '/');
-	if (slash) *slash = 0;
-	snprintf(viewer, sizeof viewer, "%s/lxview", self);
+	if (!viewer_path(viewer, sizeof viewer)) return;
 	snprintf(a1, sizeof a1, "%d", fd);
 	snprintf(a2, sizeof a2, "%u", screen_w);
 	snprintf(a3, sizeof a3, "%u", screen_h);
 	snprintf(a4, sizeof a4, "%d", sv[1]);
+	snprintf(a5, sizeof a5, "%u", density);
 	fcntl(fd, F_SETFD, 0);	/* both kept across the launch (shm_open sets close-on-exec) */
 	fcntl(sv[1], F_SETFD, 0);
 	fcntl(sv[0], F_SETFD, FD_CLOEXEC);
-	char *argv[] = { viewer, a1, a2, a3, a4, NULL };
-	extern char **environ;
+	char *argv[] = { viewer, a1, a2, a3, a4, a5, full ? "full" : NULL, NULL };
 	pid_t pid;
 	if (posix_spawn(&pid, viewer, NULL, NULL, argv, environ)) { perror(viewer); return; }
 	close(sv[1]);

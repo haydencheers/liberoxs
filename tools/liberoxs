@@ -18,6 +18,8 @@
 #   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
 #                                   --window [program] for one program in it.
 #                                   Closing the window ends the run.
+#   tools/liberoxs --screen 1600x900 --desktop   the size of Windows' screen, or full: all of the
+#                                   Mac's; without it, the largest usual size that fits
 # Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in build/disk.img, a copy of the built
 # image made the first time. Keys typed while Windows starts are kept. Ctrl+]
 # stops liberoxs at any time (changes not yet written may then be lost).
@@ -35,6 +37,8 @@ while :; do
 	--core) shift; LIBEROXS_CORE=1; export LIBEROXS_CORE ;;
 	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; desktop=1 ;;
 	--window) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI ;;
+	--screen) [ -n "$2" ] || { echo "liberoxs: --screen needs a size, such as 1600x900, or full" >&2; exit 2; }
+		LIBEROXS_SCREEN=$2; export LIBEROXS_SCREEN; shift 2 ;;
 	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }
 		LIBEROXS_SHARE=$2; export LIBEROXS_SHARE; shift 2 ;;
 	*) break ;;

@@ -90,6 +90,7 @@ tools/liberoxs cmd /c dir C:\\   # one command; exits with its exit code
 tools/liberoxs --share ~/folder  # a Mac folder as drive M:
 tools/liberoxs --desktop         # the Windows desktop in a Mac window
 tools/liberoxs --window notepad.exe   # one program in a Mac window
+tools/liberoxs --screen full --desktop   # the whole Mac screen; or a size, such as 1600x900
 tools/liberoxs --pwsh            # PowerShell 7 (unpacked in build/pwsh)
 tools/liberoxs --update          # newer Windows files on your disk; the rest stays
 tools/liberoxs --compact         # give the room of deleted files back to the Mac

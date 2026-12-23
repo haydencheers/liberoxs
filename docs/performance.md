@@ -204,6 +204,20 @@ are start-up).
 After the speed work, 60 s (not 40) with the full desktop, first start
 included: 11.8 s and 8.0 s.
 
+## The size of the screen
+
+23 Dec 2026, two processors, single runs. "Sharp" is 3840x2400 pixels at 200%.
+
+| | 1024x768 | 1920x1200 | 1920x1200, sharp |
+|---|---|---|---|
+| 720p video in Firefox: processor time in 10 s | 6.2 s | 6.7 s | 7.5 s |
+| Its dropped frames, of 413 | 0 | 0 | 0 |
+| A key to the screen, median of 43 | 4 ms | not measured | 4 ms |
+| Notepad idle in a window, 10 s: `kstart` | 1.4 s | 2.0 s | 2.2 s |
+| The same: `lxview` | 1.5 s | 0.2 s | 0.6 s |
+
+The 1024x768 window was measured before `lxview` redrew only on changes, the others after.
+
 ## Timers
 
 A PowerShell loop of `[Threading.Thread]::Sleep(10)`: each takes about 19 ms

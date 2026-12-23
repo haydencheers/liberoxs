@@ -34,6 +34,8 @@ uint64_t kfast_check(int (*right)(uint64_t va, const uint8_t *host, int write), 
 extern void (*kfast_filter)(uint64_t va, int more);	/* an entry for va came or went (km_filter) */
 extern struct kfast_stats { long sites, refused, fills, forgotten, flushes, switches, fresh, evicted, copies; } kfast_stats;
 extern int kfast_off, kfast_after;
+#define KFAST_ROOMS 4
+extern const volatile uint64_t (*kfast_rooms)[2];	/* the kernel's MiUmHostRoom: addresses for stubs near its drivers */
 /* the kernel's memcpy, memmove and memset with the same table (kfast_asm.S) */
 void kfast_start(void);	/* the table, before their first use */
 extern uint32_t kfast_copy_forward[], kfast_copy_backward[], kfast_fill_bytes[], kfast_copy_end[], kfast_memmove[], kfast_memset[];

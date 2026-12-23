@@ -92,6 +92,11 @@ instructions. Only private copies of code are changed, and in this mode the boot
 images run from private copies too, so no page of Windows' RAM is ever code in the
 Mac process.
 
+The stubs must be within 128 MB of the code that branches to them. The kernel keeps a few
+ranges of 4 MB near its drivers out of use for them (`MiUmHostRoom`). Just taking
+addresses that are free is not enough: macOS lets any page of code be read, so if the kernel
+used the place later, it would read stubs for data and nothing would notice.
+
 Copies are a special case. The kernel's `memcpy`, `memmove` and `memset`
 (`lxcopy.S`) always hold in their registers what is left to do, so when one
 faults the host finishes it in one go (`km_copy`, `km_fill`), not a word at a
@@ -200,7 +205,7 @@ through a `brk` instruction (a call the host answers itself).
 | Disk | `lxdisk.sys`: a StorPort miniport, with the SCSI half of LiberNT's `vioblk` driver | `host/kdisk.c`: reads and writes between `build/disk.img` and Windows' RAM, with no copy in between; a flush is a write barrier (`F_BARRIERFSYNC`), a trim makes a hole in the file |
 | Disk, made before 23 Dec 2026 | LiberNT's RAM-disk driver; the volume is part of RAM, drive `X:` | The image file mapped into that RAM. The host sees from the registry on the disk which kind it is |
 | Console | `lxcon.exe`, started by winlogon: a pseudo-console for the program | `host/kcon.c`: the terminal, raw |
-| Screen | LiberNT's basic display driver, on a frame buffer the host describes as the firmware's | `host/kscreen.c` and `lxview` |
+| Screen | LiberNT's basic display driver, on a frame buffer the host describes as the firmware's | `host/kscreen.c` and `lxview`. The host asks `lxview` for the Mac's size and pixels, and sets Windows' scale in the registry before the start. Only rows that changed are copied, and the window redraws only then |
 | Keyboard and mouse | `lxinput.c`: a keyboard and a mouse as win32k finds them; the host raises interrupt 48 while events wait | `lxview` sends events to `kstart` |
 | Mac folder (`--share`) | `lxshare.c`: a file system driver for drive `M:` | `host/kshare.c`: the Mac folder, read and written in place |
 | Sound | `lxaudio.sys`: the Windows half of LiberNT's `k1xaudio` driver with a liberoxs backend. The kernel adds the device at start (`liberoxs.c`), Plug and Play installs it | `host/ksound.c`: a clock that reads the buffer every 10 ms and raises interrupt 50; `lxsound`, a program of its own, plays it |

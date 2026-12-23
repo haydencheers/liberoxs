@@ -22,6 +22,14 @@ ULONG MiUmAllocatePageForVa(struct _MI_PFN_DATABASE *Db, ULONG Flags, struct _MI
 ULONG MiUmAllocateInGroup(struct _MI_PFN_DATABASE *Db, ULONG Flags, ULONG Index, const ULONG64 *Neighbor);
 /* four frames for a whole group: the first; MI_FRAME_INVALID when no block could be had */
 ULONG MiUmAllocateGroup(struct _MI_PFN_DATABASE *Db, ULONG Flags);
+/*
+ * Addresses that Windows never uses, near its drivers: the host puts code of
+ * its own there (liberoxs host/kfast.c), which a branch from a driver has to
+ * reach (128 MB). Start and end of each.
+ */
+#define MI_UM_ROOMS 4
+#define MI_UM_ROOM_BYTES (4ULL << 20)
+extern volatile ULONG64 MiUmHostRoom[MI_UM_ROOMS][2];
 ULONG MiUmAllocateDemandZeroPage(struct _MI_PFN_DATABASE *Db, ULONG Flags, struct _MI_ADDRESS_SPACE *Space,
                                  PMI_PTE Slot, ULONG64 VirtualAddress);
 

@@ -76,6 +76,8 @@ MiUmFindBlock(PMI_PFN_DATABASE Db, ULONG Index, ULONG Most, BOOLEAN Standby)
     return MI_FRAME_INVALID;
 }
 
+volatile ULONG64 MiUmHostRoom[MI_UM_ROOMS][2];
+
 /*
  * The same when most memory is in use, by the cache of files say: the lists
  * tell where the few free frames are, and which cached pages would be taken

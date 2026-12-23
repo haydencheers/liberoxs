@@ -270,21 +270,25 @@ int kfast_holds(uint64_t pc)
 }
 
 #define REACH (120LL << 20)
+const volatile uint64_t (*kfast_rooms)[2];
 static struct arena *near(uint64_t pc)
 {
 	for (int i = 0; i < narenas; i++)
 		if (arenas[i].at + WORDS * 4 <= arenas[i].hi && llabs((int64_t)(arenas[i].lo - pc)) < REACH && llabs((int64_t)(arenas[i].hi - pc)) < REACH) return &arenas[i];
 	if (narenas == 16) return NULL;
-	/* a free place, far off first: the kernel puts its next driver beside the last
-	 * (if it wants this place after all: kfast_evict) */
+	/* Only where the kernel has promised to put nothing itself (MiUmHostRoom): a page with stubs can be
+	 * read, so if the kernel used the place, it would read our code and nobody would notice */
 	uint64_t size = 1 << 20;
-	for (int k = 200; k > 6; k--) {
-		mach_vm_address_t at = (pc & ~((1ULL << 20) - 1)) + (uint64_t)((k & 1 ? 1 : -1) * (k / 2) * (int64_t)(1 << 20));
-		/* closed from the start: if the kernel comes here after all, it has to fault (kfast_evict) */
-		if (mach_vm_map(mach_task_self(), &at, size, 0, VM_FLAGS_FIXED, MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE, VM_INHERIT_NONE) != KERN_SUCCESS) continue;
-		int n = narenas;
-		kfast_arena(at, size);
-		return narenas > n ? &arenas[n] : NULL;
+	for (int r = 0; kfast_rooms && r < KFAST_ROOMS; r++) {
+		uint64_t lo = kfast_rooms[r][0], hi = kfast_rooms[r][1];
+		for (mach_vm_address_t at = lo; lo && at + size <= hi; at += size) {
+			if (llabs((int64_t)(at - pc)) >= REACH || llabs((int64_t)(at + size - pc)) >= REACH) continue;
+			/* closed until its first stub (kfast_place); taken already: the next one */
+			if (mach_vm_map(mach_task_self(), &at, size, 0, VM_FLAGS_FIXED, MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE, VM_INHERIT_NONE) != KERN_SUCCESS) continue;
+			int n = narenas;
+			kfast_arena(at, size);
+			return narenas > n ? &arenas[n] : NULL;
+		}
 	}
 	return NULL;
 }

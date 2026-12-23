@@ -110,6 +110,14 @@ service get an error, and the disk is not checked for errors, so start without i
 The first `--desktop` lets Windows set itself up, then opens LiberNT's own
 Setup wizard; cancel it to use the desktop.
 
+**The size of the screen.** Windows gets the largest usual size with room on your Mac's screen, up to 1920x1200.
+`--screen 1600x900` sets another, and `--screen full` takes the whole screen, in full screen. The size stays as it is until
+the next start; dragging the window's edge, or its green button (Ctrl-Cmd-F), only scales the picture.
+
+**Sharpness.** On a Retina screen Windows gets the screen's real pixels (3840x2400 for 1920x1200) and draws everything at
+200%, so text is as sharp as the Mac's. A program that knows nothing of scaling may look small or a little blurred. The
+scale in Windows' own settings is set again at each start; use `LIBEROXS_SCALE` instead.
+
 The first run copies `LiberNT.img` to `build/disk.img` (an APFS clone, so it's
 instant); Windows' changes stay there. Each run rebuilds the Mac side,
 `build/kstart` and `build/lxview` (`tools/run-kstart.sh`), and signs `kstart`
@@ -140,7 +148,10 @@ prompt in your terminal.
 | Variable | What it does |
 |---|---|
 | `LIBEROXS_TIMEOUT=N` | Stop after N seconds (`0`: never, the default with `tools/liberoxs`) |
-| `LIBEROXS_GUI=headless` | The screen without a Mac window (with `LIBEROXS_SCRIPT` and `shot NAME`, for tests) |
+| `LIBEROXS_SCREEN=1600x900` | As `--screen` |
+| `LIBEROXS_SCALE=150` | How large Windows draws, in percent (200 on a Retina screen, else 100). Less gives more room |
+| `LIBEROXS_SHARP=1` | One pixel of Windows for each point of the Mac, as before: coarse on a Retina screen, a little less work |
+| `LIBEROXS_GUI=headless` | The screen without a Mac window, 1024x768 unless set (with `LIBEROXS_SCRIPT` and `shot NAME`, for tests) |
 | `LIBEROXS_SCRIPT="wait 30; click X Y; shot NAME"` | Drive the mouse and keyboard; `shot` saves `build/NAME.bmp` |
 | `LIBEROXS_TYPE=text` | Type text into the window (with `LIBEROXS_TYPE_AFTER=seconds`); prints how long each key took to show |
 | `LIBEROXS_SHARE_DRIVE=letter` | The drive letter for `--share` (default `M`) |

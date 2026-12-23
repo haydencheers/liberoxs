@@ -548,9 +548,15 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
      most of them in the interrupt handler. Firefox then took nearly two CPUs on a quiet page.
      **Probably what Hayden saw as Firefox and `dwm` taking all the CPU**; not confirmed on that desktop.
    `ThreadKernelStack` and the other known tests aside, 321 of 330 kernel32 tests pass (311 before).
+0. **A larger and sharper desktop: done, 23 Dec 2026.** Sizes up to the whole screen, real pixels at 200% on a
+   Retina screen (Hayden asked for it), a window that can be resized and fill the screen. How: `docs/getting-started.md`.
+   Works on disks from before too. Also fixed: Cmd-Tab left Ctrl down in Windows.
+   Found by it, an old fault of ours: Windows could use an address where the host had put stubs, and read
+   them as its data (a line of rubbish across the screen). The kernel now keeps such places free (`MiUmHostRoom`).
+   Not done: Windows' screen following the window's size; two screens of different sharpness (it takes the one that is
+   in use at the start).
 0. **Next (Hayden, 23 Dec 2026):**
    - Firefox and `dwm`: ask whether it is still slow after `--update`, and with which page.
-   - **A larger desktop.**
    - The waiting Windows for `--core` (below), if wanted.
 0. **Several processors: Hayden's priority (23 Dec 2026).** Two are the default since the same evening.
    What helps: LiberNT is built for several (`CONFIG_SMP`), and finds the current one
