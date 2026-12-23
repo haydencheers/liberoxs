@@ -204,6 +204,19 @@ are start-up).
 After the speed work, 60 s (not 40) with the full desktop, first start
 included: 11.8 s and 8.0 s.
 
+24 Dec 2026, processor time over 15 s of an idle Windows, from 12 s after the start, as a share of one processor:
+
+| | Terminal | Desktop |
+|---|---|---|
+| Before | 16.9% | 16.7% |
+| Sleeping in one piece, no polling without a reason | 6.6% | 6.9% |
+| The window manager's timer rests as well | 2.1% | 2.5% |
+
+What it was: the kernel polls 100 µs for work before it sleeps; the host woke it every 100 µs for the first 2 ms of each sleep, and it
+polled again each time; the host's timer thread ran 2,000 times a second; and the window manager's
+master timer ran every 10 ms with nothing due, in each of Windows' two sessions, which kept the kernel's clock going. The benchmark above stayed the same,
+and so did the accuracy of window timers (`tests/timers.c`, with the old and the new window manager).
+
 ## The size of the screen
 
 23 Dec 2026, two processors, single runs. "Sharp" is 3840x2400 pixels at 200%.
@@ -284,7 +297,7 @@ What costs most now is described under
 | Variable | What it does |
 |---|---|
 | `LIBEROXS_WFI_SPIN=1` | The old idle loop: wait 100 µs and return |
-| `LIBEROXS_WFI_NOSPIN=1` | Sleep at once in `wfi`, without the first 2 ms of waiting |
+| `LIBEROXS_WAKES=12` | From 12 s after the start: how often an idle Windows wakes, and which threads run first then |
 | `LIBEROXS_NOPATCH=1` | Leave the kernel's privileged instructions as they are, so each one traps |
 | `LIBEROXS_FLUSH_ALWAYS=1` | Empty the VM's TLB and instruction cache at every entry, as before 23 Dec; now only when something changed |
 | `LIBEROXS_RAM=N` | Windows' memory in MiB (2048 unless set) |

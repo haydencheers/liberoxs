@@ -715,6 +715,39 @@ static void on_program(uint64_t root)
 	kcpu_unlock();
 }
 
+/* LIBEROXS_WAKES=SECONDS: from then on, which threads an idle Windows wakes for */
+static struct { uint64_t thread, start; char name[16]; long n; } wakes[256];
+static int nwakes;
+static uint64_t wakes_from, wakes_freq;
+static struct kirq_stats wakes_before;
+static void on_wake(void)
+{
+	static int begun;
+	if (ksys_counter() < wakes_from) return;
+	kcpu_lock();
+	if (!begun) { begun = 1; wakes_before = kirq_stats; }
+	uint64_t thread = 0, process = 0;
+	int i = 0;
+	km_rw(kcpu_pcr() + 0x988, &thread, 8, 0);
+	while (i < nwakes && wakes[i].thread != thread) i++;
+	if (i == nwakes && nwakes < 256) {
+		nwakes++;
+		wakes[i].thread = thread;
+		km_rw(thread + 0x240, &process, 8, 0);
+		km_rw(process + 0x328, wakes[i].name, 15, 0);
+	}
+	if (i < 256) wakes[i].n++;
+	kcpu_unlock();
+}
+static void print_wakes(void)
+{
+	double s = (double)(ksys_counter() - wakes_from) / (double)wakes_freq;
+	fprintf(stderr, "wakes: %.0f a second by the timer, %.0f by others, over %.0f s; a program ran first:\n",
+		(double)(kirq_stats.woken_timer - wakes_before.woken_timer) / s, (double)(kirq_stats.woken_other - wakes_before.woken_other) / s, s);
+	for (int i = 0; i < nwakes; i++)
+		if ((double)wakes[i].n / s >= .2) fprintf(stderr, "  %6.1f a second  %-15s thread %#llx\n", (double)wakes[i].n / s, wakes[i].name, (unsigned long long)wakes[i].thread);
+}
+
 static int on_brk(void *ctx, uint32_t imm)
 {
 	ucontext_t *uc = ctx;
@@ -838,6 +871,7 @@ static void report(void)
 			(unsigned long long)knet_stats.sent, (unsigned long long)knet_stats.received,
 			(unsigned long long)knet_stats.dropped, (unsigned long long)knet_stats.empty);
 	{ extern long kcon_reads, kcon_read_bytes; fprintf(stderr, "console: %ld reads of the keyboard, %ld bytes\n", kcon_reads, kcon_read_bytes); }
+	if (wakes_from) print_wakes();
 	fprintf(stderr, "interrupts: %ld timer, %ld taken, %ld waited for the kernel's code; %.1f s asleep in WFI\nemulated: mrs %ld, msr %ld, msr #imm %ld, sys %ld, wfi %ld, eret %ld; debug prints %ld\n",
 		kirq_stats.timer, kirq_stats.taken, kirq_stats.deferred, kirq_stats.slept_ns / 1e9,
 		ksys_stats.mrs, ksys_stats.msr, ksys_stats.msr_imm, ksys_stats.sys, ksys_stats.wfi, ksys_stats.eret, ksys_stats.brk_print);
@@ -885,6 +919,11 @@ int main(int argc, char **argv)
 	if (argc < 3) { fprintf(stderr, "usage: kstart ntoskrnl.exe ntoskrnl.syms [step]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
 	if ((times = getenv("LIBEROXS_TIMES") != NULL)) { kuser_on_program = on_program; ktrap_slow_ms = atoi(getenv("LIBEROXS_TIMES")) > 1 ? atoi(getenv("LIBEROXS_TIMES")) : 0; kstart_time("the host"); }
+	if (getenv("LIBEROXS_WAKES")) {
+		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(wakes_freq));
+		wakes_from = ksys_counter() + (uint64_t)atoi(getenv("LIBEROXS_WAKES")) * wakes_freq;
+		kuser_on_wake = on_wake;
+	}
 	kcpu_init();
 	kcpu_count = getenv("LIBEROXS_CPUS") ? atoi(getenv("LIBEROXS_CPUS")) : 2;
 	if (kcpu_count < 1 || kcpu_count > KCPUS) { fprintf(stderr, "liberoxs: LIBEROXS_CPUS is 1 to %d\n", KCPUS); return 2; }

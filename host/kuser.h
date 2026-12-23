@@ -36,3 +36,4 @@ extern struct kuser_stats { long entries, svc, aborts, other, irqs, kicks, kicks
 extern int kuser_verbose;
 void kuser_report(void);
 extern void (*kuser_on_program)(uint64_t root);
+extern void (*kuser_on_wake)(void);

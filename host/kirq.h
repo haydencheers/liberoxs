@@ -11,7 +11,7 @@ typedef struct {
 	uint64_t code_lo, code_hi;	/* where the kernel's code is: an IRQ goes in only there */
 	volatile uint32_t *own_pending, *own_enabled;	/* LiberoxsOwnPending, LiberoxsOwnEnabled: lines 0-31 of each processor */
 } kirq_targets;
-struct kirq_stats { long timer, taken, deferred; unsigned long long slept_ns; };
+struct kirq_stats { long timer, taken, deferred, woken_timer, woken_other; unsigned long long slept_ns; };
 extern struct kirq_stats kirq_stats;
 void kirq_start(const kirq_targets *t);
 void kirq_raise(unsigned line);

@@ -119,67 +119,39 @@ static void on_signal(int sig, siginfo_t *si, void *ctx)
 static void after(void *uc) { take(uc); }
 
 /*
- * WFI: sleep until the timer's deadline, or until an interrupt waits. The
- * timer thread's signal, or a device's (kirq_raise), ends the sleep early. At most 10 ms at a time, to be safe. (It used to sleep
- * 100 us and return: an idle Windows went round its idle loop about 3,000
- * times a second, each time with traps.)
+ * WFI: sleep until the timer's deadline, or until an interrupt waits: another thread
+ * that brings one (kirq_wake) ends the sleep. It returns only then: the kernel's way round
+ * its idle loop costs several traps. (It used to return every 100 us for 2 ms, then every
+ * 10 ms: with the kernel's own polling an idle Windows took 17% of a processor.)
  */
-static int getenv_spin_off(void)
-{
-	static int v = -1;
-	if (v < 0) v = getenv("LIBEROXS_WFI_NOSPIN") != NULL;	/* (to compare) */
-	return v;
-}
-
-/* sleep that long, or until another thread has something for this processor (kirq_wake) */
-static void doze(uint64_t ns)
-{
-	kcpu *c = kcpu_me();
-	c->sleeping = 1;
-	__atomic_thread_fence(__ATOMIC_SEQ_CST);
-	if (!pending(c->no)) semaphore_timedwait(c->wake, (mach_timespec_t){ (unsigned)(ns / 1000000000ULL), (clock_res_t)(ns % 1000000000ULL) });
-	c->sleeping = 0;
-	__atomic_thread_fence(__ATOMIC_SEQ_CST);	/* before looking whether something waits (take) */
-}
+static semaphore_t timer_rest;
+static volatile int timer_resting;	/* timer_thread sleeps, as all processors do */
 
 static void wfi(void)
 {
-	int cpu = kcpu_me()->no;
+	kcpu *c = kcpu_me();
 	static uint64_t freq;
 	if (!freq) __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
-	latch_timer(cpu);
-	if (pending(cpu)) return;
-	/* the first 2 ms of an idle stretch: wait as before (work comes back
-	 * soon while something is being drawn), then sleep */
-	static struct { uint64_t since, last; } idles[KCPUS];
-#define idle_since idles[cpu].since
-#define last idles[cpu].last
-	uint64_t now0 = ksys_counter();
-	if (now0 - last > freq / 5000) idle_since = now0;	/* the kernel worked since the last WFI (>200 us) */
-	if (now0 - idle_since < freq / 500 && !getenv_spin_off()) {
-		doze(100000);
-		last = ksys_counter();
-		return;
+	latch_timer(c->no);
+	if (pending(c->no)) return;
+	uint64_t start = ksys_counter();
+	c->sleeping = 1;
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);	/* then look: who brings an interrupt first marks it, then looks here */
+	while (!pending(c->no)) {
+		uint64_t ctl = *ksys_reg(CNTV_CTL), ns = 100000000;	/* 100 ms at a time, to be safe */
+		if ((ctl & 1) && !(ctl & 2)) {
+			uint64_t cval = *ksys_reg(CNTV_CVAL), now = ksys_counter();
+			if (cval <= now) break;
+			if (cval - now < freq / 10) ns = (cval - now) * 1000000000ULL / freq + 1;
+		}
+		semaphore_timedwait(c->wake, (mach_timespec_t){ 0, (clock_res_t)ns });
 	}
-	uint64_t ctl = *ksys_reg(CNTV_CTL), now = ksys_counter(), ns = 10000000;
-	if ((ctl & 1) && !(ctl & 2)) {
-		uint64_t cval = *ksys_reg(CNTV_CVAL);
-		if (cval <= now) return;
-		uint64_t until = (cval - now) * 1000000000ULL / freq;
-		if (until < ns) ns = until;
-	}
-	/* macOS may wake a sleep late (timer coalescing): sleep to 0.3 ms before
-	 * the deadline, then the old short waits until it */
-	if (ns > 300000) {
-		uint64_t first = ns - 300000;
-		doze(first);
-		kirq_stats.slept_ns += first;
-	} else {
-		doze(50000);
-	}
-	last = ksys_counter();
-#undef idle_since
-#undef last
+	c->sleeping = 0;
+	c->woke = 1;
+	if (pending(c->no) && !timer_asserted(c->no)) kirq_stats.woken_other++; else kirq_stats.woken_timer++;
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);	/* before looking whether something waits (take) */
+	if (timer_resting) semaphore_signal(timer_rest);
+	kirq_stats.slept_ns += (ksys_counter() - start) * 1000000000ULL / freq;
 }
 
 void kirq_wake(int cpu)
@@ -214,6 +186,14 @@ static void *timer_thread(void *arg)
 	(void)arg;
 	for (;;) {
 		usleep(500);
+		/* a processor in WFI knows its own deadline, and devices wake it: with all of them there, rest */
+		timer_resting = 1;
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
+		int busy = 0;
+		for (int c = 0; c < kcpu_count; c++) busy |= kcpus[c].on && !kcpus[c].sleeping;
+		for (int i = 0, n = __atomic_load_n(&nlevels, __ATOMIC_ACQUIRE); i < n; i++) busy |= levels[i].asserted();
+		if (!busy) semaphore_timedwait(timer_rest, (mach_timespec_t){ 0, 100000000 });
+		timer_resting = 0;
 		for (int i = 0, n = __atomic_load_n(&nlevels, __ATOMIC_ACQUIRE); i < n; i++)
 			if (levels[i].asserted() && !(t.pending[levels[i].line / 32] & (1u << (levels[i].line % 32))))
 				kirq_raise(levels[i].line);
@@ -240,6 +220,7 @@ void kirq_start(const kirq_targets *targets)
 	sigset_t one;	/* (a thread made in a signal handler begins with it masked) */
 	sigemptyset(&one); sigaddset(&one, SIGUSR2);
 	pthread_sigmask(SIG_UNBLOCK, &one, NULL);
+	semaphore_create(mach_task_self(), &timer_rest, SYNC_POLICY_FIFO, 0);
 	pthread_t th;
 	pthread_create(&th, NULL, timer_thread, NULL);
 	pthread_detach(th);

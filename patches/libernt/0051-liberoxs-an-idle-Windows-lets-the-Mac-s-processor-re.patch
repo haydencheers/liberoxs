@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Thu, 24 Dec 2026 06:16:01 +1100
+Subject: [PATCH] liberoxs: an idle Windows lets the Mac's processor rest
+
+The window manager's master timer ran every 10 ms whatever was due, which kept
+the kernel's clock going. It now rests until shortly before the next timer; cdd
+says when something drawn waits for the timer event, which then comes as soon as before.
+An idle processor polls for 100 us before it sleeps only while work comes back quickly.
+---
+ ntos/ke/arm64/thrdini.c                       | 18 ++++++-
+ .../win/win32k/drivers/displays/cdd/cdd.h     |  3 ++
+ .../win/win32k/drivers/displays/cdd/present.c |  6 +++
+ .../win/win32k/drivers/displays/cdd/surface.c |  1 +
+ subsystems/win/win32k/gdi/ntgdi/gdibatch.c    |  9 ++++
+ subsystems/win/win32k/user/ntuser/input.c     |  1 +
+ subsystems/win/win32k/user/ntuser/timer.c     | 48 +++++++++++++++++++
+ subsystems/win/win32k/user/ntuser/timer.h     |  1 +
+ subsystems/win/win32k/win32k.spec             |  1 +
+ 9 files changed, 87 insertions(+), 1 deletion(-)
+
+diff --git a/ntos/ke/arm64/thrdini.c b/ntos/ke/arm64/thrdini.c
+index 557aaa6a..72fae9e1 100644
+--- a/ntos/ke/arm64/thrdini.c
++++ b/ntos/ke/arm64/thrdini.c
+@@ -249,6 +249,11 @@ KiArm64IdleDispatchNextThread(_In_ PKPRCB Prcb, _In_ BOOLEAN AdvertiseIdle)
+ 
+ ULONG KiArm64IdlePollMicroseconds = 100;
+ 
++#if defined(LIBEROXS)
++/* Polling pays only while work comes back quickly: after a longer sleep, or a poll in vain, go to sleep at once */
++static BOOLEAN KiArm64IdlePollWorth[MAXIMUM_PROCESSORS];
++#endif
++
+ static
+ BOOLEAN
+ KiArm64IdleWorkPending(_In_ PKPRCB Prcb)
+@@ -266,7 +271,11 @@ KiArm64IdlePoll(_In_ PKPRCB Prcb)
+ 
+     ASSERT(Prcb->Sleeping == KI_ARM64_IDLE_POLLING);
+     /* With one processor only an interrupt brings work, and that ends the wfi too */
+-    if (KiArm64IdlePollMicroseconds != 0 && KeNumberProcessors > 1)
++    if (KiArm64IdlePollMicroseconds != 0 && KeNumberProcessors > 1
++#if defined(LIBEROXS)
++        && KiArm64IdlePollWorth[Prcb->Number]
++#endif
++        )
+     {
+         Ticks = (ARM64_READ_SYSREG(CNTFRQ_EL0) * KiArm64IdlePollMicroseconds) / 1000000;
+         Start = ARM64_READ_SYSREG(CNTVCT_EL0);
+@@ -277,6 +286,9 @@ KiArm64IdlePoll(_In_ PKPRCB Prcb)
+             YieldProcessor();
+         }
+         _disable();
++#if defined(LIBEROXS)
++        KiArm64IdlePollWorth[Prcb->Number] = Work;
++#endif
+     }
+     WriteNoFence(&Prcb->Sleeping, TRUE);
+     ARM64_DMB(ISH);
+@@ -417,6 +429,10 @@ KiIdleLoop(VOID)
+             IdleStart = ARM64_READ_SYSREG(CNTVCT_EL0);
+             Prcb->PowerState.IdleFunction(&Prcb->PowerState);
+             IdleEnd = ARM64_READ_SYSREG(CNTVCT_EL0);
++#if defined(LIBEROXS)
++            KiArm64IdlePollWorth[Prcb->Number] =
++                (IdleEnd - IdleStart) * 1000000 < (ULONG64)ARM64_READ_SYSREG(CNTFRQ_EL0) * KiArm64IdlePollMicroseconds;
++#endif
+             KiArm64ClockResumeFromIdle(Prcb);
+             _enable();
+             KiArm64IdleCounterTicks[Prcb->Number] += IdleEnd - IdleStart;
+diff --git a/subsystems/win/win32k/drivers/displays/cdd/cdd.h b/subsystems/win/win32k/drivers/displays/cdd/cdd.h
+index b378cda3..afd020b7 100644
+--- a/subsystems/win/win32k/drivers/displays/cdd/cdd.h
++++ b/subsystems/win/win32k/drivers/displays/cdd/cdd.h
+@@ -36,6 +36,9 @@
+ #define RCDD_DISPLAY_TILE_COUNT \
+    (RCDD_DISPLAY_TILE_DIMENSION * RCDD_DISPLAY_TILE_DIMENSION)
+ 
++/* win32k, user/ntuser/timer.c: 1: drawn and not published, 0: nothing waits */
++VOID APIENTRY EngLiberoxsDamage(LONG Damage);
++
+ typedef struct _RCDD_PDEV
+ {
+    HANDLE hDriver;             /* Handle to \Device\VideoN served by dxgkrnl */
+diff --git a/subsystems/win/win32k/drivers/displays/cdd/present.c b/subsystems/win/win32k/drivers/displays/cdd/present.c
+index 966a5915..fd0696f0 100644
+--- a/subsystems/win/win32k/drivers/displays/cdd/present.c
++++ b/subsystems/win/win32k/drivers/displays/cdd/present.c
+@@ -167,10 +167,14 @@ RcddAccumulateDirtyRect(
+    PRCDD_PDEV ppdev,
+    const RECTL *prcl)
+ {
++   BOOL First = ppdev->PendingRectCount == 0;
++
+    RcddAccumulateRect(ppdev->PendingRects,
+                       &ppdev->PendingRectCount,
+                       prcl);
+    ppdev->PendingSeq = ppdev->DrawSeq;
++   if (First)
++      EngLiberoxsDamage(1); /* have the timer event come soon */
+ }
+ 
+ static VOID
+@@ -241,6 +245,7 @@ RcddPublishPending(
+       return FALSE;
+ 
+    ppdev->PendingRectCount = 0;
++   EngLiberoxsDamage(0);
+    ppdev->SentSeq = ppdev->PendingSeq;
+    ppdev->SentRect = SentRect;
+    return TRUE;
+@@ -297,6 +302,7 @@ RcddPresentComposition(PRCDD_PDEV ppdev, const CDD_PRESENT_SOURCE *Source)
+    InterlockedIncrement((volatile LONG *)&ppdev->PresentCompletedCount);
+    InterlockedIncrement((volatile LONG *)&ppdev->PresentSynchronousCount);
+    ppdev->PendingRectCount = 0;
++   EngLiberoxsDamage(0);
+    ppdev->SentSeq = ppdev->PendingSeq;
+    ppdev->SentRect = *Rect;
+    return TRUE;
+diff --git a/subsystems/win/win32k/drivers/displays/cdd/surface.c b/subsystems/win/win32k/drivers/displays/cdd/surface.c
+index 26540607..f30bfb2c 100644
+--- a/subsystems/win/win32k/drivers/displays/cdd/surface.c
++++ b/subsystems/win/win32k/drivers/displays/cdd/surface.c
+@@ -84,6 +84,7 @@ RcddEnableSurface(
+    FLONG flHooks = 0;
+    PVOID SurfaceBits;
+ 
++   EngLiberoxsDamage(ppdev->PendingRectCount != 0); /* from now on this driver says */
+    if (ppdev->DxgkAdapter != NULL)
+       return RcddDxgkEnableSurface(ppdev);
+ 
+diff --git a/subsystems/win/win32k/gdi/ntgdi/gdibatch.c b/subsystems/win/win32k/gdi/ntgdi/gdibatch.c
+index b716bd55..991c81a5 100644
+--- a/subsystems/win/win32k/gdi/ntgdi/gdibatch.c
++++ b/subsystems/win/win32k/gdi/ntgdi/gdibatch.c
+@@ -80,6 +80,15 @@ SynchronizeDriver(FLONG Flags)
+     /* Native GDI gives one device the periodic callback. The global PDEV is
+      * the primary device and EngpGetPDEV keeps it alive across the call. */
+     Device = EngpGetPDEV(NULL);
++    if (Event == DSS_TIMER_EVENT)
++    {
++        extern volatile LONG gfTimerSyncWanted; /* user/ntuser/timer.c */
++        /* as in SynchronizeDevice and DoDeviceSync: would the event do anything */
++        gfTimerSyncWanted = Device != NULL && (Device->devinfo.flGraphicsCaps2 & GCAPS2_SYNCTIMER) != 0 &&
++                            !(Device->flFlags & (PDEV_DISABLED | PDEV_DRIVER_PUNTED_CALL)) && Device->pSurface != NULL &&
++                            (Device->pSurface->flags & HOOK_SYNCHRONIZE) != 0 &&
++                            (Device->DriverFunctions.SynchronizeSurface != NULL || Device->DriverFunctions.Synchronize != NULL);
++    }
+     if (Device != NULL)
+     {
+         SynchronizeDevice(Device, Flags, Event);
+diff --git a/subsystems/win/win32k/user/ntuser/input.c b/subsystems/win/win32k/user/ntuser/input.c
+index 9b71f6c5..d8f3d6d7 100644
+--- a/subsystems/win/win32k/user/ntuser/input.c
++++ b/subsystems/win/win32k/user/ntuser/input.c
+@@ -1033,6 +1033,7 @@ RawInputThreadTimers(VOID)
+     NTSTATUS Status;
+ 
+     ASSERT(MasterTimer != NULL);
++    gfTimerSyncWanted = FALSE; /* no display here: only timers */
+ 
+     UserEnterExclusive();
+     StartTheTimers();
+diff --git a/subsystems/win/win32k/user/ntuser/timer.c b/subsystems/win/win32k/user/ntuser/timer.c
+index 13aa8f2d..a0ea8eac 100644
+--- a/subsystems/win/win32k/user/ntuser/timer.c
++++ b/subsystems/win/win32k/user/ntuser/timer.c
+@@ -16,6 +16,34 @@ DBG_DEFAULT_CHANNEL(UserTimer);
+ static LIST_ENTRY TimersListHead;
+ static LONG TimeLast = 0;
+ 
++/*
++ * liberoxs: the master timer rests until the next timer is nearly due. It used to run every
++ * 10 ms, which kept the kernel's clock going, and with it a Mac's processor, in an idle Windows. The
++ * other use of those 10 ms is the display driver's timer event, for what was drawn and
++ * not flushed: a driver that says when it has such (cdd) needs none while there is nothing.
++ */
++volatile LONG gfTimerSyncWanted = TRUE;    /* the display driver wants the timer event (gdibatch.c) */
++static volatile LONG DisplayDamage = -1;   /* 1: something waits for it, 0: nothing, -1: the driver does not say */
++static volatile LONG MasterTimerLong;      /* the timer was set for later than 10 ms */
++
++VOID
++APIENTRY
++EngLiberoxsDamage(LONG Damage)
++{
++#if defined(LIBEROXS)
++  LARGE_INTEGER DueTime;
++
++  InterlockedExchange(&DisplayDamage, Damage);
++  if (Damage != 0 && InterlockedExchange(&MasterTimerLong, FALSE) && MasterTimer != NULL)
++  {
++     DueTime.QuadPart = (LONGLONG)(-97656);
++     KeSetTimer(MasterTimer, DueTime, NULL);
++  }
++#else
++  UNREFERENCED_PARAMETER(Damage);
++#endif
++}
++
+ /* Windows 2000 has room for 32768 window-less timers */
+ /* These values give timer IDs [256,32767], same as on Windows */
+ #define MAX_WINDOW_LESS_TIMER_ID  (32768 - 1)
+@@ -284,11 +312,18 @@ IntSetTimer( PWND Window,
+      pTmr->cmsCountdown = Elapse;
+      pTmr->cmsRate = Elapse;
+      pTmr->flags &= ~TMRF_WAITING;
++#if defined(LIBEROXS)
++     pTmr->flags |= TMRF_INIT; /* the time since the last run, which may be long ago, is not this timer's */
++#endif
+   }
+ 
+   ASSERT(MasterTimer != NULL);
+   // Start the timer thread!
++#if defined(LIBEROXS)
++  if (InterlockedExchange(&MasterTimerLong, FALSE) || TimersListHead.Flink == TimersListHead.Blink)
++#else
+   if (TimersListHead.Flink == TimersListHead.Blink) // There is only one timer
++#endif
+      KeSetTimer(MasterTimer, DueTime, NULL);
+ 
+   return Ret;
+@@ -569,11 +604,24 @@ ProcessTimers(BOOL Exclusive)
+      NextDue = max(NextDue, (LONGLONG)KeQueryTimeIncrement());
+      if (NextDue < -DueTime.QuadPart)
+         DueTime.QuadPart = -NextDue;
++#if defined(LIBEROXS)
++     else if (NextDue > 250000 && (DisplayDamage == 0 || (DisplayDamage < 0 && !gfTimerSyncWanted)))
++     {
++        /* until just before it: the last stretch as ever, so that timers come no later than they did */
++        InterlockedExchange(&MasterTimerLong, TRUE);
++        DueTime.QuadPart = -(min(NextDue, 10000000LL) + DueTime.QuadPart);
++     }
++#endif
+   }
+ 
+   // Restart the timer thread!
+   ASSERT(MasterTimer != NULL);
+   KeSetTimer(MasterTimer, DueTime, NULL);
++#if defined(LIBEROXS)
++  /* drawn since the look above */
++  if (DisplayDamage > 0)
++     EngLiberoxsDamage(1);
++#endif
+ 
+   TimeLast = Time;
+ 
+diff --git a/subsystems/win/win32k/user/ntuser/timer.h b/subsystems/win/win32k/user/ntuser/timer.h
+index f5bb4816..c17f2125 100644
+--- a/subsystems/win/win32k/user/ntuser/timer.h
++++ b/subsystems/win/win32k/user/ntuser/timer.h
+@@ -31,6 +31,7 @@ typedef struct _TIMER
+ #define ID_EVENT_SYSTIMER_INVALIDATEDCES (0xFFF5)
+ 
+ extern PKTIMER MasterTimer;
++extern volatile LONG gfTimerSyncWanted;
+ 
+ CODE_SEG("INIT") NTSTATUS NTAPI InitTimerImpl(VOID);
+ VOID NTAPI FreeTimerImpl(VOID);
+diff --git a/subsystems/win/win32k/win32k.spec b/subsystems/win/win32k/win32k.spec
+index 802b8f55..67c8ec40 100644
+--- a/subsystems/win/win32k/win32k.spec
++++ b/subsystems/win/win32k/win32k.spec
+@@ -119,6 +119,7 @@
+ @ stdcall EngSaveFloatingPointState(ptr long)
+ @ stdcall EngSecureMem(ptr long)
+ @ stdcall EngSetEvent(ptr)
++@ stdcall EngLiberoxsDamage(long)
+ @ stdcall EngSetLastError(long)
+ @ stdcall EngSetPointerShape(ptr ptr ptr ptr long long long long ptr long)
+ @ stdcall EngSetPointerTag(ptr ptr ptr ptr long)

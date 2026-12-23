@@ -238,6 +238,7 @@ static void get_regs(kuser_regs *r, int exception)
 /* what this entry has to empty. Stopped in the stub, before the ERET, the thread
  * gets here again with nothing noted: then everything goes */
 void (*kuser_on_program)(uint64_t root);	/* a processor goes into another program than last time (LIBEROXS_TIMES) */
+void (*kuser_on_wake)(void);	/* the first program after a sleep (LIBEROXS_WAKES) */
 static uint64_t entry_point(void)	/* the ASID is in TTBR1: a new process can have an old one's root */
 {
 	MINE;
@@ -257,6 +258,8 @@ static uint64_t entry_point(void)	/* the ASID is in TTBR1: a new process can hav
 		km_changed.vm_code = km_changed.vm_tlb = 0;
 	}
 	stub_cut = 0;
+	if (kuser_on_wake && kcpu_me()->woke) kuser_on_wake();
+	kcpu_me()->woke = 0;
 	if (kuser_on_program && root != last_root) kuser_on_program(root);
 	last_root = root; last_asid = asid;
 	if (code) { kuser_stats.emptied_all++; return STUB_OFF; }

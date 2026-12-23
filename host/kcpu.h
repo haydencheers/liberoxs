@@ -38,6 +38,7 @@ typedef struct kcpu {
 	volatile int in_host;	/* it runs the host's loop for programs (kuser.c), or on the way there */
 	volatile int in_guest;	/* it runs a program */
 	volatile int sleeping;	/* WFI (kirq.c) */
+	int woke;		/* since the last WFI no program has run (LIBEROXS_WAKES) */
 	semaphore_t wake;
 } __attribute__((aligned(16384))) kcpu;
 

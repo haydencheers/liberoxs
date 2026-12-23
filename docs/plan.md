@@ -779,7 +779,7 @@ Also: a terminal's new size now reaches Windows (it was read only at the start);
 As a whole: 72 starts of 72, Intel 0 failures, `kernel32_apitest` 321 of 330 clean, two minutes of soak without an error.
 
 Next: the user in a terminal without a desktop.
-Known: an idle Windows takes about 18% of one Mac processor (measured 24 Dec, terminal and desktop alike); worth a look.
+An idle Windows took about 17% of one Mac processor; now 2 to 3% (LiberNT patch 0051; `performance.md`, "An idle desktop").
 
 ### 24 Dec 2026: environments by name
 
