@@ -195,7 +195,7 @@ small read-only NTFS reader (`host/kntfs.c`), and applies the hive's log, so
 changes Windows made last time are there. It also sets how Windows starts:
 `--desktop` lets winlogon log Administrator on (the first time, Windows sets
 itself up first); the terminal and `--window` start one program instead.
-`--window` runs it as SYSTEM, a terminal as Windows' user where it can ("Who a terminal runs as").
+Both run it as Windows' user where they can ("Who a terminal runs as").
 
 Each device is a small driver in `overlay/libernt/` that talks to the host
 through a `brk` instruction (a call the host answers itself).
@@ -245,7 +245,11 @@ its setup sets for an account without a password), `lxcon` logs that user on, lo
 their folder. Otherwise the program is SYSTEM's, and an interactive terminal says so. `--login` asks for the
 password in the terminal, does not show it, and starts nothing if Windows refuses it; no password is tried unasked. `--system` keeps
 SYSTEM. In a new Windows whose desktop was never opened there is no user yet: SYSTEM. `--core` has no logon service: always SYSTEM
-(asking it to log on ended Windows, so the host answers "SYSTEM" there). Test: `tests/login.py DISK`.
+(asking it to log on ended Windows, so the host answers "SYSTEM" there).
+
+`--window` does the same (`lxcon/lxlogon.h` is shared), without `--login`: the SYSTEM `lxagent` starts another as the user, which runs the
+program and does all the rest, and waits for it. A new logon belongs to session 0, whose desktop nobody sees, so the token
+is moved to the session of the screen first. Test: `tests/login.py DISK`.
 
 ### The window and `lxagent`
 
@@ -260,7 +264,12 @@ from there over the socket to `lxview`. `host/kagent.h` lists them.
   for it, and the driver tells the host once it is set. Windows does not store the size: it starts with the window's.
 - **Pointer.** The driver says that the hardware draws the pointer and passes its picture to the
   host; `lxview` makes it the Mac's own pointer over the window.
-- **Clipboard.** Text and pictures both ways, files only to Windows. `lxview` looks at the Mac's clipboard only while its window is in front.
+- **Clipboard.** Text, pictures and files both ways. `lxview` looks at the Mac's clipboard only while its window is in front.
+- **Files copied in Windows** are on a disk the Mac cannot read, so `lxagent` copies them to a temporary folder of the Mac
+  (`M:\Dropped\Copied\<n>\`), and the Mac's clipboard gets those. Up to 64 MB and 1000 files at once; more only when the user
+  leaves the window for another app, with Windows' own progress window; until that is done the Mac's clipboard is empty. Files
+  on `M:` are given as they are. The last four copies are kept while Windows runs, the last one after it, until a start more than a day later.
+  Not files inside a ZIP folder (they have no path). Test: `tests/files.py DISK`.
 - **Files** dropped or pasted appear at `M:\Dropped\<folder>\`, where they are on the Mac, not copies (`host/kshare.c`).
   Windows then reaches the folder of the file; when that is the home folder, Desktop, Documents, Downloads or a folder of the system, only the file itself.
 - **Clock.** Windows counts time with a counter that stops while the Mac sleeps. The host compares

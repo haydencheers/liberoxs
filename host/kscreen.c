@@ -291,13 +291,35 @@ void kscreen_from_agent(uint32_t type, const void *data, size_t bytes)
 		}
 		pthread_mutex_unlock(&later_lock);
 	}
-	if (sock >= 0) { to_view(type, data, bytes); return; }
+	char *files = NULL;
+	if (type == AGENT_FILES) {	/* where they are on the Mac */
+		const uint16_t *w = data;
+		size_t n = bytes / 2, have = 0;
+		char p[4096];
+		for (size_t i = 0, len; i < n && w[i]; i += len + 1) {
+			for (len = 0; i + len < n && w[i + len]; len++) ;
+			if (!kshare_mac(w + i, len, p, sizeof p)) continue;
+			char *more = realloc(files, have + strlen(p) + 1);
+			if (!more) break;
+			files = more;
+			strcpy(files + have, p);
+			have += strlen(p) + 1;
+		}
+		if (bytes && !have) { free(files); return; }
+		data = files;
+		bytes = have;
+	}
+	if (sock >= 0) { to_view(type, bytes ? data : "", bytes); free(files); return; }
 	/* no window: what a test looks for */
 	if (type == AGENT_TEXT) {
 		fprintf(stderr, "clipboard: Windows has %zu characters:", bytes / 2);
 		const uint16_t *w = data;
 		for (size_t i = 0; i < bytes / 2 && i < 200; i++) fprintf(stderr, w[i] >= 32 && w[i] < 127 ? "%c" : "<%x>", w[i]);
 		fprintf(stderr, "\n");
+	} else if (type == AGENT_FILES) {
+		fprintf(stderr, "clipboard: Windows has files%s\n", bytes ? ":" : ", not copied out yet");
+		for (const char *p = files; p && p < files + bytes; p += strlen(p) + 1) fprintf(stderr, "clipboard: file %s\n", p);
+		free(files);
 	} else if (type == AGENT_LINK) fprintf(stderr, "lxagent: a link: %.*s\n", (int)bytes, (const char *)data);
 	else if (type == AGENT_PICTURE) {
 		FILE *f = fopen("build/clipboard.bmp", "wb");
@@ -625,11 +647,11 @@ static void start_window(void)
 
 /*
  * LIBEROXS_SCRIPT: input for tests without a person, commands split by ';':
- *   wait SECONDS | move X Y | drag X Y X2 Y2 | click X Y | dclick X Y | rclick X Y | key CODE
+ *   wait SECONDS | until PATH (a Mac file is there) | move X Y | drag X Y X2 Y2 | click X Y | dclick X Y | rclick X Y | key CODE
  *   (a set-1 scan code, 0xE0xx extended) | ctrl LETTER | type TEXT | shot NAME (the screen
  *   into build/NAME.bmp) | clip TEXT, clipfile BMP, copy PATH (the Mac's clipboard) |
  *   drop PATH, open PATH (a Mac file) | size W H (the window's, in pixels) | layout KLID | ahead SECONDS (the clock) |
- *   shutdown | close (as if the window were). X and Y in screen pixels from the top left.
+ *   leave (the user turns to another Mac app) | shutdown | close (as if the window were). X and Y in screen pixels from the top left.
  */
 static void mouse_at(int x, int y, uint16_t buttons)
 {
@@ -650,6 +672,7 @@ static void *scripter(void *arg)
 		char name[200];
 		double secs;
 		if (sscanf(c, "wait %lf", &secs) == 1) usleep((useconds_t)(secs * 1e6));
+		else if (!strncmp(c, "until ", 6)) while (access(c + 6, F_OK)) usleep(50000);
 		else if (sscanf(c, "drag %d %d %d %d", &x, &y, &x2, &y2) == 4) {
 			mouse_at(x, y, 0); usleep(50000); mouse_at(x, y, 0x0001); usleep(50000);
 			for (int i = 1; i <= 20; i++) { mouse_at(x + (x2 - x) * i / 20, y + (y2 - y) * i / 20, 0); usleep(20000); }
@@ -699,6 +722,7 @@ static void *scripter(void *arg)
 		else if (sscanf(c, "ahead %d", &x) == 1) clock_ahead = x;
 		else if (!strncmp(c, "drop ", 5) || !strncmp(c, "open ", 5) || !strncmp(c, "copy ", 5))
 			paths_to_windows(c[0] == 'd' ? AGENT_DROP : c[0] == 'o' ? AGENT_OPEN : AGENT_FILES, c + 5, strlen(c + 5) + 1);
+		else if (!strncmp(c, "leave", 5)) to_windows(AGENT_WANT, "", 0);
 		else if (!strncmp(c, "shutdown", 8)) to_windows(AGENT_SHUTDOWN, "", 0);
 		else if (!strncmp(c, "close", 5)) close_down("the script closes the window");
 		else if (sscanf(c, "shot %199s", name) == 1) {

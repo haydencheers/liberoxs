@@ -111,7 +111,7 @@ tools/liberoxs --desktop           # the desktop, in a Mac window
 `--core` starts only what command-line programs need. Programs that use a Windows
 service get an error, and the disk is not checked for errors, so start without it now and then.
 
-A terminal runs as Windows' user, in their folder. If that user has a password it runs as SYSTEM; `--login` asks for the
+A terminal, or a program with `--window`, runs as Windows' user, in their folder. If that user has a password it runs as SYSTEM; in a terminal `--login` asks for the
 password and runs as them. `--system` always runs as SYSTEM.
 
 The first `--desktop` lets Windows set itself up, then opens LiberNT's own

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Who a terminal without a desktop runs as (lxcon.c, LogOn). tests/login.py DISK: works on a copy, whose user
+"""Who a terminal, and --window, without a desktop run as (lxcon.c, LogOn; lxagent.c, AsUser). tests/login.py DISK: works on a copy, whose user
 (Administrator, without a password) is given a made-up one here."""
 import os, pty, re, select, subprocess, sys, time
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -27,9 +27,20 @@ r = run('cmd /c whoami & reg add HKCU\\Software\\lxtest /v a /d kept /f & echo x
 r = run('cmd /c reg query HKCU\\Software\\lxtest /v a & type %USERPROFILE%\\f.txt & echo w> C:\\Windows\\t.txt && echo may-write'); check('settings and files are kept; may change Windows', 'kept' in r[1] and 'may-write' in r[1], r)
 r = run('cmd /c exit 9'); check('the exit code', r[0] == 9, r)
 r = run('cmd /c cd & echo core-runs', LIBEROXS_CORE='1'); check('core mode: no logon there, SYSTEM as ever', 'core-runs' in r[1] and 'System32' in r[1], r)
+def window(more='', **env):	# a program in a window: who it is, and whether keys reach it, so it is on the desktop that is seen
+    os.makedirs('build/login', exist_ok=True)
+    for f in ('who.txt',):
+        if os.path.exists('build/login/' + f): os.remove('build/login/' + f)
+    e = dict(os.environ, LIBEROXS_DISK=disk, LIBEROXS_DISK_KEEP='1', LIBEROXS_TIMEOUT='60', LIBEROXS_LOG='0', MallocNanoZone='0', LIBEROXS_SOUND='none', LIBEROXS_GUI='headless', LIBEROXS_SHARE='build/login',
+             LIBEROXS_SCRIPT='until build/login/who.txt; wait 5; type hello; wait 1; ctrl a; wait 0.5; ctrl c; wait 1.5; close', LIBEROXS_RUN='cmd /c "whoami > M:\\who.txt & start /wait notepad.exe"', **env)
+    r = subprocess.run(['build/kstart', OUT + '/ntos/ntoskrnl.exe', 'build/ntoskrnl-liberoxs.syms'], env=e, stdin=subprocess.DEVNULL, capture_output=True)
+    return open('build/login/who.txt').read().strip(), '5 characters:hello' in r.stderr.decode('utf-8', 'replace')
+r = window(); check('--window: the user, and it is seen', 'administrator' in r[0] and r[1], r)
+r = window(LIBEROXS_USER='system'); check('--window --system', 'system' in r[0] and r[1], r)
 PW = 'made-Up-%d' % os.getpid()
 r = run('cmd /c net user Administrator %s && reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v AutoAdminLogon /d 0 /f' % PW); check('(the test account gets a password)', r[0] == 0, r)
 r = run('whoami'); check('with a password: SYSTEM, nothing asked', 'system' in r[1] and 'Password' not in r[1], r)
+r = window(); check('--window, with a password: SYSTEM', 'system' in r[0] and r[1], r)
 r = run('whoami', [('Password for', PW + '\r')], LIBEROXS_USER='login'); check('--login, the right one', 'administrator' in r[1] and PW not in r[1], r)
 r = run('whoami', [('Password for', 'xx\x7f\x7f' + PW + '\r')], LIBEROXS_USER='login'); check('--login, with Backspace', 'administrator' in r[1], r)
 r = run('whoami', [('Password for', 'wrong\r')], LIBEROXS_USER='login'); check('--login, a wrong one: nothing runs', r[0] == 1 and 'did not accept' in r[1] and 'administrator' not in r[1], r)

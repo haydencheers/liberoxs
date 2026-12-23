@@ -45,7 +45,7 @@ system drive](docs/first-desktop.png)
 - The window behaves like a Mac app's: resize it or make it fill the screen, and Windows' screen
   takes its exact size. It has a Dock icon and a menu bar, the Mac draws the pointer, and
   closing it (or Cmd+Q) shuts Windows down properly. Restart starts Windows again.
-- Copy and paste text and pictures both ways, and files from the Finder into Windows
+- Copy and paste text, pictures and files both ways
   (`--no-clipboard` keeps the two apart). Drop files on the window to copy them into Windows or
   open them in a program. Web addresses open in the Mac's browser until Windows has one of its own.
 - Windows' keyboard layout follows the Mac's, for about 60 layouts.
@@ -73,8 +73,8 @@ system drive](docs/first-desktop.png)
 - Intel (x64 and x86) Windows programs, beyond a few: Python 3.15 (with a
   window), Java 21 and the Go compiler run (x64). They compute at close to full
   speed; a tiny one starts in 0.05 s (x64) or 0.11–0.14 s (x86). No real x86 (32-bit) software has been tried.
-- A user for `--window` without a desktop: that program runs as SYSTEM. Terminals run as Windows' user, or as
-  SYSTEM when that user has a password (`--login` asks for it) and before the desktop's first start.
+- Without a desktop, terminals and `--window` run as Windows' user, but as SYSTEM when that user has a password
+  (`--login` asks for it, in terminals only) and before the desktop's first start.
 - Each Windows program's windows as Mac windows of their own: the desktop is
   one Mac window.
 - A rare hang during start-up was found and fixed on 22 Dec 2026. Too few runs

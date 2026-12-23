@@ -21,12 +21,16 @@
  * where they are on the Mac, not copied. Windows then reaches that folder,
  * as the program needs to save; but only the file itself when it lies in the
  * home folder, Desktop, Documents, Downloads or a folder of the system.
+ * Files copied in Windows go to \Dropped\Copied\<number>\, a temporary folder of the Mac (kshare_out).
  */
 #include <dirent.h>
+#include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <removefile.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,13 +96,42 @@ static struct given given[GIVEN];
 static int givens;
 static char scratch[PATH_MAX];	/* an empty folder: Dropped, and one in it for each, so that they are listed */
 
+/* files copied in Windows, for the Mac's clipboard: a folder for each time, the last few kept */
+static char copied[PATH_MAX];
+static unsigned copies;
+#define COPIES 4
+
 static void remove_scratch(void)
 {
 	char p[PATH_MAX + 300];
+	/* the last ones may still be on the Mac's clipboard: a later start removes them (old_copies) */
+	for (unsigned i = copies > COPIES ? copies - COPIES : 1; copied[0] && i < copies; i++) {
+		snprintf(p, sizeof p, "%s/%u", copied, i);
+		removefile(p, NULL, REMOVEFILE_RECURSIVE);
+	}
+	if (copied[0]) rmdir(copied);
 	for (int i = 0; i < givens; i++) { snprintf(p, sizeof p, "%s/Dropped/%s", scratch, given[i].name); rmdir(p); }
 	snprintf(p, sizeof p, "%s/Dropped", scratch);
 	rmdir(p);
 	rmdir(scratch);
+}
+
+#define COPIED "liberoxs-copied-"
+
+/* what earlier runs left for the Mac's clipboard, a day later */
+static void old_copies(const char *tmp)
+{
+	DIR *d = opendir(tmp);
+	struct dirent *e;
+	while (d && (e = readdir(d))) {
+		char p[PATH_MAX];
+		struct stat st;
+		int pid;
+		if (sscanf(e->d_name, COPIED "%d-", &pid) != 1 || pid <= 0 || !kill(pid, 0) || errno != ESRCH) continue;
+		if (snprintf(p, sizeof p, "%s/%s", tmp, e->d_name) >= (int)sizeof p || lstat(p, &st)) continue;
+		if (S_ISDIR(st.st_mode) && st.st_uid == getuid() && time(NULL) - st.st_mtime > 86400) removefile(p, NULL, REMOVEFILE_RECURSIVE);
+	}
+	if (d) closedir(d);
 }
 
 static int make_scratch(void)
@@ -109,6 +142,10 @@ static int make_scratch(void)
 	if (!mkdtemp(t) || !realpath(t, scratch)) return 0;
 	snprintf(p, sizeof p, "%s/Dropped", scratch);
 	mkdir(p, 0700);
+	old_copies(tmp && *tmp ? tmp : "/private/tmp");
+	snprintf(t, sizeof t, "%s/" COPIED "%d-XXXXXX", tmp && *tmp ? tmp : "/private/tmp", (int)getpid());
+	if (mkdtemp(t) && realpath(t, copied)) given[givens++] = (struct given){ .name = "Copied", .path = copied };	/* not listed in \Dropped */
+	else copied[0] = 0;
 	atexit(remove_scratch);
 	return 1;
 }
@@ -473,6 +510,31 @@ size_t kshare_path(const char *mac, uint16_t *w, size_t room)
 	pthread_mutex_unlock(&one);
 	kcpu_devices(0);
 	return got;
+}
+
+int kshare_letter(void) { return copied[0] ? letter : 0; }
+
+size_t kshare_out(uint16_t *w, size_t room)
+{
+	char p[PATH_MAX + 16];
+	if (!copied[0]) return 0;
+	snprintf(p, sizeof p, "%s/%u", copied, ++copies);
+	if (mkdir(p, 0700)) return 0;
+	if (copies > COPIES) {
+		char *old;
+		if (asprintf(&old, "%s/%u", copied, copies - COPIES) > 0)
+			dispatch_async(dispatch_get_global_queue(0, 0), ^{ removefile(old, NULL, REMOVEFILE_RECURSIVE); free(old); });
+	}
+	snprintf(p, sizeof p, "/%u", copies);
+	return windows_path("/Dropped/Copied", p, w, room);
+}
+
+int kshare_mac(const uint16_t *w, size_t n, char *mac, size_t room)
+{
+	struct stat st;
+	if (!root_len || n < 4 || n > NAME_CHARS || (w[0] & ~0x20) != letter || w[1] != ':' || w[2] != '\\') return 0;
+	if (!mac_path(w + 2, (unsigned)(n - 2) * 2, mac, room) || strlen(mac) <= base_len) return 0;
+	return !lstat(mac, &st) && !S_ISLNK(st.st_mode) && parent_inside(mac);
 }
 
 void kshare_call(uint64_t req)

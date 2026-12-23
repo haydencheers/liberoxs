@@ -785,7 +785,16 @@ Terminals without a desktop run as Windows' user [V]; how in `architecture.md`, 
 and files kept, exit codes, core mode, an account with a password (made up, on a copy) with `--login` right, wrong and given up.
 After both: `tests/terms.py` 0 failures with and without a desktop and on an updated older disk, 48 starts of 48, Intel 0 failures,
 `kernel32_apitest` 321 of 330 clean as before, two minutes of soak without an error. Firefox (2 minutes, 0 wrong) ran after the idle work, before the terminal work.
-Left: `--window` without a desktop still runs its program as SYSTEM.
+
+### 24 Dec 2026: `--window` as the user, and files from Windows to the Mac
+
+Done [V]: `--window` without a desktop runs as Windows' user, on the desktop that is seen (`tests/login.py`). Terminals had the same fault
+from this morning, unseen there: their windows went to session 0. Files copied in Windows reach the Mac's clipboard (`tests/files.py`, 0 failures
+on a `C:` and an older `X:` disk; Ctrl+C in Explorer; 600 MB through the real window to a clipboard for tests). Not tried: pasting in the Finder by hand.
+A program that ran with `--window` before has its settings in SYSTEM's profile, and starts anew in the user's: Firefox shows its welcome page.
+After it: `tests/terms.py` twice, Intel, two minutes of soak, two minutes of Firefox (0 wrong), 36 starts of 36.
+`kernel32_apitest`: 320 of 330 clean. It was so before too: the 321 noted above missed `ProcessorFeatures`, whose text the terminal had split;
+it wants three registers of the kernel's (`SCTLR_EL1`, `MAIR_EL1`, `ID_AA64DFR0_EL1`) that a kernel in a Mac process does not have.
 
 ### 24 Dec 2026: environments by name
 
@@ -905,7 +914,7 @@ runs through FEX in the VM.
 |---|---|---|---|---|
 | 7.1 | Network through the host (as linoxs) | Claude | R4 | done [V]: lxnet + libslirp; faster downloads (one-by-one accesses) and port forwarding to do |
 | 7.2 | Sound to Core Audio (as linoxs) | Claude | R6 | done [V] 23 Dec 2026: `lxaudio` + `ksound.c` + `lxsound`; the microphone to do |
-| 7.3 | Clipboard with macOS | Claude | R6 | done [V] 24 Dec 2026: text and pictures both ways, files from the Finder; files from Windows to the Mac to do |
+| 7.3 | Clipboard with macOS | Claude | R6 | done [V] 24 Dec 2026: text and pictures both ways, files both ways |
 | 7.4 | Dock and menu bar for Windows programs | Claude | R6 | the desktop's window has them (24 Dec 2026); each program its own: with 6.3 |
 | 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | done [V] 23 Dec 2026: `tools/bench.sh`, `performance.md` |
 | 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | under way (23 Dec 2026, see above): taking turns in the kernel gains too little; design C works: 2 and 4 processors (`LIBEROXS_CPUS`), 2 are the default |

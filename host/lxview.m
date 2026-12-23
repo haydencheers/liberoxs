@@ -121,9 +121,28 @@ static void look_at_board(void)
 	if (d) send_message(AGENT_PICTURE, d);
 }
 
+static int awaited;		/* Windows has files for the clipboard and copies them out when the user leaves the window */
+
+static void files_to_board(NSData *data)
+{
+	NSMutableArray<NSURL *> *files = [NSMutableArray new];
+	const char *p = data.bytes, *end = p + data.length;
+	for (; p < end; p += strnlen(p, (size_t)(end - p)) + 1) {
+		NSString *path = [NSFileManager.defaultManager stringWithFileSystemRepresentation:p length:strnlen(p, (size_t)(end - p))];
+		if (path.length) [files addObject:[NSURL fileURLWithPath:path]];
+	}
+	if (awaited && board.changeCount != seen) { awaited = 0; return; }	/* something newer was copied on the Mac meanwhile */
+	awaited = !files.count;
+	[board clearContents];	/* with none yet: not what was there before */
+	if (files.count) [board writeObjects:files];
+	seen = board.changeCount;
+}
+
 static void to_board(uint32_t type, NSData *data)
 {
 	if (!board) return;
+	if (type == AGENT_FILES) { files_to_board(data); return; }
+	awaited = 0;
 	if (type == AGENT_TEXT) {
 		NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF16LittleEndianStringEncoding];
 		if (!text) return;
@@ -480,7 +499,7 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 
 - (void)message:(uint32_t)type data:(NSData *)d
 {
-	if (type == AGENT_TEXT || type == AGENT_PICTURE) to_board(type, d);
+	if (type == AGENT_TEXT || type == AGENT_PICTURE || type == AGENT_FILES) to_board(type, d);
 	else if (type == AGENT_LINK) {
 		NSURL *u = [NSURL URLWithString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @""];
 		if ([@[ @"http", @"https" ] containsObject:u.scheme.lowercaseString ?: @""]) [NSWorkspace.sharedWorkspace openURL:u];
@@ -558,6 +577,10 @@ static int32_t asked_w, asked_h;
 			else if ([w[1] isEqual:@"text"] && w.count == 3 && board != NSPasteboard.generalPasteboard) {
 				[board clearContents];
 				[board setString:w[2] forType:NSPasteboardTypeString];
+			} else if ([w[1] isEqual:@"leave"]) send_message(AGENT_WANT, NSData.data);
+			else if ([w[1] isEqual:@"files"] && board != NSPasteboard.generalPasteboard) {	/* as the Finder sees it when it pastes */
+				for (NSURL *u in [board readObjectsForClasses:@[ NSURL.class ] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }])
+					fprintf(stderr, "lxview: file %s, %llu bytes\n", u.path.UTF8String, [NSFileManager.defaultManager attributesOfItemAtPath:u.path error:nil].fileSize);
 			} else if ([w[1] isEqual:@"snap"] && w.count == 3) {
 				NSSize v = self.view.bounds.size, c = self.view.pointer.image.size;
 				fprintf(stderr, "lxview: view %gx%g points, screen %zux%zu, follows %d, front %d, pointer %gx%g, clipboard \"%s\"\n", v.width, v.height, width, height,
@@ -590,6 +613,7 @@ static int32_t asked_w, asked_h;
 
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls { (void)app; send_paths(AGENT_OPEN, urls); }
 - (void)applicationDidBecomeActive:(NSNotification *)note { (void)note; look_at_board(); }
+- (void)applicationDidResignActive:(NSNotification *)note { (void)note; if (awaited) send_message(AGENT_WANT, NSData.data); }
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; release_keys(); }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { (void)app; return YES; }
 @end

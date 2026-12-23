@@ -10,6 +10,8 @@
  *            x0 = -1: the buffer's pages are not there: touch them and call again
  *   x0 = 17  give: x2 bytes at x1, more of a message of kind x3; x4 = 1: this was the last of it.
  *            x0 = 1, or 0: as -1 above
+ *   x0 = 20  a new Mac folder for files copied in Windows: its path there, UTF-16, into x1 (x2 bytes); x0 = its bytes,
+ *            0: files do not go to the Mac, -1 as above. With x2 = 0: x0 = the letter of the drive with the Mac's files, or 0
  *   x0 = 19  the program of `--window` and all windows are gone; its exit code is x1
  *   x0 = 18  the screen will be x1 by x2 pixels next: the display driver offers that size (kscreen.c)
  */
@@ -21,6 +23,7 @@
 #include "kagent.h"
 #include "kmem.h"
 #include "kscreen.h"
+#include "kshare.h"
 #include "kterm.h"
 
 struct message { struct message *next; uint32_t type; size_t bytes, taken; uint8_t data[]; };
@@ -90,6 +93,18 @@ int kagent_call(uint64_t *x)
 			in = NULL;
 			have = 0;
 		}
+		return 1;
+	}
+	case 20: {
+		const char *off = getenv("LIBEROXS_CLIPBOARD");
+		uint16_t w[200];
+		if (off && !strcmp(off, "0")) { x[0] = 0; return 1; }
+		if (!n) { x[0] = (uint64_t)kshare_letter(); return 1; }
+		memset(w, 0, sizeof w);
+		if (n < sizeof w || !km_rw(va, w, sizeof w, 1)) { x[0] = (uint64_t)-1; return 1; }	/* are its pages there? */
+		size_t got = kshare_out(w, 200);
+		if (got) km_rw(va, w, got * 2, 1);
+		x[0] = got * 2;
 		return 1;
 	}
 	case 19:

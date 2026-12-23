@@ -19,6 +19,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <winternl.h>
+#include "../lxcon/lxlogon.h"
 
 NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes);
 
@@ -27,6 +28,8 @@ NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTE
 #define HOST_GIVE    17
 #define HOST_SCREEN  18
 #define HOST_END     19
+#define HOST_FOLDER  20
+#define HOST_USER    38
 
 /* kinds of message: host/kagent.h */
 #define AGENT_TEXT    1
@@ -41,6 +44,7 @@ NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTE
 #define AGENT_SHUTDOWN 10
 #define AGENT_TERMINAL 11
 #define AGENT_RUN     12
+#define AGENT_WANT    13
 
 #define PIECE 65536
 
@@ -189,6 +193,238 @@ static void PictureFromMac(const BYTE *bmp, SIZE_T bytes)
     SetClipboard(CF_DIB, data);
 }
 
+/*
+ * Files copied in Windows. The Mac cannot read Windows' disk, so they are copied to a
+ * folder of the Mac (HOST_FOLDER), and those are what its clipboard gets. A few small
+ * ones at once; more when the user turns to the Mac (AGENT_WANT), with Windows' own
+ * window for the progress: most copies stay within Windows, and need none of this.
+ */
+#define SMALL_BYTES (64u << 20)
+#define SMALL_FILES 1000
+#define WM_COPIED (WM_APP + 1)
+
+typedef struct
+{
+    LONG number;        /* which copy: a later one makes this one stale */
+    BOOL shown;         /* with a window, however large */
+    WCHAR *files;       /* each with a 0, and one more */
+    WCHAR *result;      /* the same on the Mac's drive, or NULL */
+    SIZE_T characters;  /* of result */
+} JOB;
+
+static LONG CopyNumber;
+static WCHAR *Waiting;  /* files to copy out when the Mac wants them */
+static BOOL Wanted;     /* it does already */
+
+static BOOL IsSmall(const WCHAR *path, ULONG64 *bytes, ULONG *files)
+{
+    WCHAR *inside;
+    WIN32_FIND_DATAW found;
+    HANDLE find = FindFirstFileW(path, &found);
+    BOOL fits = TRUE;
+
+    if (find == INVALID_HANDLE_VALUE)
+        return TRUE;
+    FindClose(find);
+    *bytes += ((ULONG64)found.nFileSizeHigh << 32) + found.nFileSizeLow;
+    if (++*files > SMALL_FILES || *bytes > SMALL_BYTES)
+        return FALSE;
+    if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return TRUE;
+    inside = HeapAlloc(GetProcessHeap(), 0, (lstrlenW(path) + MAX_PATH + 2) * sizeof(WCHAR));
+    if (!inside)
+        return FALSE;
+    wsprintfW(inside, L"%s\\*", path);
+    find = FindFirstFileW(inside, &found);
+    if (find != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (!lstrcmpW(found.cFileName, L".") || !lstrcmpW(found.cFileName, L".."))
+                continue;
+            lstrcpyW(inside + lstrlenW(path) + 1, found.cFileName);
+            fits = IsSmall(inside, bytes, files);
+        } while (fits && FindNextFileW(find, &found));
+        FindClose(find);
+    }
+    HeapFree(GetProcessHeap(), 0, inside);
+    return fits;
+}
+
+static BOOL AllSmall(const WCHAR *files)
+{
+    ULONG64 bytes = 0;
+    ULONG count = 0;
+
+    for (; *files; files += lstrlenW(files) + 1)
+        if (!IsSmall(files, &bytes, &count))
+            return FALSE;
+    return TRUE;
+}
+
+/* what lies in the folder now, as a list */
+static void ListFolder(const WCHAR *folder, JOB *job)
+{
+    WCHAR pattern[256];
+    WIN32_FIND_DATAW found;
+    HANDLE find;
+    SIZE_T room = 0, need;
+
+    wsprintfW(pattern, L"%s\\*", folder);
+    find = FindFirstFileW(pattern, &found);
+    if (find == INVALID_HANDLE_VALUE)
+        return;
+    do
+    {
+        if (!lstrcmpW(found.cFileName, L".") || !lstrcmpW(found.cFileName, L".."))
+            continue;
+        need = job->characters + lstrlenW(folder) + lstrlenW(found.cFileName) + 3;
+        if (need > room)
+        {
+            WCHAR *more;
+
+            room = need * 2;
+            more = job->result ? HeapReAlloc(GetProcessHeap(), 0, job->result, room * sizeof(WCHAR))
+                               : HeapAlloc(GetProcessHeap(), 0, room * sizeof(WCHAR));
+            if (!more)
+                break;
+            job->result = more;
+        }
+        lstrcpyW(job->result + job->characters, folder);
+        lstrcatW(job->result + job->characters, L"\\");
+        lstrcatW(job->result + job->characters, found.cFileName);
+        job->characters += lstrlenW(job->result + job->characters) + 1;
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+}
+
+static DWORD WINAPI CopyOut(PVOID given)
+{
+    JOB *job = given;
+    static __declspec(align(4096)) WCHAR page[2][2048];    /* the host writes it: quiet and shown may run together */
+    WCHAR *folder = page[job->shown];
+    SHFILEOPSTRUCTW copy = { 0 };
+    LONG64 got = 0;
+
+    OleInitialize(NULL);
+    if (job->shown || AllSmall(job->files))
+    {
+        do
+            ZeroMemory(page[job->shown], sizeof(page[0]));
+        while ((got = host(HOST_FOLDER, (ULONG64)folder, 1024, 0, 0, NULL, NULL)) < 0);
+    }
+    if (got > 0)
+    {
+        copy.wFunc = FO_COPY;
+        copy.pFrom = job->files;
+        copy.pTo = folder;      /* two 0s after it: the page was empty */
+        copy.fFlags = FOF_RENAMEONCOLLISION | FOF_NOCONFIRMMKDIR;
+        if (!job->shown)
+            copy.fFlags |= FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI;
+        if (!SHFileOperationW(&copy) && !copy.fAnyOperationsAborted)
+            ListFolder(folder, job);
+    }
+    OleUninitialize();
+    PostMessageW(Window, WM_COPIED, 0, (LPARAM)job);
+    return 0;
+}
+
+static void StartCopy(WCHAR *files, BOOL shown)
+{
+    JOB *job = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*job));
+    HANDLE thread;
+
+    if (job)
+    {
+        job->number = CopyNumber;
+        job->shown = shown;
+        job->files = files;
+        thread = CreateThread(NULL, 0, CopyOut, job, 0, NULL);
+        if (thread)
+        {
+            CloseHandle(thread);
+            return;
+        }
+        HeapFree(GetProcessHeap(), 0, job);
+    }
+    HeapFree(GetProcessHeap(), 0, files);
+}
+
+/* the last copy counts, whatever it is */
+static void ForgetFiles(void)
+{
+    CopyNumber++;
+    Wanted = FALSE;
+    if (Waiting)
+        HeapFree(GetProcessHeap(), 0, Waiting);
+    Waiting = NULL;
+}
+
+static void MacWantsFiles(void)
+{
+    WCHAR *files = Waiting;
+
+    Wanted = TRUE;
+    Waiting = NULL;
+    if (files)
+        StartCopy(files, TRUE);
+}
+
+static void Copied(JOB *job)
+{
+    if (job->number == CopyNumber && job->result)
+        Give(AGENT_FILES, job->result, job->characters * sizeof(WCHAR));
+    else if (job->number == CopyNumber && !job->shown)
+    {
+        /* too much to do unasked, or one could not be read: later, with a window that says so */
+        Give(AGENT_FILES, L"", 0);
+        Waiting = job->files;
+        job->files = NULL;
+        if (Wanted)
+            MacWantsFiles();
+    }
+    if (job->files)
+        HeapFree(GetProcessHeap(), 0, job->files);
+    if (job->result)
+        HeapFree(GetProcessHeap(), 0, job->result);
+    HeapFree(GetProcessHeap(), 0, job);
+}
+
+/* the clipboard is open and has files */
+static void FilesToMac(HDROP drop)
+{
+    WCHAR letter = (WCHAR)host(HOST_FOLDER, 0, 0, 0, 0, NULL, NULL), *files;
+    UINT count = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0), i;
+    SIZE_T room = 1, at = 0;
+    BOOL there = TRUE;
+
+    if (!letter || !count)
+        return;
+    for (i = 0; i < count; i++)
+        room += DragQueryFileW(drop, i, NULL, 0) + 1;
+    files = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, room * sizeof(WCHAR));
+    if (!files)
+        return;
+    for (i = 0; i < count; i++)
+    {
+        UINT length = DragQueryFileW(drop, i, files + at, (UINT)(room - at));
+
+        if (!length)
+            continue;
+        if ((files[at] & ~0x20) != letter)
+            there = FALSE;
+        at += length + 1;
+    }
+    if (there)
+    {
+        /* they are the Mac's own: nothing to copy */
+        Give(AGENT_FILES, files, at * sizeof(WCHAR));
+        HeapFree(GetProcessHeap(), 0, files);
+    }
+    else
+        StartCopy(files, FALSE);
+}
+
 /* something was copied in Windows */
 static void ClipboardToMac(void)
 {
@@ -197,13 +433,16 @@ static void ClipboardToMac(void)
     SIZE_T bytes = 0;
     ULONG kind = 0;
 
+    ForgetFiles();
     if (GetClipboardSequenceNumber() == OwnChange)
         return;
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && !IsClipboardFormatAvailable(CF_DIB))
+    if (!IsClipboardFormatAvailable(CF_HDROP) && !IsClipboardFormatAvailable(CF_UNICODETEXT) && !IsClipboardFormatAvailable(CF_DIB))
         return;
     if (!OpenClipboardSoon())
         return;
-    if ((data = GetClipboardData(CF_UNICODETEXT)) != NULL)
+    if ((data = GetClipboardData(CF_HDROP)) != NULL)
+        FilesToMac(data);
+    else if ((data = GetClipboardData(CF_UNICODETEXT)) != NULL)
     {
         const WCHAR *text = GlobalLock(data);
         SIZE_T most = GlobalSize(data) / sizeof(WCHAR), i, n = 0;
@@ -576,6 +815,9 @@ static void FromMac(void)
             case AGENT_RUN:
                 Start((WCHAR *)message);
                 break;
+            case AGENT_WANT:
+                MacWantsFiles();
+                break;
             case AGENT_SHUTDOWN:
                 ShutDown();
                 break;
@@ -589,6 +831,11 @@ static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPAR
     if (message == WM_CLIPBOARDUPDATE)
     {
         ClipboardToMac();
+        return 0;
+    }
+    if (message == WM_COPIED)
+    {
+        Copied((JOB *)lParam);
         return 0;
     }
     if (message == WM_TIMER && wParam == TIMER_SIZE)
@@ -623,6 +870,39 @@ static HANDLE RunCommand(void)
     return process.hProcess;
 }
 
+/*
+ * -r as SYSTEM: winlogon started this before any logon. If Windows would log its user on
+ * without asking, an lxagent of theirs does it all instead, and this one only waits:
+ * then the program, its files and settings and the clipboard are one user's.
+ */
+static BOOL AsUser(DWORD *code)
+{
+    WCHAR name[257], domain[257], secret[257], command[MAX_PATH + 8];
+    STARTUPINFOW startup = { sizeof(startup) };
+    PROCESS_INFORMATION process;
+    BOOL automatic;
+
+    if (host(HOST_USER, 0, 0, 0, 0, NULL, NULL) != 0 || !IsSystem())
+        return FALSE;
+    if (!WindowsUser(name, domain, secret, &automatic) || !automatic || !LogOnAs(name, domain, secret))
+        return FALSE;
+    command[0] = L'"';
+    GetModuleFileNameW(NULL, command + 1, MAX_PATH);
+    lstrcatW(command, L"\" -r");
+    startup.lpDesktop = (LPWSTR)L"WinSta0\\Default";
+    if (!StartAsUser(command, 0, &startup, &process))
+    {
+        LogOff();
+        return FALSE;
+    }
+    CloseHandle(process.hThread);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    GetExitCodeProcess(process.hProcess, code);
+    CloseHandle(process.hProcess);
+    LogOff();
+    return TRUE;
+}
+
 static BOOL CALLBACK FindVisible(HWND window, LPARAM found)
 {
     RECT place;
@@ -654,6 +934,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, in
         OpenOnMac(arguments + 2);
         return 0;
     }
+    if (run && AsUser(&code))
+        return (int)code;
     RtlInitUnicodeString(&name, L"\\LiberoxsHost");
     InitializeObjectAttributes(&attributes, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
     if (!Piece || !NT_SUCCESS(NtOpenEvent(&wait[0], SYNCHRONIZE, &attributes)))
@@ -708,6 +990,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, in
 
             EnumWindows(FindVisible, (LPARAM)&found);
             empty = found ? 0 : empty + 1;
+            if (empty == 4)
+                RegFlushKey(HKEY_CURRENT_USER);
             if (empty >= 4 && host(HOST_END, code, 0, 0, 0, NULL, NULL) != 1)    /* 1: Mac terminals still use this Windows */
                 break;
         }

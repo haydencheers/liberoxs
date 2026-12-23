@@ -15,10 +15,12 @@ enum {
 	AGENT_HELLO = 6,	/* to the Mac: lxagent has started */
 	AGENT_LAYOUT = 7,	/* to Windows: the keyboard's layout, a Windows layout number (KLID), 32 bits */
 	AGENT_DROP = 8,		/* to Windows: files dropped where the pointer is: their paths, UTF-16, each with a 0 */
-	AGENT_FILES = 9,	/* to Windows: files copied in the Finder, for the clipboard: as above */
+	AGENT_FILES = 9,	/* both ways: files copied, for the clipboard: as above, each side's own paths (to lxview: UTF-8);
+				 * from Windows with none: there are some, large, not copied out yet */
 	AGENT_SHUTDOWN = 10,	/* to Windows: shut down, as from the Start menu */
 	AGENT_TERMINAL = 11,	/* to Windows: start lxcon for this terminal, a 32-bit number (kterm.c) */
 	AGENT_RUN = 12,		/* to Windows: a program to start on the desktop: its command line, UTF-16 */
+	AGENT_WANT = 13,	/* to Windows: the user turns to the Mac: files of the clipboard are needed now */
 	/* between kstart and lxview only */
 	VIEW_POINTER = 20,	/* the pointer: five 32-bit numbers (visible, width, height, the point's x, y), then its pixels, B G R A */
 	VIEW_PATHS = 21,	/* from lxview: files: a byte (AGENT_OPEN, AGENT_DROP or AGENT_FILES), then Mac paths, UTF-8, each with a 0 */

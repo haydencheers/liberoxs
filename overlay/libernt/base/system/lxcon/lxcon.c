@@ -19,8 +19,8 @@
 
 #include <windows.h>
 #include <winreg.h>
-#include <userenv.h>
 #include <winternl.h>
+#include "lxlogon.h"
 
 #define HOST_CORE    6
 #define HOST_WRITE   33
@@ -158,39 +158,6 @@ static void MakeDesktop(void)
 #define USER_SYSTEM 1
 #define USER_LOGIN  2
 
-static HANDLE Token, Profile;
-static LPVOID Environment;
-static WCHAR Home[MAX_PATH];
-
-static BOOL IsSystem(void)
-{
-    BYTE user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    HANDLE token;
-    DWORD length;
-    BOOL result;
-
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-        return FALSE;
-    result = GetTokenInformation(token, TokenUser, user, sizeof(user), &length) &&
-             IsWellKnownSid(((TOKEN_USER *)user)->User.Sid, WinLocalSystemSid);
-    CloseHandle(token);
-    return result;
-}
-
-static BOOL WinlogonValue(LPCWSTR name, WCHAR *value, DWORD characters)
-{
-    DWORD type, bytes = (characters - 1) * sizeof(WCHAR);
-    HKEY key;
-    LONG status;
-
-    ZeroMemory(value, characters * sizeof(WCHAR));
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", 0, KEY_READ, &key))
-        return FALSE;
-    status = RegQueryValueExW(key, name, NULL, &type, (BYTE *)value, &bytes);
-    RegCloseKey(key);
-    return !status && type == REG_SZ && value[0];
-}
-
 /* a line typed at the terminal, not shown; FALSE: given up */
 static BOOL TypeSecret(HANDLE event, WCHAR *text, int characters)
 {
@@ -233,78 +200,21 @@ static BOOL TypeSecret(HANDLE event, WCHAR *text, int characters)
     }
 }
 
-/* the user's programs may use the session's screen and keyboard as SYSTEM's do */
-static void ShareObject(HANDLE object, PSID sid, ACCESS_MASK mask, BOOL (WINAPI *get)(HANDLE, PSECURITY_INFORMATION, PSECURITY_DESCRIPTOR, DWORD, LPDWORD),
-                        BOOL (WINAPI *set)(HANDLE, PSECURITY_INFORMATION, PSECURITY_DESCRIPTOR))
-{
-    SECURITY_INFORMATION which = DACL_SECURITY_INFORMATION;
-    SECURITY_DESCRIPTOR descriptor;
-    BYTE old[4096];
-    ACL_SIZE_INFORMATION size = { 0 };
-    BOOL present = FALSE, defaulted;
-    PACL dacl = NULL, wider;
-    DWORD length;
-    LPVOID ace;
-
-    if (!object || !get(object, &which, old, sizeof(old), &length) ||
-        !GetSecurityDescriptorDacl(old, &present, &dacl, &defaulted) || !present || !dacl ||
-        !GetAclInformation(dacl, &size, sizeof(size), AclSizeInformation))
-        return;     /* no list: open to all */
-    length = size.AclBytesInUse + sizeof(ACCESS_ALLOWED_ACE) + GetLengthSid(sid);
-    wider = HeapAlloc(GetProcessHeap(), 0, length);
-    if (!wider)
-        return;
-    InitializeAcl(wider, length, ACL_REVISION);
-    if ((!size.AceCount || (GetAce(dacl, 0, &ace) &&
-                            AddAce(wider, ACL_REVISION, MAXDWORD, ace, size.AclBytesInUse - sizeof(ACL)))) &&
-        AddAccessAllowedAceEx(wider, ACL_REVISION, 0, mask, sid) &&
-        InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) &&
-        SetSecurityDescriptorDacl(&descriptor, TRUE, wider, FALSE))
-        set(object, &which, &descriptor);
-    HeapFree(GetProcessHeap(), 0, wider);
-}
-
-static void ShareDesktop(void)
-{
-    typedef HANDLE (WINAPI *StationFn)(void);
-    typedef HANDLE (WINAPI *DesktopFn)(DWORD);
-    BYTE user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    HMODULE user32 = LoadLibraryW(L"user32.dll");
-    PVOID get, set;
-    DWORD length;
-
-    if (!user32 || !GetTokenInformation(Token, TokenUser, user, sizeof(user), &length))
-        return;
-    get = (PVOID)GetProcAddress(user32, "GetUserObjectSecurity");
-    set = (PVOID)GetProcAddress(user32, "SetUserObjectSecurity");
-    ShareObject(((StationFn)(PVOID)GetProcAddress(user32, "GetProcessWindowStation"))(), ((TOKEN_USER *)user)->User.Sid, 0x000F037F, get, set);
-    ShareObject(((DesktopFn)(PVOID)GetProcAddress(user32, "GetThreadDesktop"))(GetCurrentThreadId()), ((TOKEN_USER *)user)->User.Sid, 0x000F01FF, get, set);
-}
-
 /* FALSE: say why and do not start the program */
 static BOOL LogOn(HANDLE event, BOOL interactive)
 {
-    typedef BOOL (WINAPI *LoadFn)(HANDLE, PROFILEINFOW *);
-    typedef BOOL (WINAPI *BlockFn)(LPVOID *, HANDLE, BOOL);
-    typedef BOOL (WINAPI *HomeFn)(HANDLE, LPWSTR, LPDWORD);
-    WCHAR name[257], domain[257], secret[257], automatic[8];
-    PROFILEINFOW profile = { sizeof(profile), PI_NOUI };
+    WCHAR name[257], domain[257], secret[257];
     LONG64 who = host(HOST_USER, 0, 0, NULL);
-    DWORD length = MAX_PATH;
-    HMODULE userenv;
     BOOL ok;
 
     if ((who != 0 && who != USER_LOGIN) || !IsSystem())
         return TRUE;
-    if (!WinlogonValue(L"DefaultUserName", name, ARRAYSIZE(name)))
+    if (!WindowsUser(name, domain, secret, &ok))
     {
         if (who == USER_LOGIN)
             say("lxcon: this Windows has no user yet; open its desktop once (--desktop)\r\n");
         return who != USER_LOGIN;
     }
-    if (!WinlogonValue(L"DefaultDomainName", domain, ARRAYSIZE(domain)))
-        lstrcpyW(domain, L".");
-    ok = WinlogonValue(L"AutoAdminLogon", automatic, ARRAYSIZE(automatic)) && automatic[0] == L'1';
     if (who == USER_LOGIN && !ok)
     {
         char text[800];
@@ -325,44 +235,15 @@ static BOOL LogOn(HANDLE event, BOOL interactive)
             say("lxcon: this terminal is SYSTEM's: Windows' user has a password (--login asks for it)\r\n");
         return TRUE;
     }
-    else
-        WinlogonValue(L"DefaultPassword", secret, ARRAYSIZE(secret));
-    ok = LogonUserW(name, domain, secret, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &Token);
-    SecureZeroMemory(secret, sizeof(secret));
-    if (!ok)
+    if (!LogOnAs(name, domain, secret))
     {
-        Token = NULL;
         if (who == USER_LOGIN)
             say("lxcon: Windows did not accept that\r\n");
         else if (interactive)
             say("lxcon: this terminal is SYSTEM's: Windows could not log its user on\r\n");
         return who != USER_LOGIN;
     }
-    ShareDesktop();
-    userenv = LoadLibraryW(L"userenv.dll");
-    if (!userenv)
-        return TRUE;
-    profile.lpUserName = name;
-    if (((LoadFn)(PVOID)GetProcAddress(userenv, "LoadUserProfileW"))(Token, &profile))
-        Profile = profile.hProfile;
-    if (!((BlockFn)(PVOID)GetProcAddress(userenv, "CreateEnvironmentBlock"))(&Environment, Token, FALSE))
-        Environment = NULL;
-    if (!((HomeFn)(PVOID)GetProcAddress(userenv, "GetUserProfileDirectoryW"))(Token, Home, &length))
-        Home[0] = 0;
     return TRUE;
-}
-
-static void LogOff(void)
-{
-    typedef BOOL (WINAPI *UnloadFn)(HANDLE, HANDLE);
-    HMODULE userenv = GetModuleHandleW(L"userenv.dll");
-
-    if (Profile && userenv)
-    {
-        RegFlushKey((HKEY)Profile);
-        ((UnloadFn)(PVOID)GetProcAddress(userenv, "UnloadUserProfile"))(Token, Profile);
-    }
-    Profile = NULL;
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int show)
@@ -465,9 +346,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
         !InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &length) ||
         !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
                                    pseudo, sizeof(pseudo), NULL, NULL) ||
-        !(Token ? CreateProcessAsUserW(Token, NULL, command, NULL, NULL, FALSE,
-                                       EXTENDED_STARTUPINFO_PRESENT | (Environment ? CREATE_UNICODE_ENVIRONMENT : 0),
-                                       Environment, Home[0] ? Home : NULL, &startup.StartupInfo, &process)
+        !(Token ? StartAsUser(command, EXTENDED_STARTUPINFO_PRESENT, &startup.StartupInfo, &process)
                 : CreateProcessW(NULL, command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
                                  NULL, NULL, &startup.StartupInfo, &process)))
     {
