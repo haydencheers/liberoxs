@@ -546,7 +546,9 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    - Four pages in a row were looked for one group at a time and rarely found.
    - Kernel stacks got pages that were apart, so every access to them went through the host: 20 million in a minute,
      most of them in the interrupt handler. Firefox then took nearly two CPUs on a quiet page.
-     **This was what Hayden saw as Firefox and `dwm` taking all the CPU**: gone after `--update` (Hayden, 23 Dec 2026).
+     Not shown to be what Hayden saw as Firefox and `dwm` taking all the CPU: that was gone after `--update`
+     (Hayden, 23 Dec 2026), and the disk was updated at 18:37, before this fix. The update brought the second processor,
+     the likelier reason.
    `ThreadKernelStack` and the other known tests aside, 321 of 330 kernel32 tests pass (311 before).
 0. **A larger and sharper desktop: done, 23 Dec 2026.** Sizes up to the whole screen, real pixels at 200% on a
    Retina screen (Hayden asked for it), a window that can be resized and fill the screen. How: `docs/getting-started.md`.
