@@ -546,7 +546,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    - Four pages in a row were looked for one group at a time and rarely found.
    - Kernel stacks got pages that were apart, so every access to them went through the host: 20 million in a minute,
      most of them in the interrupt handler. Firefox then took nearly two CPUs on a quiet page.
-     **Probably what Hayden saw as Firefox and `dwm` taking all the CPU**; not confirmed on that desktop.
+     **This was what Hayden saw as Firefox and `dwm` taking all the CPU**: gone after `--update` (Hayden, 23 Dec 2026).
    `ThreadKernelStack` and the other known tests aside, 321 of 330 kernel32 tests pass (311 before).
 0. **A larger and sharper desktop: done, 23 Dec 2026.** Sizes up to the whole screen, real pixels at 200% on a
    Retina screen (Hayden asked for it), a window that can be resized and fill the screen. How: `docs/getting-started.md`.
@@ -556,7 +556,6 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    Not done: Windows' screen following the window's size; two screens of different sharpness (it takes the one that is
    in use at the start).
 0. **Next (Hayden, 23 Dec 2026):**
-   - Firefox and `dwm`: ask whether it is still slow after `--update`, and with which page.
    - The waiting Windows for `--core` (below), if wanted.
 0. **Several processors: Hayden's priority (23 Dec 2026).** Two are the default since the same evening.
    What helps: LiberNT is built for several (`CONFIG_SMP`), and finds the current one
