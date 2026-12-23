@@ -12,6 +12,8 @@
 //                                          else the instruction itself (kmem.c)
 //   MSR DAIF, DAIFSet, DAIFClr             a store; the instruction itself if this
 //                                          unmasks and an interrupt waits (kirq.c)
+//   With several processors IC traps, and TLBI and DSB work together: a TLBI is noted,
+//   and the DSB after it tells the programs' processors, once for all of them.
 //   TLBI of one address                    a note for the VM's TLB (kuser.c), and
 //                                          nothing more if none of our mirrors can be there
 //   IC IALLU, IC IALLUIS                   a note that code changed (kmem.c, still_right)
@@ -20,6 +22,7 @@
 // below SP; an interrupt may come between any two of their instructions. They are
 // in the kernel's RAM, where kirq.c lets interrupts in and a branch reaches.
 #include "kpatch.h"
+#include "kcpu.h"
 #include "kfast.h"
 #include "kmem.h"
 #include "ksys.h"
@@ -46,6 +49,17 @@ static uint32_t branch(const uint32_t *from, const uint32_t *to) { return 0x1400
 #define STR(t, n) put(0xF9000000 | (n) << 5 | (t))
 #define PUSH(a, b) put(0xA9BF03E0 | (b) << 10 | (a))	/* stp a, b, [sp, #-16]! */
 #define POP(a, b) put(0xA8C103E0 | (b) << 10 | (a))	/* ldp a, b, [sp], #16 */
+
+/* one of the pieces lxdaif.h speaks of: this processor's block in xr, then a load or store there */
+static void put_cpu(int r)
+{
+	put(0xD53BD060 | r);				/* mrs xr, tpidrro_el0 */
+	put(0x927DF000 | r << 5 | r);			/* and xr, xr, #-8 */
+	put(0xF9400000 | KCPU_SLOT / 8 << 10 | r << 5 | r);	/* ldr xr, [xr, #KCPU_SLOT] */
+}
+#define LDR_CPU(t, n, off) do { put_cpu(n); put(0xF9400000 | (uint32_t)(off) / 8 << 10 | (n) << 5 | (t)); } while (0)
+#define STR_CPU(t, n, off) do { put_cpu(n); put(0xF9000000 | (uint32_t)(off) / 8 << 10 | (n) << 5 | (t)); } while (0)
+#define EL1(enc) (((enc) & 2047) * 8)
 
 /* AND/ORR x, x, #(ones consecutive 1 bits from bit `shift`), 64-bit */
 static uint32_t bits(uint32_t op, int d, int n, int shift, int ones)
@@ -77,15 +91,19 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 	if ((insn & 0xFFF00000) == 0xD5300000) {	/* MRS */
 		int is_ctr = enc == KSYS_ENC(3, 3, 0, 0, 1);
 		if (rt == 31 || (op1 != 0 && !is_daif && !is_ctr)) return 0;
-		put_address(rt, is_daif ? v->daif : (uint64_t)ksys_reg(enc));
-		LDR(rt, rt);
+		if (is_ctr) { put_address(rt, (uint64_t)ksys_reg(enc)); LDR(rt, rt); }	/* the same for all */
+		else if (rt == 18) {	/* macOS clears x18 whenever it stops the thread: never look anything up through it */
+			PUSH(a, b);
+			LDR_CPU(a, a, is_daif ? KCPU_DAIF : EL1(enc));
+			put(0xAA0003E0 | (uint32_t)a << 16 | rt);	/* mov x18, xa */
+			POP(a, b);
+		} else LDR_CPU(rt, rt, is_daif ? KCPU_DAIF : EL1(enc));
 		return 1;
 	}
 	if ((insn & 0xFFF00000) == 0xD5100000 && is_daif) {
 		PUSH(a, b);
 		uint32_t *masks = at; put(0);		/* tbnz xt, #7, store */
-		put_address(a, v->waiting);
-		put(0xB9400000 | a << 5 | b);		/* ldr wb, [xa] */
+		LDR_CPU(b, a, KCPU_WAITING);
 		uint32_t *none = at; put(0);		/* cbz wb, store */
 		POP(a, b);
 		put(insn);
@@ -93,8 +111,7 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 		*masks = 0x37000000 | 7u << 19 | ((uint32_t)(at - masks) & 0x3FFF) << 5 | rt;
 		*none = 0x34000000 | ((uint32_t)(at - none) & 0x7FFFF) << 5 | b;
 		put(bits(ANDI, b, rt, 6, 4));
-		put_address(a, v->daif);
-		STR(b, a);
+		STR_CPU(b, a, KCPU_DAIF);
 		POP(a, b);
 		*over = branch(over, at);
 		return 1;
@@ -106,8 +123,7 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 		PUSH(a, b);
 		if (root) {
 			uint32_t *same, *empty = NULL;
-			put_address(a, (uint64_t)ksys_reg(enc));
-			LDR(b, a);
+			LDR_CPU(b, a, EL1(enc));
 			put(0xCA000000 | rt << 16 | b << 5 | b);	/* eor xb, xb, xt */
 			same = at; put(0);				/* cbz xb, store */
 			if (root == 1) {
@@ -121,17 +137,17 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 			uint32_t *over = at; put(0);
 			*same = 0xB4000000 | ((uint32_t)(at - same) & 0x7FFFF) << 5 | b;
 			if (empty) *empty = 0xB4000000 | ((uint32_t)(at - empty) & 0x7FFFF) << 5 | b;
-			STR(rt, a);
+			STR_CPU(rt, a, EL1(enc));
 			POP(a, b);
 			*over = branch(over, at);
 			return 1;
 		}
-		put_address(a, (uint64_t)ksys_reg(enc));
-		STR(rt, a);
+		STR_CPU(rt, a, EL1(enc));
 		POP(a, b);
 		return 1;
 	}
 	if ((insn & 0xFFFFFBFF) == 0xD508711F) {	/* IC IALLUIS, IC IALLU */
+		if (kcpu_count > 1) return 0;	/* the others' programs too: kmem.c */
 		PUSH(a, b);
 		put_address(a, (uint64_t)&km_changed.code);
 		STR(a, a);	/* both halves, code and vm_code: neither half of the address is 0 */
@@ -142,8 +158,14 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 		uint32_t crm = (insn >> 8) & 15, op2 = (insn >> 5) & 7;
 		if (!(crm & 1) || !(op2 & 1) || rt == 31) return 0;
 		PUSH(a, b);
-		put_address(a, (uint64_t)&km_changed.vm_tlb);
-		put(0xB9000000 | a << 5 | a);				/* str wa, [xa]: the VM's TLB is out of date (kuser.c) */
+		if (kcpu_count > 1) {
+			put(0xD2800020 | b);				/* mov xb, #1 */
+			STR_CPU(b, a, KCPU_TLBI);			/* for the DSB below */
+			put(0xD5033BBF);				/* dmb ish: km_fault counts first, and then reads the entries */
+		} else {
+			put_address(a, (uint64_t)&km_changed.vm_tlb);
+			put(0xB9000000 | a << 5 | a);			/* str wa, [xa]: the VM's TLB is out of date (kuser.c) */
+		}
 		put(0xCA400000 | rt << 16 | 20u << 10 | rt << 5 | b);	/* eor xb, xt, xt, lsr #20 */
 		put(0xD3400000 | 2u << 16 | (KM_FILTER_BITS + 1u) << 10 | b << 5 | b);	/* ubfx xb, xb, #2, #20: the group, as km_filter counts them */
 		put_address(a, (uint64_t)km_filter);
@@ -157,6 +179,20 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 		*over = branch(over, at);
 		return 1;
 	}
+	if ((insn == 0xD5033B9F || insn == 0xD5033F9F) && kcpu_count > 1) {	/* DSB ISH, DSB SY: the TLBIs before it take effect */
+		put(insn);
+		PUSH(a, b);
+		LDR_CPU(b, a, KCPU_TLBI);
+		uint32_t *none = at; put(0);				/* cbz xb, end */
+		POP(a, b);
+		put(0xD4200000 | 0x5ece << 5);				/* the host: kuser_flush */
+		uint32_t *over = at; put(0);
+		*none = 0xB4000000 | ((uint32_t)(at - none) & 0x7FFFF) << 5 | b;
+		POP(a, b);
+		*over = branch(over, at);
+		km_batch = 1;
+		return 1;
+	}
 	if ((insn & 0xFFF8F01F) == 0xD500401F) {	/* DAIFSet, DAIFClr */
 		uint32_t op2 = (insn >> 5) & 7, imm = (insn >> 8) & 15;
 		int shift, ones;
@@ -164,18 +200,16 @@ static int stub(uint32_t insn, const kpatch_vars *v)
 		PUSH(a, b);
 		uint32_t *none = NULL, *over = NULL;
 		if (op2 == 7 && (imm & 2)) {
-			put_address(a, v->waiting);
-			put(0xB9400000 | a << 5 | b);
+			LDR_CPU(b, a, KCPU_WAITING);
 			none = at; put(0);
 			POP(a, b);
 			put(insn);
 			over = at; put(0);
 			*none = 0x34000000 | ((uint32_t)(at - none) & 0x7FFFF) << 5 | b;
 		}
-		put_address(a, v->daif);
-		LDR(b, a);
+		LDR_CPU(b, a, KCPU_DAIF);
 		put(op2 == 6 ? bits(ORRI, b, b, 6 + shift, ones) : bits(ANDI, b, b, 6 + shift + ones, 64 - ones));
-		STR(b, a);
+		put(0xF9000000 | KCPU_DAIF / 8 << 10 | a << 5 | b);	/* str: part of the piece */
 		POP(a, b);
 		if (over) *over = branch(over, at);
 		return 1;
@@ -198,7 +232,8 @@ long kpatch_code(uint32_t *code, uint64_t bytes, const kpatch_vars *v)
 			n++;
 			continue;
 		}
-		if ((insn & 0xFFFFFBFF) != 0xD508711F && (insn & 0xFFFFF000) != 0xD5088000 && (insn & 0xFFD00000) != 0xD5100000 && (insn & 0xFFF8F01F) != 0xD500401F) continue;
+		if ((insn & 0xFFFFFBFF) != 0xD508711F && (insn & 0xFFFFF000) != 0xD5088000 && (insn & 0xFFD00000) != 0xD5100000 && (insn & 0xFFF8F01F) != 0xD500401F &&
+		    insn != 0xD5033B9F && insn != 0xD5033F9F) continue;
 		if (end - at < 40 || llabs(at - p) > (120 << 20) / 4) break;
 		uint32_t *start = at;
 		if (!stub(insn, v)) { at = start; continue; }
@@ -206,6 +241,11 @@ long kpatch_code(uint32_t *code, uint64_t bytes, const kpatch_vars *v)
 		*p = branch(p, start);
 		n++;
 	}
+	/* With several processors each of these has to have its stub: without, a page is given to another
+	 * program while some processor still uses it, and nothing says so (it happened) */
+	long left = 0;
+	for (uint32_t *p = code; kcpu_count > 1 && p < code + bytes / 4; p++) left += *p == 0xD5033B9F || *p == 0xD5033F9F;
+	if (left) fprintf(stderr, "kpatch: %ld DSBs without a stub at %p: several processors are not safe\n", left, (void *)code);
 	return n;
 }
 

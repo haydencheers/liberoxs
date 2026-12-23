@@ -11,15 +11,38 @@
 #define NDEBUG
 #include <debug.h>
 
-/* The interrupt mask and whether an interrupt waits for it (see lxdaif.h): the host's too */
-volatile ULONG64 KiLiberoxsDaif = 0x3C0;
-volatile LONG KiLiberoxsIrqWaiting;
-/* the user thread's TPIDR_EL0: the context switch keeps it here (ctxswitch.S),
- * as the register itself belongs to the macOS thread; the host gives it to the VM */
-volatile ULONG64 KiLiberoxsTpidr;
-/* the two root page tables in use, user and kernel, in the map of all RAM: the host
+/* What each processor has of its own (the interrupt mask, the user thread's TPIDR_EL0...)
+ * is in the host's block for it: see lxdaif.h. */
+#define LIBEROXS_CPUS 8    /* host/kcpu.h, KCPUS */
+
+/* the two root page tables each processor uses, user and kernel, in the map of all RAM: the host
  * writes them; MiArchPteWrite flushes when it fills in an entry of one (kmem.c, switch_root) */
-volatile ULONG64 KiLiberoxsRoots[2];
+volatile ULONG64 KiLiberoxsRoots[LIBEROXS_CPUS][2];
+
+BOOLEAN
+KiLiberoxsRootInUse(_In_ ULONG_PTR Table)
+{
+    ULONG i, Count = KeNumberProcessors;
+
+    for (i = 0; i < Count && i < LIBEROXS_CPUS; i++)
+        if (Table == KiLiberoxsRoots[i][0] || Table == KiLiberoxsRoots[i][1])
+            return TRUE;
+    return FALSE;
+}
+
+/* the host starts another processor: a thread that begins at Pc; FALSE when it has no more */
+BOOLEAN
+NTAPI
+KiLiberoxsStartProcessor(_In_ ULONG64 Pc, _In_ ULONG64 Sp, _In_ PVOID Argument)
+{
+    register ULONG64 X0 __asm__("x0") = 1;
+    register ULONG64 X1 __asm__("x1") = Pc;
+    register ULONG64 X2 __asm__("x2") = Sp;
+    register ULONG64 X3 __asm__("x3") = (ULONG64)Argument;
+
+    __asm__ __volatile__("brk #0x5ecd" : "+r"(X0) : "r"(X1), "r"(X2), "r"(X3) : "memory");
+    return X0 != 0;
+}
 
 /* What the host tells the kernel. Version 8. Keep in step with host/kstart.c and host/kmem.h. */
 #define LIBEROXS_MAX_MODULES 16
@@ -163,25 +186,39 @@ static CHAR LiberoxsLoadOptions[256];
 /*
  * The interrupt controller: there is no GIC in a macOS process. Interrupts
  * are pending bits here; the host raises them (timer, I/O) and the kernel
- * takes them at its next safe point. One CPU.
+ * takes them at its next safe point. As with a GIC, INTIDs below 32 (the kernel's
+ * own between processors, and each one's timer) belong to one processor; the
+ * others, devices', all go to the first.
  */
 #define LIBEROXS_SPURIOUS 1023
 #define LIBEROXS_INTIDS 1024
 NTSTATUS HalpArm64RegisterInterruptController(_In_ const HAL_ARM64_INTERRUPT_CONTROLLER *Controller);
 
 static volatile LONG LiberoxsPending[LIBEROXS_INTIDS / 32];
-static LONG LiberoxsEnabled[LIBEROXS_INTIDS / 32];
-static UCHAR LiberoxsPriority[LIBEROXS_INTIDS];
-static KIRQL LiberoxsMaskIrql;
+static volatile LONG LiberoxsEnabled[LIBEROXS_INTIDS / 32];
+/* those between processors are fixed (halext.h); nobody sets them on a controller like this */
+static UCHAR LiberoxsPriority[LIBEROXS_INTIDS] =
+{
+    [HAL_ARM64_SGI_IPI] = HAL_ARM64_SGI_IPI_PRIORITY, [HAL_ARM64_SGI_APC] = HAL_ARM64_SGI_APC_PRIORITY,
+    [HAL_ARM64_SGI_DPC] = HAL_ARM64_SGI_DPC_PRIORITY, [HAL_ARM64_SGI_FREEZE] = HAL_ARM64_SGI_FREEZE_PRIORITY,
+};
+/* INTIDs 0 to 31 of each processor; word 0 of the two above is not used */
+static volatile LONG LiberoxsOwnPending[LIBEROXS_CPUS];
+static volatile LONG LiberoxsOwnEnabled[LIBEROXS_CPUS] = { [0 ... LIBEROXS_CPUS - 1] = 0xFFFF };    /* those between processors always are */
+
+/* of these, the ones between processors, which are held while the mask blocks them */
+#define LIBEROXS_CALLS 0xFFFFUL
+static LONG LiberoxsOwnHeld[LIBEROXS_CPUS];
 
 /*
  * As a GIC: only a source whose priority is numerically below the mask is
  * delivered (halext.h). A blocked one moves from the pending bits, which the
  * host watches, to the held bits, and back when the mask rises above it; the
  * HAL would otherwise drop it (it re-raises only SGIs on a backend like this).
- * Device lines only: the timer stays asserted at the host, which would raise
- * it again at once (an endless round of interrupts), and the HAL defers SGIs
- * and the timer itself.
+ * Device lines, and all those between processors: these the HAL would send again
+ * itself, at once, and the interrupted code would never go on (an APC for a thread
+ * on another processor, SuspendThread, did that). Not the timer: the HAL disables its
+ * line until it can be taken.
  */
 static const UCHAR LiberoxsIrqlToPmr[HIGH_LEVEL + 1] =
 {
@@ -194,17 +231,31 @@ static LONG LiberoxsHeldAny;
 static ULONG LiberoxsIcAcknowledge(VOID)
 {
     ULONG Best = LIBEROXS_SPURIOUS, i, Word;
-    UCHAR Pmr = LiberoxsIrqlToPmr[LiberoxsMaskIrql > HIGH_LEVEL ? HIGH_LEVEL : LiberoxsMaskIrql];
-    LONG Bits;
+    ULONG Cpu = KeGetCurrentProcessorNumber(), Mask = (ULONG)LX_READ(LX_SLOT_CPU, LX_CPU_MASK);
+    UCHAR Pmr = LiberoxsIrqlToPmr[Mask > HIGH_LEVEL ? HIGH_LEVEL : Mask];
+    LONG Bits = LiberoxsOwnPending[Cpu] & LiberoxsOwnEnabled[Cpu];
 
-    for (Word = 0; Word < LIBEROXS_INTIDS / 32; Word++)
+    while (Bits)
+    {
+        i = (ULONG)__builtin_ctz((unsigned)Bits);
+        Bits &= Bits - 1;
+        if ((LIBEROXS_CALLS & (1UL << i)) && LiberoxsPriority[i] >= Pmr)
+        {
+            InterlockedAnd(&LiberoxsOwnPending[Cpu], ~(LONG)(1UL << i));
+            LiberoxsOwnHeld[Cpu] |= (LONG)(1UL << i);
+            continue;
+        }
+        if (Best == LIBEROXS_SPURIOUS || LiberoxsPriority[i] < LiberoxsPriority[Best])
+            Best = i;
+    }
+    for (Word = 1; Cpu == 0 && Word < LIBEROXS_INTIDS / 32; Word++)
     {
         Bits = LiberoxsPending[Word] & LiberoxsEnabled[Word];
         while (Bits)
         {
             i = Word * 32 + (ULONG)__builtin_ctz((unsigned)Bits);
             Bits &= Bits - 1;
-            if (i >= 32 && LiberoxsPriority[i] >= Pmr)
+            if (LiberoxsPriority[i] >= Pmr)
             {
                 /* blocked: hold it until the mask rises */
                 InterlockedAnd(&LiberoxsPending[Word], ~(LONG)(1UL << (i % 32)));
@@ -216,24 +267,34 @@ static ULONG LiberoxsIcAcknowledge(VOID)
                 Best = i;
         }
     }
-    if (Best != LIBEROXS_SPURIOUS)
+    if (Best < 32)
+        InterlockedAnd(&LiberoxsOwnPending[Cpu], ~(LONG)(1UL << Best));
+    else if (Best != LIBEROXS_SPURIOUS)
         InterlockedAnd(&LiberoxsPending[Best / 32], ~(LONG)(1UL << (Best % 32)));
     return Best;
 }
 static VOID LiberoxsIcEnd(_In_ ULONG IntId) { UNREFERENCED_PARAMETER(IntId); }
-static VOID LiberoxsIcEnable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) LiberoxsEnabled[IntId / 32] |= (LONG)(1UL << (IntId % 32)); }
-static VOID LiberoxsIcDisable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) LiberoxsEnabled[IntId / 32] &= ~(LONG)(1UL << (IntId % 32)); }
+static volatile LONG *LiberoxsIcEnabledWord(_In_ ULONG IntId) { return IntId < 32 ? &LiberoxsOwnEnabled[KeGetCurrentProcessorNumber()] : &LiberoxsEnabled[IntId / 32]; }
+static VOID LiberoxsIcEnable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) InterlockedOr(LiberoxsIcEnabledWord(IntId), (LONG)(1UL << (IntId % 32))); }
+static VOID LiberoxsIcDisable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) InterlockedAnd(LiberoxsIcEnabledWord(IntId), ~(LONG)(1UL << (IntId % 32))); }
 static VOID LiberoxsIcSetPriority(_In_ ULONG IntId, _In_ ULONG Priority) { if (IntId < LIBEROXS_INTIDS) LiberoxsPriority[IntId] = (UCHAR)Priority; }
 static VOID LiberoxsIcSetTrigger(_In_ ULONG IntId, _In_ BOOLEAN Edge) { UNREFERENCED_PARAMETER(IntId); UNREFERENCED_PARAMETER(Edge); }
 static VOID LiberoxsIcSetMask(_In_ KIRQL Irql)
 {
-    ULONG Word, i;
-    UCHAR Pmr;
+    ULONG Word, i, Cpu = KeGetCurrentProcessorNumber();
+    UCHAR Pmr = LiberoxsIrqlToPmr[Irql > HIGH_LEVEL ? HIGH_LEVEL : Irql];
     LONG Bits, Back;
 
-    LiberoxsMaskIrql = Irql;
-    if (!LiberoxsHeldAny) return;
-    Pmr = LiberoxsIrqlToPmr[Irql > HIGH_LEVEL ? HIGH_LEVEL : Irql];
+    LX_WRITE(LX_SLOT_CPU, LX_CPU_MASK, Irql);
+    for (Bits = LiberoxsOwnHeld[Cpu]; Bits; Bits &= Bits - 1)
+    {
+        i = (ULONG)__builtin_ctz((unsigned)Bits);
+        if (LiberoxsPriority[i] >= Pmr) continue;
+        LiberoxsOwnHeld[Cpu] &= ~(LONG)(1UL << i);
+        InterlockedOr(&LiberoxsOwnPending[Cpu], (LONG)(1UL << i));
+        LX_WRITE(LX_SLOT_CPU, LX_CPU_WAITING, 1);
+    }
+    if (!LiberoxsHeldAny || Cpu != 0) return;
     LiberoxsHeldAny = 0;
     for (Word = 0; Word < LIBEROXS_INTIDS / 32; Word++)
     {
@@ -249,16 +310,31 @@ static VOID LiberoxsIcSetMask(_In_ KIRQL Irql)
         {
             InterlockedAnd(&LiberoxsHeld[Word], ~Back);
             InterlockedOr(&LiberoxsPending[Word], Back);
-            KiLiberoxsIrqWaiting = 1;    /* the host delivers it at the next unmask */
+            LX_WRITE(LX_SLOT_CPU, LX_CPU_WAITING, 1);    /* the host delivers it at the next unmask */
         }
         if (LiberoxsHeld[Word]) LiberoxsHeldAny = 1;
     }
 }
-static ULONG LiberoxsIcGetMask(VOID) { return LiberoxsMaskIrql; }
+static ULONG LiberoxsIcGetMask(VOID) { return (ULONG)LX_READ(LX_SLOT_CPU, LX_CPU_MASK); }
 static VOID LiberoxsIcSendSgi(_In_ KAFFINITY Targets, _In_ ULONG SgiId)
 {
-    if ((Targets & 1) && SgiId < 16)
-        InterlockedOr(&LiberoxsPending[0], (LONG)(1UL << SgiId));
+    ULONG Cpu, Self = KeGetCurrentProcessorNumber();
+    KAFFINITY Others = 0;
+
+    if (SgiId >= 16) return;
+    for (Cpu = 0; Cpu < LIBEROXS_CPUS; Cpu++)
+    {
+        if (!(Targets & ((KAFFINITY)1 << Cpu))) continue;
+        InterlockedOr(&LiberoxsOwnPending[Cpu], (LONG)(1UL << SgiId));
+        if (Cpu != Self) Others |= (KAFFINITY)1 << Cpu;
+    }
+    if (Others)    /* the host wakes them: they may sleep, or run a program */
+    {
+        register ULONG64 X0 __asm__("x0") = 0;
+        register ULONG64 X1 __asm__("x1") = Others;
+
+        __asm__ __volatile__("brk #0x5ecd" : "+r"(X0) : "r"(X1) : "memory");
+    }
 }
 static VOID LiberoxsIcInitializeProcessor(_In_ ULONG ProcessorNumber) { UNREFERENCED_PARAMETER(ProcessorNumber); }
 static BOOLEAN LiberoxsIcPhase0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock) { UNREFERENCED_PARAMETER(LoaderBlock); return TRUE; }
@@ -431,7 +507,9 @@ VOID
 NTAPI
 LiberoxsRaiseInterrupt(_In_ ULONG IntId)
 {
-    if (IntId < LIBEROXS_INTIDS)
+    if (IntId < 32)
+        InterlockedOr(&LiberoxsOwnPending[0], (LONG)(1UL << IntId));
+    else if (IntId < LIBEROXS_INTIDS)
         InterlockedOr(&LiberoxsPending[IntId / 32], (LONG)(1UL << (IntId % 32)));
 }
 #pragma comment(linker, "/export:LiberoxsRaiseInterrupt")

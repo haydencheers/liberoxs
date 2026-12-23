@@ -538,7 +538,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    obstacle: its kernel is built for several processors (`CONFIG_SMP`).
    Found on the way and fixed: an idle Windows polled for 0.1 ms before each sleep
    (patch 0043). While a 1080p video plays, `kstart` went from 49% to 28% of a core.
-0. **Several processors: Hayden's priority (23 Dec 2026).** Under way.
+0. **Several processors: Hayden's priority (23 Dec 2026).** They work; not the default yet.
    What helps: LiberNT is built for several (`CONFIG_SMP`), and finds the current one
    through one global (`KeArm64CurrentPcr`).
    Design A, tried outside liberoxs (`spikes/many-cpus`): one VM with a virtual CPU per
@@ -602,8 +602,58 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    plain reads and writes, which is wrong with a second processor; the table must be
    per processor; a TLBI must reach the other processors' tables; an interrupt must
    not come between look-up and access (`kfast_in`).
-   **C, step 2:** the host's per-processor state apart (`kuser.c`, `kirq.c`, `ksys.c`), then a
-   second virtual CPU in the one VM, then the kernel starting it.
+   **C, step 2: done, 23 Dec 2026: Windows runs on several processors** (`LIBEROXS_CPUS=2` to
+   `8`; 2 and 4 tested; one stays the default). One Mac process, one VM, a Mac thread and a virtual
+   CPU for each Windows processor (`host/kcpu.c`), the kernel on all of them at once.
+   `bench/threads.c`, as many threads as processors against one thread, [V]:
+
+   | | 2 processors | 4 processors |
+   |---|---|---|
+   | arithmetic | 1.94-1.99 | 3.95-3.99 |
+   | system calls | 1.7 | 2.3-2.9 |
+   | getting and giving back memory | 1.8-2.6 | 1.6-2.0 |
+   | small files | 1.3 | 0.5-0.8 |
+   | starting programs | 1.4 | 1.2-1.4 |
+   | all wanting one lock | 0.48 | 0.2-0.4 |
+
+   So 2 gain everywhere except on one lock; with 4, small files are slower than with one.
+
+   Firefox's page is on the screen after 3.5 s with 2 and with 4, against 5.5 s today
+   (pictures each half second). In the desktop benchmark a window is made and
+   destroyed in 1.7 ms (2.5-3.4 ms with one). **Dearer:** waking a thread on another processor
+   (33 us for a round trip, 8 with one), a line of text (30-34 us, 10-12), a small file (67-83, 65-68).
+   The cause of the first two is not known; looking for work for 30 us before sleeping did not help.
+   (The Firefox figures are from the last build, the desktop ones from before the last fixes below.)
+   Tests on the last build [V], each on a disk from the same build: 24 of 24 Firefox starts (15 with 4,
+   9 with 2, three at a time); starts of Windows 40 of 40 with 1, 40 of 40 with 2, 80 of 80 with 4;
+   Intel programs 0 failed with 1, 2 and 4; a 1080p video with 2; kernel32 tests clean, of 330:
+   308 with one, 311 with 2, 310 with 4, and none that is clean with one fails with 2 or 4
+   (`ConsoleHostStart`, `ThreadKernelStack` and, with 2, `WorkingSetPressure` pass only then). The 309
+   given in earlier entries counted `ProcessorFeatures` as clean: it always failed, and
+   the script that adds up the results misread its broken-up line.
+   Mistakes found on the way, each only possible with several processors:
+   - `thread_set_state` on another processor's thread damages it, even with the state just
+     read from it (0 clean runs of 9 against 16 of 16 without). Why is not known: a small
+     program outside liberoxs did not show it. Now other threads are only looked at.
+   - A private copy of code was put in place in two steps. For about 30 us an empty,
+     writable page was at the kernel's address, and another processor's stores were lost in it: part of
+     a driver was zeros (about 1 in 7 Firefox starts). Now it is one step.
+   - macOS clears x18 when it stops a thread, and the stub for `mrs x18, tpidr_el1` looked
+     its block up through x18.
+   - A new session's memory counted as shared until its first page table existed.
+   - Two processors could choose the same four free frames (`umframes.c`), which left a kernel stack
+     that could not be mapped: a million accesses by hand in one benchmark run.
+   - **Memory given to one thread still held another's data** (4 processors, about half of the runs of
+     the memory test). A DSB after the TLBIs is where the host empties the TLBs of the others, but
+     `kpatch.c` passed over the DSB instructions, so they had no stub: 215 in the kernel. A
+     page was used again while another processor could still reach it. Now 18 of 18 runs are
+     right, and the host says so if a DSB is left without its stub.
+   - The line for APCs had the highest priority and was not held back while masked, so
+     its interrupt came again without end (`SuspendThread`, bug check 0x101).
+   - Processors told to flush while on their way back into the VM were missed (`in_guest`).
+   - LiberNT stops waiting for a new processor after a fixed count (`upstream-bugs.md`).
+   Open: long use with several processors; why 4 gain less than 2 on files and memory; two sessions with different
+   drivers at one address (code is mapped once for all; today both have the same ones); more than 4.
    **Risk of B: it maps the same RAM into several VMs, executable in each. An odd mapping has
    stopped the whole Mac before (`upstream-bugs.md`, 1). Ask Hayden before running it.**
 0. The screen size following the window; the clipboard. Speed still to
@@ -743,7 +793,7 @@ runs through FEX in the VM.
 | 7.3 | Clipboard with macOS | Claude | R6 | to do |
 | 7.4 | Dock and menu bar for Windows programs | Claude | R6 | to do |
 | 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | done [V] 23 Dec 2026: `tools/bench.sh`, `performance.md` |
-| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | under way (23 Dec 2026, see above): taking turns in the kernel gains too little; design C, step 1 of it done: programs' memory never mapped, at today's speed |
+| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | under way (23 Dec 2026, see above): taking turns in the kernel gains too little; design C works: 2 and 4 processors (`LIBEROXS_CPUS`), one is still the default |
 
 ## F: keeping the fork
 

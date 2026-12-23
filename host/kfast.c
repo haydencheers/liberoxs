@@ -16,11 +16,16 @@
 // address spaces, told apart by the two root registers, ASID included.
 //
 // A stub changes no register but the instruction's own, and no flags. It uses 32
-// bytes below SP. No interrupt is taken inside one (kirq.c): between the look-up
-// and the access the kernel could take the page away.
+// bytes below SP. Between the look-up and the access the kernel could take the page
+// away, so nothing happens there: a signal that finds a processor in a stub first
+// brings it back to the kernel's instruction, or past it (kfast_undo).
+//
+// Each processor has tables of its own, as with TLBs, but a TLBI empties everybody's.
 //
 // Only private copies of code are changed, never RAM: see copy_code in kmem.c.
 #include "kfast.h"
+#include "kcpu.h"
+#include "kmem.h"
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -40,35 +45,37 @@ int kfast_off, kfast_after = 4;
 void (*kfast_filter)(uint64_t, int);
 
 typedef struct { kfast_entry e[2][KFAST_ENTRIES]; } table;	/* reads, writes */
-static table tables[NCTX] __attribute__((aligned(16384)));
-static struct { uint64_t root0, root1, used; int stale, n; uint16_t filled[2 * KFAST_ENTRIES]; } ctx[NCTX];
-void *kfast_cur;	/* its table: read by the stubs and kfast_asm.S */
-static int now_ctx;
+static table all_tables[KCPUS][NCTX] __attribute__((aligned(16384)));
+static struct context { uint64_t root0, root1, used; int stale, n; uint16_t filled[2 * KFAST_ENTRIES]; } all_ctx[KCPUS][NCTX];
+static int now[KCPUS];		/* the one in use; its table is kcpu.fast, read by the stubs and kfast_asm.S */
 static uint64_t clock_;
+/* all of this is changed under kcpu_lock */
 
 /* ---- the tables ---- */
 
-static void set_tag(int c, int w, int i, uint64_t tag)
+static void set_tag(int p, int c, int w, int i, uint64_t tag)
 {
-	kfast_entry *e = &tables[c].e[w][i];
+	kfast_entry *e = &all_tables[p][c].e[w][i];
 	if (e->tag == tag) return;
 	if (kfast_filter && e->tag != NONE) kfast_filter(e->tag, -1);
 	if (kfast_filter && tag != NONE) kfast_filter(tag, 1);
-	e->tag = tag;
+	__atomic_store_n(&e->tag, tag, __ATOMIC_RELEASE);
 }
 
-static void empty(int c)
+static void empty(int p, int c)
 {
-	for (int k = 0; k < ctx[c].n; k++) set_tag(c, ctx[c].filled[k] / KFAST_ENTRIES, ctx[c].filled[k] % KFAST_ENTRIES, NONE);
+	struct context *ctx = all_ctx[p];
+	for (int k = 0; k < ctx[c].n; k++) set_tag(p, c, ctx[c].filled[k] / KFAST_ENTRIES, ctx[c].filled[k] % KFAST_ENTRIES, NONE);
 	ctx[c].n = 0;
 	ctx[c].stale = 0;
 }
 
 static void start(void)
 {
-	if (kfast_cur) return;
-	for (int c = 0; c < NCTX; c++) for (int w = 0; w < 2; w++) for (int i = 0; i < KFAST_ENTRIES; i++) tables[c].e[w][i].tag = NONE;
-	kfast_cur = &tables[0];
+	kcpu *me = kcpu_me();
+	if (me->fast) return;
+	for (int c = 0; c < NCTX; c++) for (int w = 0; w < 2; w++) for (int i = 0; i < KFAST_ENTRIES; i++) all_tables[me->no][c].e[w][i].tag = NONE;
+	me->fast = &all_tables[me->no][0];
 }
 
 void kfast_fill(uint64_t va, const uint8_t *host, int write)
@@ -76,18 +83,20 @@ void kfast_fill(uint64_t va, const uint8_t *host, int write)
 	if (kfast_off) return;
 	start();
 	uint64_t page = va & ~4095ULL;
-	int i = (va >> 12) & (KFAST_ENTRIES - 1), c = now_ctx;
+	int i = (va >> 12) & (KFAST_ENTRIES - 1), p = kcpu_me()->no, c = now[p];
+	table *tables = all_tables[p];
+	struct context *ctx = all_ctx[p];
 	for (int w = 0; w <= !!write; w++) {
 		if (tables[c].e[w][i].tag == NONE) {
 			if (ctx[c].n == 2 * KFAST_ENTRIES) {	/* places forgotten one by one are in the list twice */
-				empty(c);
+				empty(p, c);
 				w = -1;
 				continue;
 			}
 			ctx[c].filled[ctx[c].n++] = (uint16_t)(w * KFAST_ENTRIES + i);
 		}
 		tables[c].e[w][i].delta = ((uint64_t)host & ~4095ULL) - page;
-		set_tag(c, w, i, page);
+		set_tag(p, c, w, i, page);
 	}
 	kfast_stats.fills++;
 }
@@ -96,7 +105,10 @@ uint64_t kfast_check(int (*right)(uint64_t va, const uint8_t *host, int write), 
 {
 	static uint16_t wrong[NCTX][2 * KFAST_ENTRIES];
 	uint64_t stays = 0;
-	if (!kfast_cur) return 0;
+	int p = kcpu_me()->no, now_ctx = now[p];
+	table *tables = all_tables[p];
+	struct context *ctx = all_ctx[p];
+	if (!kcpu_me()->fast) return 0;
 	for (int k = 0; k < ctx[now_ctx].n; k++) {
 		int w = ctx[now_ctx].filled[k] / KFAST_ENTRIES;
 		kfast_entry *e = &tables[now_ctx].e[w][ctx[now_ctx].filled[k] % KFAST_ENTRIES];
@@ -112,22 +124,36 @@ uint64_t kfast_check(int (*right)(uint64_t va, const uint8_t *host, int write), 
 	return stays;
 }
 
-void kfast_forget(uint64_t va)
+/* returns the processors that had it in the table they use now */
+unsigned kfast_forget(uint64_t va)
 {
-	if (!kfast_cur) return;
 	uint64_t page = va & 0x0000FFFFFFFFF000ULL;
 	int i = (va >> 12) & (KFAST_ENTRIES - 1);
-	for (int c = 0; c < NCTX; c++)
-		for (int w = 0; w < 2; w++)
-			if ((tables[c].e[w][i].tag & 0x8000FFFFFFFFF000ULL) == page) { set_tag(c, w, i, NONE); kfast_stats.forgotten++; }
+	unsigned had = 0;
+	for (int p = 0; p < kcpu_count; p++) {
+		if (!kcpus[p].fast) continue;
+		for (int c = 0; c < NCTX; c++)
+			for (int w = 0; w < 2; w++)
+				if ((all_tables[p][c].e[w][i].tag & 0x8000FFFFFFFFF000ULL) == page) {
+					set_tag(p, c, w, i, NONE);
+					kfast_stats.forgotten++;
+					if (c == now[p]) had |= 1u << p;
+				}
+	}
+	return had;
 }
 
-void kfast_flush(void)
+unsigned kfast_flush(void)
 {
-	if (!kfast_cur) return;
+	unsigned had = 0;
 	kfast_stats.flushes++;
-	for (int c = 0; c < NCTX; c++) ctx[c].stale = 1;
-	empty(now_ctx);
+	for (int p = 0; p < kcpu_count; p++) {
+		if (!kcpus[p].fast) continue;
+		for (int c = 0; c < NCTX; c++) all_ctx[p][c].stale = 1;
+		if (all_ctx[p][now[p]].n) had |= 1u << p;
+		empty(p, now[p]);
+	}
+	return had;
 }
 
 void kfast_start(void) { start(); }
@@ -135,27 +161,29 @@ void kfast_start(void) { start(); }
 void kfast_switch(uint64_t root0, uint64_t root1)
 {
 	start();
+	int p = kcpu_me()->no;
+	struct context *ctx = all_ctx[p];
 	kfast_stats.switches++;
 	int old = 0;
 	for (int c = 0; c < NCTX; c++) {
 		if (ctx[c].root0 == root0 && ctx[c].root1 == root1) { old = c; goto found; }
 		if (ctx[c].used < ctx[old].used) old = c;
 	}
-	empty(old);
+	empty(p, old);
 	ctx[old].root0 = root0; ctx[old].root1 = root1;
 	kfast_stats.fresh++;
 found:
-	if (ctx[old].stale) empty(old);
+	if (ctx[old].stale) empty(p, old);
 	ctx[old].used = ++clock_;
-	now_ctx = old;
-	kfast_cur = &tables[old];
+	now[p] = old;
+	kcpus[p].fast = &all_tables[p][old];
 }
 
 /* ---- the stubs ---- */
 
 static struct arena { uint64_t lo, hi, at; int first; } arenas[16];
 static int narenas;
-static struct site { uint64_t pc; uint32_t insn, branch, count; int next; uint64_t slow; } sites[NSITES];	/* count: before it has a stub */
+static struct site { uint64_t pc; uint32_t insn, branch, count; int next; uint64_t slow, look, access; } sites[NSITES];	/* count: before it has a stub */
 static int bucket[4096], group[4096], group_next[NSITES], nsites = 1;	/* 0 ends a list */
 static int owner[NSITES], nstubs;	/* the site of each stub, by number */
 static int h_pc(uint64_t pc) { return (int)((pc >> 2 ^ pc >> 14) & 4095); }
@@ -183,14 +211,62 @@ static struct arena *arena_of(uint64_t pc)
 }
 int kfast_in(uint64_t pc) { return arena_of(pc) != NULL; }
 
-uint64_t kfast_site(uint64_t pc, uint32_t *insn)
+static uint64_t *reg(void *state, uint32_t r)
 {
-	struct arena *a = arena_of(pc);
-	if (!a) return 0;
-	struct site *s = &sites[owner[a->first + (int)((pc - a->lo) / (WORDS * 4))]];
-	if (s->slow != pc) return 0;
-	*insn = s->insn;
-	return s->pc;
+	_STRUCT_ARM_THREAD_STATE64 *ss = state;
+	return (uint64_t *)(r == 29 ? &ss->__fp : r == 30 ? &ss->__lr : &ss->__x[r]);
+}
+
+/*
+ * A processor stopped with pc in a stub or in a copy of kfast_asm.S: as if at the
+ * kernel's instruction, not begun or done, so that it holds nothing from the table.
+ * sync: it stopped by a fault of its own, so in a copy the registers agree (they do not
+ * between any two instructions there); 0 is returned if it has to be left alone.
+ */
+int kfast_undo(void *state, int sync)
+{
+	_STRUCT_ARM_THREAD_STATE64 *ss = state;
+	uint64_t pc = ss->__pc;
+	if (pc >= (uint64_t)kfast_copy_forward && pc < (uint64_t)kfast_copy_end) {
+		if (!sync) return 0;
+		ss->__x[1] -= ss->__x[13]; ss->__x[3] -= ss->__x[14];
+		ss->__x[13] = ss->__x[14] = 0;
+		ss->__pc = pc >= (uint64_t)kfast_fill_bytes ? (uint64_t)kfast_fill_bytes : pc >= (uint64_t)kfast_copy_backward ? (uint64_t)kfast_copy_backward : (uint64_t)kfast_copy_forward;
+		return 1;
+	}
+	struct arena *ar = arena_of(pc);
+	if (!ar) return 1;
+	uint64_t k = (pc - ar->lo) / (WORDS * 4), at = ar->lo + k * WORDS * 4;
+	struct site *s = &sites[owner[ar->first + (int)k]];
+	const uint32_t *w = (const uint32_t *)at;
+	uint32_t a = w[0] & 31, b = w[0] >> 10 & 31, c = w[1] & 31;
+	if (pc == at || pc == s->slow) { ss->__pc = s->pc; return 1; }
+	if (pc > s->slow) { ss->__pc = s->pc + 4; return 1; }
+	uint64_t saved[3];
+	if (!km_rw(ss->__sp, saved, sizeof saved, 0)) { fprintf(stderr, "kfast: no stack at 0x%llx for the stub at 0x%llx\n", (unsigned long long)ss->__sp, (unsigned long long)pc); exit(1); }
+	if (pc > s->access && pc < s->slow - 8) {	/* the access is done: the write-back, if any, then out */
+		for (const uint32_t *p = (const uint32_t *)pc; (*p & 0x3F000000) == 0x11000000; p++) {
+			uint64_t imm = (uint64_t)(*p >> 10 & 4095) << (*p >> 22 & 1 ? 12 : 0), n = *reg(ss, *p >> 5 & 31);
+			*reg(ss, *p & 31) = *p >> 30 & 1 ? n - imm : n + imm;
+		}
+		ss->__pc = s->pc + 4;
+		if (pc == s->slow - 12) return 1;	/* (the branch out: they are back already) */
+	} else {
+		ss->__pc = s->pc;
+		if (pc == at + 4) saved[2] = ss->__x[c];	/* not saved yet */
+	}
+	ss->__x[a] = saved[0]; ss->__x[b] = saved[1]; ss->__x[c] = saved[2];
+	ss->__sp += 32;
+	return 1;
+}
+
+/* a processor stopped with pc in a stub: has it looked a page up, and not done its access yet? */
+int kfast_holds(uint64_t pc)
+{
+	struct arena *ar = arena_of(pc);
+	if (!ar) return 0;
+	struct site *s = &sites[owner[ar->first + (int)((pc - ar->lo) / (WORDS * 4))]];
+	return pc > s->look && pc <= s->access;
 }
 
 #define REACH (120LL << 20)
@@ -204,7 +280,8 @@ static struct arena *near(uint64_t pc)
 	uint64_t size = 1 << 20;
 	for (int k = 200; k > 6; k--) {
 		mach_vm_address_t at = (pc & ~((1ULL << 20) - 1)) + (uint64_t)((k & 1 ? 1 : -1) * (k / 2) * (int64_t)(1 << 20));
-		if (mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_FIXED) != KERN_SUCCESS) continue;
+		/* closed from the start: if the kernel comes here after all, it has to fault (kfast_evict) */
+		if (mach_vm_map(mach_task_self(), &at, size, 0, VM_FLAGS_FIXED, MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE, VM_INHERIT_NONE) != KERN_SUCCESS) continue;
 		int n = narenas;
 		kfast_arena(at, size);
 		return narenas > n ? &arenas[n] : NULL;
@@ -291,10 +368,37 @@ static void put_add(int d, int n, int64_t imm)	/* no flags; |imm| < 2^24 */
 }
 static uint32_t branch(uint64_t from, uint64_t to) { return 0x14000000 | ((uint32_t)((int64_t)(to - from) >> 2) & 0x3FFFFFF); }
 
+/*
+ * New contents for the 16 KiB pieces of private code from lo, `n` bytes. Another processor
+ * may be running there, or reading: so they are made ready elsewhere, closed for writing,
+ * and put in place in one go.
+ */
+int kfast_place(uint64_t lo, const void *from, uint64_t n, int over)
+{
+	void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (p == MAP_FAILED) return 0;
+	memcpy(p, from, n);
+	mach_vm_address_t at = lo;
+	vm_prot_t cur, max;
+	int ok = !mprotect(p, n, PROT_READ | PROT_EXEC) &&
+		 mach_vm_remap(mach_task_self(), &at, n, 0, VM_FLAGS_FIXED | (over ? VM_FLAGS_OVERWRITE : 0), mach_task_self(), (mach_vm_address_t)p, FALSE, &cur, &max, VM_INHERIT_NONE) == KERN_SUCCESS;
+	munmap(p, n);
+	if (ok) sys_icache_invalidate((void *)lo, n);
+	return ok;
+}
+
 /* write words into private code */
 static int write_code(uint64_t at, const uint32_t *w, int n)
 {
 	uint64_t lo = at & ~(G16 - 1), hi = (at + (uint64_t)n * 4 + G16 - 1) & ~(G16 - 1);
+	if (kcpu_count > 1) {
+		static uint8_t is[2 * G16];
+		if (hi - lo > sizeof is) return 0;
+		if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_EXEC)) return 0;	/* (closed until its first stub: near) */
+		memcpy(is, (void *)lo, hi - lo);
+		memcpy(is + (at - lo), w, (size_t)n * 4);
+		return kfast_place(lo, is, hi - lo, 1);
+	}
 	if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE)) return 0;
 	memcpy((void *)at, w, (size_t)n * 4);
 	if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_EXEC)) { perror("kfast"); exit(1); }
@@ -311,18 +415,20 @@ static int make(struct site *s)
 	int r[3], n = 0;
 	for (int i = 9; i < 18 && n < 3; i++) if (!(x.regs & 1u << i)) r[n++] = i;
 	uint32_t a = (uint32_t)r[0], b = (uint32_t)r[1], c = (uint32_t)r[2], w[WORDS];
-	uint64_t at = ar->at, var = (uint64_t)&kfast_cur;
+	uint64_t at = ar->at;
 	put_ = w;
 	put(0xA9BE03E0 | b << 10 | a);				/* stp a, b, [sp, #-32]! */
 	put(0xF9000BE0 | c);					/* str c, [sp, #16] */
 	if (x.rm >= 0) put(0x8B200000 | (uint32_t)x.rm << 16 | x.ext | (uint32_t)x.rn << 5 | a);	/* add a, xn, xm, extend */
 	else put_add((int)a, x.rn, x.imm);
-	put(0xD2800000 | (uint32_t)(var & 0xFFFF) << 5 | c);
-	for (uint32_t hw = 1; hw < 4; hw++) if (var >> (16 * hw) & 0xFFFF) put(0xF2800000 | hw << 21 | (uint32_t)(var >> (16 * hw) & 0xFFFF) << 5 | c);
-	put(0xF9400000 | c << 5 | c);				/* ldr c, [c] */
+	put(0xD53BD060 | c);					/* mrs c, tpidrro_el0 */
+	put(0x927DF000 | c << 5 | c);				/* and c, c, #-8 */
+	put(0xF9400000 | KCPU_SLOT / 8 << 10 | c << 5 | c);	/* ldr c, [c, #slot]: this processor */
+	put(0xF9400000 | KCPU_FAST / 8 << 10 | c << 5 | c);	/* ldr c, [c, #fast]: its table */
 	put(0xD3400000 | 12u << 16 | 20u << 10 | a << 5 | b);	/* ubfx b, a, #12, #9 */
 	if (x.write) put(0x91400000 | (uint32_t)(sizeof(kfast_entry) * KFAST_ENTRIES >> 12) << 10 | c << 5 | c);	/* add c, c, #8192 */
 	put(0x8B000000 | b << 16 | 4u << 10 | c << 5 | c);	/* add c, c, b, lsl #4 */
+	uint64_t look = at + (uint64_t)(put_ - w) * 4;
 	put(0xA9400000 | c << 10 | c << 5 | b);			/* ldp b, c, [c] */
 	put(0xCA000000 | a << 16 | b << 5 | b);			/* eor b, b, a: the place in the page, if it is this page */
 	if (x.size > 1) put_add((int)b, (int)b, x.size - 1);
@@ -330,6 +436,7 @@ static int make(struct site *s)
 	uint32_t *miss = put_; put(0);				/* cbnz b, slow */
 	put(0x8B000000 | c << 16 | a << 5 | a);			/* add a, a, c */
 	put(0xF9400BE0 | c);					/* ldr c, [sp, #16] */
+	uint64_t access = at + (uint64_t)(put_ - w) * 4;
 	put(x.again | a << 5);
 	if (x.back) put_add(x.rn, x.rn, x.back);
 	put(0xA8C203E0 | b << 10 | a);				/* ldp a, b, [sp], #32 */
@@ -342,9 +449,10 @@ static int make(struct site *s)
 	put(branch(at + (uint64_t)(put_ - w) * 4, s->pc + 4));
 	if (!write_code(at, w, (int)(put_ - w))) return 0;
 	s->branch = branch(s->pc, at);
-	if (!write_code(s->pc, &s->branch, 1)) { s->branch = 0; return 0; }
-	s->slow = slow;
+	s->slow = slow; s->look = look; s->access = access;
 	owner[ar->first + (int)((at - ar->lo) / (WORDS * 4))] = (int)(s - sites);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	if (!write_code(s->pc, &s->branch, 1)) { s->branch = 0; return 0; }
 	ar->at += WORDS * 4;
 	uint64_t g = s->pc & ~(G16 - 1);
 	group_next[s - sites] = group[h_group(g)];
@@ -388,6 +496,7 @@ int kfast_evict(uint64_t g)
 		if (*p) *p = group_next[i];
 		s->branch = 0; s->slow = 0; s->count = 0;
 	}
+	if (kcpu_count > 1) kcpu_settle(~0u);	/* nobody is in a stub there */
 	mach_vm_deallocate(mach_task_self(), a->lo, a->hi - a->lo);
 	a->lo = a->hi = a->at = 0;
 	kfast_stats.evicted++;
@@ -396,14 +505,13 @@ int kfast_evict(uint64_t g)
 
 /* a driver's own memcpy or memset (LiberNT's sdk/lib/crt/mem/arm64/mem_asm.s, linked into many
  * drivers): by its first words, sent to kfast_asm.S, as the kernel's own are */
-static void find_copies(uint64_t g)
+static void find_copies(uint64_t g, uint32_t *w)
 {
 	static uint64_t seen[4096];
 	static const uint32_t copy[] = { 0xAA0003EF, 0xB40048A2, 0xEB01001F, 0x54000089, 0x8B020023, 0xEB03001F, 0x540035A3, 0xEB01001F };
 	static const uint32_t set[] = { 0xAA0003EF, 0xB40006C2, 0x92401C21, 0xAA012021, 0xAA014021, 0xAA018021, 0xAA0103E3, 0xB5000301 };
 	if (seen[h_group(g)] == g) return;
 	seen[h_group(g)] = g;
-	uint32_t *w = (uint32_t *)g;
 	for (int i = 0; i <= (int)(G16 / 4) - 8; i++) {
 		if (w[i] != copy[0]) continue;
 		int is_copy = !memcmp(w + i, copy, sizeof copy);
@@ -422,12 +530,13 @@ static void find_copies(uint64_t g)
 	}
 }
 
-void kfast_apply(uint64_t g)
+void kfast_apply(uint64_t g, void *words)
 {
 	if (kfast_off) return;
-	find_copies(g);
+	uint32_t *w = words;
+	find_copies(g, w);
 	for (int i = group[h_group(g)]; i; i = group_next[i])
-		if ((sites[i].pc & ~(G16 - 1)) == g && *(uint32_t *)sites[i].pc == sites[i].insn) *(uint32_t *)sites[i].pc = sites[i].branch;
+		if ((sites[i].pc & ~(G16 - 1)) == g && w[(sites[i].pc - g) / 4] == sites[i].insn) w[(sites[i].pc - g) / 4] = sites[i].branch;
 }
 
 uint32_t kfast_original(uint64_t pc, uint32_t now)

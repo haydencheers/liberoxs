@@ -6,6 +6,12 @@
 // which reloads every register from the frames (macOS keeps x18 to itself, so
 // LiberNT's own return path cannot run here).
 	.text
+// this processor's PCR and block (kcpu.h). No interrupt is taken in this file's code
+.macro PCR reg
+	mrs	\reg, tpidrro_el0
+	and	\reg, \reg, #-8
+	ldr	\reg, [\reg, #401 * 8]
+.endm
 	.p2align 2
 	.globl _kx_sync_trampoline
 _kx_sync_trampoline:
@@ -23,8 +29,7 @@ _kx_sync_trampoline:
 	ldrb	w0, [x20, #4]			// TfSavedIrql
 	adrp	x16, _kx_targets@PAGE
 	add	x16, x16, _kx_targets@PAGEOFF
-	ldr	x17, [x16, #16]			// &KeArm64CurrentPcr
-	ldr	x17, [x17]
+	PCR	x17
 	ldrb	w1, [x17, #0x38]		// PcCurrentIrql
 	cmp	w0, w1
 	b.eq	1f
@@ -55,8 +60,7 @@ _kx_thread_user:
 	ldrb	w0, [x19, #4]			// TfSavedIrql
 	adrp	x16, _kx_targets@PAGE
 	add	x16, x16, _kx_targets@PAGEOFF
-	ldr	x17, [x16, #16]
-	ldr	x17, [x17]
+	PCR	x17
 	ldrb	w1, [x17, #0x38]		// PcCurrentIrql
 	cmp	w0, w1
 	b.eq	1f
@@ -94,8 +98,11 @@ _kx_irq_trampoline:
 // q8-q15, FPCR and FPSR are the thread's; the rest is in the frames.
 	.p2align 2
 _to_user:
-	adrp	x16, _kx_fp@PAGE
-	add	x16, x16, _kx_fp@PAGEOFF
+	mrs	x16, tpidrro_el0
+	and	x16, x16, #-8
+	ldr	x16, [x16, #400 * 8]
+	add	x17, x16, #4, lsl #12
+	add	x16, x17, #0x30			// kcpu.fp
 	stp	q8, q9, [x16]
 	stp	q10, q11, [x16, #32]
 	stp	q12, q13, [x16, #64]
@@ -103,8 +110,7 @@ _to_user:
 	mrs	x2, fpcr
 	mrs	x3, fpsr
 	stp	x2, x3, [x16, #128]
-	adrp	x16, _kuser_stack_top@PAGE
-	ldr	x16, [x16, _kuser_stack_top@PAGEOFF]
+	ldr	x16, [x17, #0x28]		// kcpu.stack_top
 	mov	x0, x19
 	mov	sp, x16
 	mov	x29, #0
@@ -130,11 +136,13 @@ _kx_trap_return:
 	ldrb	w0, [x19, #4]			// TfSavedIrql
 	adrp	x16, _kx_targets@PAGE
 	add	x16, x16, _kx_targets@PAGEOFF
-	ldr	x17, [x16, #16]
-	ldr	x17, [x17]
+	PCR	x17
 	ldrb	w1, [x17, #0x38]		// PcCurrentIrql
 	cmp	w0, w1
 	b.eq	1f
 	ldr	x16, [x16, #8]			// KiRestoreTrapFrameIrql
 	blr	x16
 1:	brk	#0x5ec6
+	.globl _kx_end
+_kx_end:
+	nop

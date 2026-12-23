@@ -12,14 +12,18 @@ void kfast_note(uint64_t pc, uint32_t insn);
 /* va's page is at `host`: for reads, or for reads and writes */
 void kfast_fill(uint64_t va, const uint8_t *host, int write);
 /* the kernel's TLBI of one address, of everything; another address space (its two roots) */
-void kfast_forget(uint64_t va);
-void kfast_flush(void);
+unsigned kfast_forget(uint64_t va);
+unsigned kfast_flush(void);	/* both: the processors that had something of it (kcpu_settle) */
 void kfast_switch(uint64_t root0, uint64_t root1);
-/* is pc in code of ours? And if it is an instruction of the kernel's there: where that belongs (0: no) */
+/* is pc in code of ours? */
 int kfast_in(uint64_t pc);
-uint64_t kfast_site(uint64_t pc, uint32_t *insn);
-/* a new copy of the 16 KiB of code at g (still writable): put the branches in again */
-void kfast_apply(uint64_t g);
+/* a stopped processor (its _STRUCT_ARM_THREAD_STATE64) back at an instruction of the kernel's; 0: not possible there */
+int kfast_undo(void *state, int sync);
+int kfast_holds(uint64_t pc);
+/* new contents for private code, in one go */
+int kfast_place(uint64_t lo, const void *from, uint64_t n, int over);	/* over: what is there now goes; else nothing may be there */
+/* a new copy of the 16 KiB of code at g, still at `words`: put the branches in again */
+void kfast_apply(uint64_t g, void *words);
 /* the kernel needs the 16 KiB at g, where stubs are: their branches go; 1 if the place is free now */
 int kfast_evict(uint64_t g);
 /* the word the kernel has at pc, if the one there now is our branch; else `now` */
@@ -32,5 +36,4 @@ extern struct kfast_stats { long sites, refused, fills, forgotten, flushes, swit
 extern int kfast_off, kfast_after;
 /* the kernel's memcpy, memmove and memset with the same table (kfast_asm.S) */
 void kfast_start(void);	/* the table, before their first use */
-extern void *kfast_cur;
 extern uint32_t kfast_copy_forward[], kfast_copy_backward[], kfast_fill_bytes[], kfast_copy_end[], kfast_memmove[], kfast_memset[];

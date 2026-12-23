@@ -135,6 +135,7 @@ prompt in your terminal.
 | `LIBEROXS_TYPE=text` | Type text into the window (with `LIBEROXS_TYPE_AFTER=seconds`); prints how long each key took to show |
 | `LIBEROXS_SHARE_DRIVE=letter` | The drive letter for `--share` (default `M`) |
 | `LIBEROXS_RAM=N` | Windows' memory in MiB (2048 unless set; macOS provides only what is used) |
+| `LIBEROXS_CPUS=N` | Windows gets N processors (1 unless set; 2 and 4 are tested, 8 is the most). New; the disk has to be from the latest build (`tools/liberoxs --update`) |
 | `LIBEROXS_SOUND=none` | No sound card. `=FILE.wav`: what Windows plays goes into that file and nothing is heard |
 | `LIBEROXS_NET=none` | No network: Windows' adapter does not start |
 

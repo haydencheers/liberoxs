@@ -25,8 +25,24 @@
 	csel	\delta, x11, xzr, eq
 .endm
 .macro table
-	adrp	x15, _kfast_cur@PAGE
-	ldr	x15, [x15, _kfast_cur@PAGEOFF]
+	mrs	x15, tpidrro_el0		// this processor's (kcpu.h)
+	and	x15, x15, #-8
+	ldr	x15, [x15, #400 * 8]
+	add	x15, x15, #4, lsl #12
+	ldr	x15, [x15, #0x20]
+.endm
+
+// A round that stops at its store is done again from its load (kfast_undo), so none may write
+// over what it reads: x16 and x17 are 64 and 8, or more than there ever is if that is too much
+.macro rounds
+	subs	x9, x3, x1
+	cneg	x9, x9, lo
+	mov	x16, #64
+	cmp	x9, x16
+	csinv	x16, x16, xzr, hs
+	mov	x17, #8
+	cmp	x9, x17
+	csinv	x17, x17, xzr, hs
 .endm
 
 // memmove (and memcpy) and memset from the start, for drivers that have their own
@@ -52,6 +68,8 @@ _kfast_copy_forward:
 	mov	x14, #0
 	cbz	x2, 9f
 	table
+	rounds
+Lp00:
 0:	// this piece: x12 bytes, within one page of each
 	orr	x9, x1, #~4095
 	neg	x12, x9
@@ -65,7 +83,8 @@ _kfast_copy_forward:
 	lookup	x3, x14, 8192
 	add	x1, x1, x13
 	add	x3, x3, x14
-1:	cmp	x12, #64
+Lp01:
+1:	cmp	x12, x16
 	b.lo	2f
 	ldp	x4, x5, [x1]
 	ldp	x6, x7, [x1, #16]
@@ -80,7 +99,7 @@ _kfast_copy_forward:
 	sub	x2, x2, #64
 	sub	x12, x12, #64
 	b	1b
-2:	cmp	x12, #8
+2:	cmp	x12, x17
 	b.lo	3f
 	ldr	x4, [x1]
 	str	x4, [x3]
@@ -97,6 +116,7 @@ _kfast_copy_forward:
 	sub	x2, x2, #1
 	sub	x12, x12, #1
 	b	3b
+Lp04:
 4:	sub	x1, x1, x13
 	sub	x3, x3, x14
 	mov	x13, #0
@@ -109,6 +129,8 @@ _kfast_copy_backward:
 	mov	x14, #0
 	cbz	x2, 9f
 	table
+	rounds
+Lp10:
 0:	sub	x7, x1, #1
 	sub	x8, x3, #1
 	and	x12, x7, #4095
@@ -122,7 +144,8 @@ _kfast_copy_backward:
 	lookup	x8, x14, 8192
 	add	x1, x1, x13
 	add	x3, x3, x14
-1:	cmp	x12, #64
+Lp11:
+1:	cmp	x12, x16
 	b.lo	2f
 	ldp	x4, x5, [x1, #-16]
 	ldp	x6, x7, [x1, #-32]
@@ -137,7 +160,7 @@ _kfast_copy_backward:
 	sub	x2, x2, #64
 	sub	x12, x12, #64
 	b	1b
-2:	cmp	x12, #8
+2:	cmp	x12, x17
 	b.lo	3f
 	ldr	x4, [x1, #-8]
 	str	x4, [x3, #-8]
@@ -154,6 +177,7 @@ _kfast_copy_backward:
 	sub	x2, x2, #1
 	sub	x12, x12, #1
 	b	3b
+Lp14:
 4:	sub	x1, x1, x13
 	sub	x3, x3, x14
 	mov	x13, #0
@@ -166,12 +190,14 @@ _kfast_fill_bytes:
 	mov	x14, #0
 	cbz	x2, 9f
 	table
+Lp20:
 0:	orr	x9, x3, #~4095
 	neg	x12, x9
 	cmp	x12, x2
 	csel	x12, x12, x2, lo
 	lookup	x3, x14, 8192
 	add	x3, x3, x14
+Lp21:
 1:	cmp	x12, #64
 	b.lo	2f
 	stp	x4, x4, [x3]
@@ -195,9 +221,17 @@ _kfast_fill_bytes:
 	sub	x2, x2, #1
 	sub	x12, x12, #1
 	b	3b
+Lp24:
 4:	sub	x3, x3, x14
 	mov	x14, #0
 	cbnz	x2, 0b
 9:	ret
 _kfast_copy_end:
 	nop
+// each routine's piece: where the look-up begins, where the cursors are translated, where
+// the last access is done (kcpu.c, settle)
+	.section __DATA,__const
+	.align 3
+	.globl _kfast_pieces
+_kfast_pieces:
+	.quad	Lp00, Lp01, Lp04, Lp10, Lp11, Lp14, Lp20, Lp21, Lp24

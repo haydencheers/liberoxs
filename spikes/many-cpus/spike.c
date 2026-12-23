@@ -125,7 +125,7 @@ static double rate(int cpus)
 }
 
 /* 3 */
-static _Atomic int reading; static double saw;
+static _Atomic int reading, done; static double saw;	/* `done` stays until the next round ends: the writer cannot miss it */
 static void *reader(void *a)
 {
 	(void)a; hv_vcpu_exit_t *e; hv_vcpu_t v = cpu(1, &e);
@@ -133,7 +133,7 @@ static void *reader(void *a)
 		HV(hv_vcpu_set_reg(v, HV_REG_X4, i & 1 ? 2001 : 1001));
 		HV(hv_vcpu_set_reg(v, HV_REG_PC, CODE_VA + (uint64_t)(guest_read - guest)));
 		reading = i + 1;
-		go(v, e, 2); saw = now(); reading = -(i + 1);
+		go(v, e, 2); saw = now(); done = i + 1;
 	}
 	HV(hv_vcpu_destroy(v)); return NULL;
 }
@@ -170,11 +170,11 @@ int main(void)
 		usleep(300);
 		__atomic_store_n(pte, (RAM + (i & 1 ? DATA(1) : DATA(9)) * 4096ULL) | attr, __ATOMIC_SEQ_CST);
 		usleep(300);
-		if (reading == i + 1) kept++;	/* still on the old page: its TLB has it */
+		if (done != i + 1) kept++;	/* still on the old page: its TLB has it */
 		HV(hv_vcpu_set_reg(v, HV_REG_PC, CODE_VA + (uint64_t)(guest_tlbi - guest)));
 		double a = now(); go(v, e, 1); double b = now(); cost += b - a; if (b - a > worst) worst = b - a;
-		double lim = now() + 1e8; while (reading != -(i + 1) && now() < lim) ;
-		if (reading == -(i + 1)) sum++; else { printf("round %d: the other processor never saw the change\n", i); exit(1); }
+		double lim = now() + 1e8; while (done != i + 1 && now() < lim) ;
+		if (done == i + 1) sum++; else { printf("round %d: the other processor never saw the change\n", i); exit(1); }
 	}
 	pthread_join(t, NULL);
 	printf("   %d of 200 times the old page stayed in use until the flush; after it %llu of 200 saw the new one; a flush costs %.1f us (worst %.1f)\n", kept, sum, cost / 200 / 1000, worst / 1000);

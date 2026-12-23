@@ -35,14 +35,20 @@ static uint8_t *xlate_fill(uint64_t va, int write)
 
 static void on_segv(int sig, siginfo_t *si, void *ctx)
 {
-	(void)sig; (void)si;
+	(void)sig;
 	ucontext_t *uc = ctx;
-	uint32_t insn = 0;
-	uint64_t pc = uc->uc_mcontext->__ss.__pc, site = kfast_site(pc, &insn);
-	if (site) uc->uc_mcontext->__ss.__pc = pc = site;
-	else if (kfast_in(pc)) { fprintf(stderr, "a fault inside a stub, at its word %llu\n", (pc & 0x3FFF) % 192 / 4); exit(2); }
-	kemul_insn = insn;
-	if (!insn) insn = *(uint32_t *)pc;
+	kfast_undo(&uc->uc_mcontext->__ss, 1);	/* in a stub: as at its own place */
+	uint64_t pc = uc->uc_mcontext->__ss.__pc;
+	if (kfast_in(pc)) { fprintf(stderr, "a fault inside a stub, at its word %llu\n", (pc & 0x3FFF) % 192 / 4); exit(2); }
+	if (pc >= (uint64_t)kfast_copy_forward && pc < (uint64_t)kfast_copy_end) {	/* one of the copies, from its start again: its page into the table */
+		uint64_t va = (uint64_t)si->si_addr & ~4095ULL;
+		uint8_t *p = xlate(va, 1);
+		if (!p) { fprintf(stderr, "a copy outside the buffer\n"); exit(2); }
+		kfast_fill(va, p, 0); kfast_fill(va, p, 1);
+		return;
+	}
+	uint32_t insn = kfast_original(pc, *(uint32_t *)pc);
+	kemul_insn = insn != *(uint32_t *)pc ? insn : 0;
 	int ok = kemul_access(ctx, fast ? xlate_fill : xlate);
 	if (ok && fast) kfast_note(pc, insn);
 	if (!ok) {
@@ -50,6 +56,12 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		exit(2);
 	}
 }
+
+/* kcpu.c and kmem.c, as far as they are needed here: one processor */
+kcpu kcpus[KCPUS];
+int kcpu_count = 1;
+void kcpu_settle(unsigned mask) { (void)mask; }
+int km_rw(uint64_t va, void *buf, uint64_t n, int write) { if (write) memcpy((void *)va, buf, n); else memcpy(buf, (void *)va, n); return 1; }
 
 typedef struct { uint64_t r[8]; uint8_t v[32]; } out_t;
 typedef void case_fn(uint8_t *p, out_t *o);
@@ -154,6 +166,11 @@ static int copies(uint8_t *real)
 
 int main(void)
 {
+	{	/* the stubs find the processor by this (kcpu.c) */
+		pthread_key_t k = 0;
+		while (k < KCPU_KEY) if (pthread_key_create(&k, NULL)) return 1;
+		pthread_setspecific(KCPU_KEY, &kcpus[0]);
+	}
 	static uint8_t real[SZ] __attribute__((aligned(SZ)));
 	trap = mmap(NULL, SZ, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	struct sigaction sa = { .sa_sigaction = on_segv, .sa_flags = SA_SIGINFO };

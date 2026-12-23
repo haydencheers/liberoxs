@@ -52,7 +52,7 @@ system drive](docs/first-desktop.png)
 - Sound: what Windows plays comes out of the Mac's current output, with
   Windows' own volume control. There is no microphone.
 - Windows' clock and time zone are the Mac's.
-- Of the 330 `kernel32_apitest` tests that report a result, 309 pass with no
+- Of the 330 `kernel32_apitest` tests that report a result, 308 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
   to how liberoxs is set up (no `C:` drive, programs run as SYSTEM, a RAM disk).
 
@@ -65,7 +65,8 @@ system drive](docs/first-desktop.png)
   Only `--desktop` logs a user on.
 - Each Windows program's windows as Mac windows of their own: the desktop is
   one Mac window.
-- More than one CPU: Windows sees one.
+- More than one CPU, unless you ask: `LIBEROXS_CPUS=2` (or 4) before the command
+  gives Windows more. It is new. Firefox then starts in 3.5 s instead of 5.5 s.
 - A rare hang during start-up was found and fixed on 22 Dec 2026. Too few runs
   have happened since to call it gone.
 

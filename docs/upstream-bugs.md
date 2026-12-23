@@ -167,3 +167,22 @@ clock has been read.
 **How to see it.** Choose Sydney (in December) or New York (in July) as the time
 zone, restart, and look at what `GetTimeZoneInformation` returns: always 0 ("no
 daylight saving here") where it should be 2.
+
+## LiberNT: a slow processor is given up, then joins anyway
+
+**Project:** LiberNT (`ntos/ke/arm64/stubs.c`, `KeStartAllProcessors`). **Found:**
+23 Dec 2026, starting many copies of Windows at once. **Confirmed upstream:** not tried
+on LiberNT in QEMU. The code involved is LiberNT's own.
+
+**What goes wrong.** On a very busy computer, Windows can start with fewer processors than
+it was given, and may then crash or hang.
+
+**The cause.** Windows starts its processors one by one, and waits for each to say it has
+begun. The wait is a count to ten million, not a time. If a processor takes longer, Windows carries
+on without it, but the processor does begin later, using memory Windows
+no longer keeps for it. The link to the crashes is likely, not proven: the runs that crashed
+or hung mostly had processors missing, and since the change there have been none.
+
+**What we do.** Patch 0044 waits as long as it takes.
+
+**How to see it.** Give Windows 4 processors in each of 8 copies on a 12-core Mac.

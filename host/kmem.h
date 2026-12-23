@@ -85,12 +85,16 @@ int km_present(uint64_t va);
 /* the raw last-level entry for va (~0 if a table above it is missing), for reports */
 uint64_t km_entry(uint64_t va);
 void km_dump_walk(uint64_t va);
+/* an exclusive store at va failed as its load was not done by hand: the next load is to be (kemul_lost_va) */
+void km_unshare(uint64_t va);
 int km_check(const char **what, uint64_t *where);
 extern long km_fast_checked, km_fast_behind;	/* entries of kfast.c's table it found right */
 /* the kernel wrote a system register (TTBR0/1: another address space) */
 void km_msr(uint32_t enc, uint64_t old, uint64_t value);
 /* the kernel ran a TLBI */
 void km_tlbi(uint32_t insn, uint64_t xt);
+extern int km_batch;	/* the kernel's DSBs call kuser_flush (kpatch.c) */
+void km_ic(void);	/* ... or an IC, with several processors */
 /* AT S1E1R/W: the PAR_EL1 value */
 uint64_t km_at(uint32_t insn, uint64_t va);
 /* why km_fault said no, for the report */
@@ -98,7 +102,7 @@ extern char km_why[200];
 extern struct km_stats { long mirrored, unmirrored, dirtied, tlbi, split, flips, switches, copies, taken, split_scattered, split_missing, user_direct, bulk, bulk_bytes, flushes, rechecked; } km_stats;
 extern int km_explain;
 extern int km_last_kind;
-extern volatile uint64_t *km_roots;
+extern volatile uint64_t *km_roots;	/* two for each processor */
 extern volatile uint64_t *km_empty_root;	/* the kernel's KiArm64EmptyUserRootPhysical */
 extern struct km_changed {	/* what the kernel changed, by its own TLBI and IC instructions: */
 	uint32_t code, vm_code;	/* since km_flush last looked; since the VM's I-cache was emptied */

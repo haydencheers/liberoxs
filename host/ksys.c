@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ksys.h"
+#include "kcpu.h"
+#include "kfast.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,10 +12,10 @@
 struct ksys_stats ksys_stats;
 void (*ksys_on_bugcheck)(void *uc);
 void (*ksys_on_tlbi)(uint32_t insn, uint64_t xt);
+void (*ksys_on_ic)(void);
 uint64_t (*ksys_on_at)(uint32_t insn, uint64_t va);
 int (*ksys_on_brk)(void *uc, uint32_t imm);
 void (*ksys_on_msr)(uint32_t enc, uint64_t old, uint64_t value);
-uint64_t ksys_pc;
 void (*ksys_after)(void *uc);
 void (*ksys_on_wfi)(void);
 
@@ -24,14 +26,26 @@ uint64_t ksys_counter(void)
 	return v;
 }
 int ksys_trace;
-static uint64_t regs[1 << 15];	/* the virtual system registers */
-static uint64_t daif_reset = 0x3C0;	/* interrupts masked at reset */
-static uint64_t *daifp = &daif_reset;	/* the kernel's KiLiberoxsDaif, once it is loaded */
-#define daif (*daifp)
+static uint64_t rest[KCPUS][1 << 15];	/* the virtual system registers but those with op1 = 0 (kcpu.h, el1) */
+static uint64_t pcs[KCPUS];
+#define daif (kcpu_me()->daif)
 
-uint64_t *ksys_reg(uint32_t enc) { return &regs[enc & 0x7FFF]; }
-uint64_t *ksys_daif(void) { return daifp; }
-void ksys_use_daif(uint64_t *where) { *where = *daifp; daifp = where; }
+uint64_t *ksys_reg_of(int cpu, uint32_t enc)
+{
+	enc &= 0x7FFF;
+	return (enc & 0x7800) == 0x4000 ? &kcpus[cpu].el1[enc & 2047] : &rest[cpu][enc];
+}
+uint64_t *ksys_reg(uint32_t enc) { return ksys_reg_of(kcpu_me()->no, enc); }
+uint64_t *ksys_daif(void) { return &daif; }
+uint64_t ksys_pc(void) { return pcs[kcpu_me()->no]; }
+void ksys_like_first(int cpu)	/* a new processor begins with the first one's settings */
+{
+	for (int i = 0; i < 2048; i++) kcpus[cpu].el1[i] = kcpus[0].el1[i];
+	for (int i = 0; i < 1 << 15; i++) rest[cpu][i] = rest[0][i];
+	*ksys_reg_of(cpu, KSYS_ENC(3, 3, 14, 3, 1)) = 0;	/* CNTV_CTL_EL0: its timer is off */
+	*ksys_reg_of(cpu, KSYS_ENC(3, 0, 0, 0, 5)) = (uint64_t)cpu;	/* MPIDR_EL1 */
+	kcpus[cpu].waiting = kcpus[cpu].mask = 0;
+}
 
 static void say(const char *s)
 {
@@ -49,8 +63,8 @@ static void die(ucontext_t *uc, const char *why, uint32_t insn)
 
 static uint64_t *xreg(ucontext_t *uc, int r)
 {
-	static uint64_t zero;
-	if (r == 31) { zero = 0; return &zero; }	/* xzr */
+	static uint64_t zeros[KCPUS];
+	if (r == 31) { uint64_t *z = &zeros[kcpu_me()->no]; *z = 0; return z; }	/* xzr */
 	if (r == 29) return (uint64_t *)&uc->uc_mcontext->__ss.__fp;
 	if (r == 30) return (uint64_t *)&uc->uc_mcontext->__ss.__lr;
 	return (uint64_t *)&uc->uc_mcontext->__ss.__x[r];
@@ -81,12 +95,11 @@ static void note_insn(uint32_t insn, uint64_t pc)
 	}
 }
 
-static void on_ill(int sig, siginfo_t *si, void *ctx)
+static void ill(void *ctx)
 {
-	(void)sig; (void)si;
 	ucontext_t *uc = ctx;
 	uint64_t pc = uc->uc_mcontext->__ss.__pc;
-	ksys_pc = pc;
+	pcs[kcpu_me()->no] = pc;
 	uint32_t insn = *(uint32_t *)pc;
 	int rt = insn & 31;
 	uint32_t enc = (insn >> 5) & 0x7FFF;
@@ -94,11 +107,11 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 
 	if ((insn & 0xFFF00000) == 0xD5300000) {	/* MRS Xt, <sysreg> */
 		ksys_stats.mrs++;
-		uint64_t v = regs[enc];
+		uint64_t v = *ksys_reg(enc);
 		if (enc == KSYS_ENC(3, 3, 4, 2, 1)) v = daif;	/* DAIF */
 		else if (enc == KSYS_ENC(3, 3, 14, 3, 1)) {	/* CNTV_CTL_EL0: ISTATUS is the counter reaching CVAL */
 			v &= 3;
-			if ((v & 1) && ksys_counter() >= regs[KSYS_ENC(3, 3, 14, 3, 2)]) v |= 4;
+			if ((v & 1) && ksys_counter() >= *ksys_reg(KSYS_ENC(3, 3, 14, 3, 2))) v |= 4;
 		}
 		*xreg(uc, rt) = v;
 	} else if ((insn & 0xFFF00000) == 0xD5100000) {	/* MSR <sysreg>, Xt */
@@ -106,8 +119,8 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 		uint64_t v = *xreg(uc, rt);
 		if (enc == KSYS_ENC(3, 3, 4, 2, 1)) daif = v & 0x3C0;
 		else {
-			uint64_t old = regs[enc];
-			regs[enc] = v;
+			uint64_t *reg = ksys_reg(enc), old = *reg;
+			*reg = v;
 			if (ksys_on_msr) ksys_on_msr(enc, old, v);
 		}
 	} else if ((insn & 0xFFF8F01F) == 0xD500401F) {	/* MSR <pstatefield>, #imm */
@@ -120,21 +133,24 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 		ksys_stats.sys++;
 		uint32_t op1 = (insn >> 16) & 7, crn = (insn >> 12) & 15;
 		if (crn == 7 && op1 == 0 && ((insn >> 8) & 15) == 8)	/* AT S1E1*: PAR_EL1 */
-			regs[KSYS_ENC(3, 0, 7, 4, 0)] = ksys_on_at ? ksys_on_at(insn, *xreg(uc, rt)) : 1;
+			*ksys_reg(KSYS_ENC(3, 0, 7, 4, 0)) = ksys_on_at ? ksys_on_at(insn, *xreg(uc, rt)) : 1;
 		else if (crn == 8 && ksys_on_tlbi)	/* TLBI */
 			ksys_on_tlbi(insn, *xreg(uc, rt));
+		else if (crn == 7 && op1 == 0 && ((insn >> 8) & 11) == 1 && ksys_on_ic)	/* IC IALLUIS, IALLU */
+			ksys_on_ic();
 	} else if (insn == 0xD69F03E0) {	/* ERET: to EL1h only, for now */
-		uint64_t spsr = regs[KSYS_ENC(3, 0, 4, 0, 0)];
+		uint64_t spsr = *ksys_reg(KSYS_ENC(3, 0, 4, 0, 0));
 		if ((spsr & 0x1F) != 5) die(uc, "eret to a mode other than EL1h", insn);
 		daif = spsr & 0x3C0;
 		uc->uc_mcontext->__ss.__cpsr = (uc->uc_mcontext->__ss.__cpsr & ~0xF0000000u) | (uint32_t)(spsr & 0xF0000000u);
-		uc->uc_mcontext->__ss.__pc = regs[KSYS_ENC(3, 0, 4, 0, 1)];
+		uc->uc_mcontext->__ss.__pc = *ksys_reg(KSYS_ENC(3, 0, 4, 0, 1));
 		ksys_stats.eret++;
 		if (ksys_after) ksys_after(uc);
 		return;
 	} else if (insn == 0xD503207F || insn == 0xD503205F) {	/* WFI, WFE */
 		ksys_stats.wfi++;
-		if (ksys_on_wfi) ksys_on_wfi();
+		if (insn == 0xD503205F && kcpu_count > 1) ;	/* waiting for another processor: the trap was the wait */
+		else if (ksys_on_wfi) ksys_on_wfi();
 		else usleep(100);
 	} else {
 		die(uc, "unemulated privileged instruction", insn);
@@ -148,9 +164,16 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 	if (ksys_after) ksys_after(uc);
 }
 
-static void on_trap(int sig, siginfo_t *si, void *ctx)
+static void on_ill(int sig, siginfo_t *si, void *ctx)
 {
 	(void)sig; (void)si;
+	KCPU_HANDLER(ctx, 1);
+	ill(ctx);
+	KCPU_HANDLER_END();
+}
+
+static void trap(void *ctx)
+{
 	ucontext_t *uc = ctx;
 	uint64_t pc = uc->uc_mcontext->__ss.__pc;
 	uint32_t insn = *(uint32_t *)pc;
@@ -176,14 +199,27 @@ static void on_trap(int sig, siginfo_t *si, void *ctx)
 	die(uc, "breakpoint", insn);
 }
 
+static void on_trap(int sig, siginfo_t *si, void *ctx)
+{
+	(void)sig; (void)si;
+	KCPU_HANDLER(ctx, 1);
+	trap(ctx);
+	KCPU_HANDLER_END();
+}
+
+void ksys_stack(void)
+{
+	static uint8_t altstack[KCPUS][1 << 20] __attribute__((aligned(16)));
+	stack_t ss = { .ss_sp = altstack[kcpu_me()->no], .ss_size = sizeof altstack[0] };
+	sigaltstack(&ss, NULL);
+}
+
 void ksys_install(void)
 {
 	/* handlers run on a stack of their own: the kernel's stack may be an
 	 * address the host has not mirrored yet, and macOS kills a process whose
 	 * signal it cannot deliver */
-	static uint8_t altstack[1 << 20] __attribute__((aligned(16)));
-	stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
-	sigaltstack(&ss, NULL);
+	ksys_stack();
 	struct sigaction sa = { .sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK };
 	sa.sa_sigaction = on_ill;
 	sigaction(SIGILL, &sa, NULL);

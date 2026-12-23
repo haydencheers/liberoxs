@@ -20,7 +20,7 @@
 
 #define UM_GROUP 4
 
-static ULONG MiUmCursor;
+static volatile ULONG MiUmCursor;
 volatile LONG64 MiUmGroupHits, MiUmGroupMisses;
 
 static BOOLEAN
@@ -39,11 +39,13 @@ MiUmFindBlock(PMI_PFN_DATABASE Db, ULONG Index)
 
     for (Scanned = 0; Scanned < Limit && Scanned < 4096; Scanned++)
     {
-        ULONG Base = (MiUmCursor & ~(UM_GROUP - 1));
+        ULONG Cursor = MI_PEEK(MiUmCursor), Base = Cursor & ~(UM_GROUP - 1);
 
         if (Base < Db->FirstFrame || Base + UM_GROUP > Db->DirectFrames)
             Base = (Db->FirstFrame + UM_GROUP - 1) & ~(UM_GROUP - 1);
-        MiUmCursor = Base + UM_GROUP;
+        /* each block is looked at by one processor: two that took the same one would scatter each other's group */
+        if ((ULONG)InterlockedCompareExchange((volatile LONG *)&MiUmCursor, (LONG)(Base + UM_GROUP), (LONG)Cursor) != Cursor)
+            continue;
         if (MiUmFrameFree(Db, Base) && MiUmFrameFree(Db, Base + 1) && MiUmFrameFree(Db, Base + 2) &&
             MiUmFrameFree(Db, Base + 3))
         {

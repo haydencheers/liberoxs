@@ -2,6 +2,8 @@
 #include "kmem.h"
 #include "ksys.h"
 #include "kfast.h"
+#include "kcpu.h"
+#include "kuser.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -205,6 +207,7 @@ static void set_add(uint64_t a, uint64_t base, const uint64_t *frames, int writa
 #define WHY(...) do { if (km_explain) snprintf(km_why, sizeof km_why, __VA_ARGS__); else strcpy(km_why, "-"); } while (0)
 static int in_reserve(uint64_t g);
 static void drop(uint64_t g);
+static int differs(uint64_t va);
 /* where scattered groups are: accesses per 1 GiB of address space (km_region_report) */
 static struct { uint64_t r; long n; } regions[256];
 static void km_note_region(uint64_t va)
@@ -261,14 +264,23 @@ static uint64_t *walk(uint64_t va, uint64_t *pa)
 	return NULL;
 }
 
+/* the kernel's entry becomes dirty, unless another processor changed it just now */
+static int dirty(uint64_t *e)
+{
+	uint64_t old = *(volatile uint64_t *)e;
+	while ((old & KM_VALID) && (old & KM_SW_WRITE)) {
+		if (!(old & KM_READONLY)) return 1;
+		if (__atomic_compare_exchange_n(e, &old, old & ~KM_READONLY, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) { km_stats.dirtied++; return 1; }
+	}
+	return 0;
+}
+
 /* a write to a clean page the kernel allows to be written: mark it dirty, as DBM would */
 static int writable(uint64_t *e)
 {
 	if (!(*e & KM_READONLY)) return 1;
 	if (!(*e & KM_SW_WRITE)) return 0;
-	*e &= ~KM_READONLY;
-	km_stats.dirtied++;
-	return 1;
+	return dirty(e);
 }
 
 /* read-only for good: not a clean page, whose first write is to be noticed, nor copy-on-write */
@@ -371,17 +383,20 @@ static int copy_code(uint64_t g, uint64_t va)
 	}
 	int ours = set_has(g) || in_reserve(g);
 	if (!ours && kfast_in(g)) kfast_evict(g);
-	for (int i = 0; i < 4; i++) kfast_forget(g + i * 4096ULL);	/* a write there has to come here, to drop the copy */
-	void *at;
-	if (ours) at = mmap((void *)g, G16, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
-	else {	/* never over the host's own memory */
-		mach_vm_address_t a = g;
-		at = mach_vm_allocate(mach_task_self(), &a, G16, VM_FLAGS_FIXED) == KERN_SUCCESS ? (void *)a : MAP_FAILED;
+	unsigned had = 0;
+	for (int i = 0; i < 4; i++) had |= kfast_forget(g + i * 4096ULL);	/* a write there has to come here, to drop the copy */
+	/* another processor may be writing there now, at a page it looked up before (a driver being
+	 * loaded beside one that runs: the copy kept the zeros from before) */
+	if (kcpu_count > 1) {
+		if (set_has(g)) mprotect((void *)g, G16, PROT_NONE);	/* (the same through a mirror) */
+		kcpu_settle(had);
 	}
-	if (at != (void *)g) return -1;
-	for (int i = 0; i < 4; i++) memcpy((uint8_t *)g + i * 4096, km_va(frames[i] >> 12), 4096);
-	kfast_apply(g);
-	if (mprotect((void *)g, G16, PROT_READ | PROT_EXEC)) { drop(g); set_del(g); return -1; }
+	static uint8_t made[G16] __attribute__((aligned(16)));
+	for (int i = 0; i < 4; i++) memcpy(made + i * 4096, km_va(frames[i] >> 12), 4096);
+	kfast_apply(g, made);
+	/* In one go, and never over the host's own memory. (Nothing of ours may be at a kernel address
+	 * for a moment before: another processor's stores went into the empty page that was there first.) */
+	if (!kfast_place(g, made, G16, ours)) { if (ours) { drop(g); set_del(g); } return -1; }
 	set_add(g, COPY, frames, 0);
 	km_stats.mirrored++;
 	km_stats.copies++;
@@ -396,10 +411,24 @@ static uint8_t *xlate_write(uint64_t va)
 	return km_xlate(va, 1);
 }
 
+/*
+ * Another processor's TLBI comes here only if km_filter counts something at its address
+ * (kpatch.c): so count first, then read the entries, then note what they said. Either its
+ * TLBI sees the count, and waits for the lock, or the new entry is what is read.
+ */
+static void expect(uint64_t va, int more)
+{
+	if (kcpu_count == 1) return;
+	FILTER(va) += (uint16_t)more;
+	if (more > 0) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
 uint8_t *km_xlate_fast(uint64_t va, int write)
 {
+	expect(va, 1);
 	uint8_t *p = write ? xlate_write(va) : km_xlate(va, 0);
 	if (p) kfast_fill(va, p, write);
+	expect(va, -1);
 	return p;
 }
 
@@ -469,12 +498,48 @@ uint64_t km_fill(uint64_t to, uint64_t fill, uint64_t n)
 	return done;
 }
 
+/* With several processors: is this part of the kernel's half not the same for all of them
+ * now (each process's view of its page tables, the session's memory)? Then no mirror, which
+ * all would see, but access by access, by each one's own tables. */
+static int differs(uint64_t va)
+{
+	int t = top(va);
+	if (t < KTOP) return 0;
+	if (t == KM_SELF_MAP_L0) return 1;
+	uint64_t mine = 0;
+	for (int c = 0; c < kcpu_count; c++) {
+		if (!kcpus[c].on) continue;
+		uint64_t r = (*ksys_reg_of(c, KSYS_ENC(3, 0, 2, 0, 1)) & KM_FRAME_MASK) >> 12;
+		if (r == root) continue;	/* the System process: it never has one (switch_root) */
+		uint64_t e = is_ram(r) ? table(r)[t] : 0;
+		/* none yet: a new session's first process is about to make one, without a word to us.
+		 * (A mirror of the other session's, made meanwhile, took the new one's drivers as they were
+		 * loaded: its own pages stayed empty, and it ran zeros) */
+		if (!(e & 1)) return 1;
+		if (mine && mine != e) return 1;
+		mine = e;
+	}
+	return 0;
+}
+
+void km_unshare(uint64_t va) { unmirror(va & ~(G16 - 1)); }
+
+static int group_fault(uint64_t va, int write, int exec);
 int km_fault(uint64_t va, int write, int exec)
+{
+	expect(va, 1);
+	int r = group_fault(va, write, exec);
+	expect(va, -1);
+	return r;
+}
+
+static int group_fault(uint64_t va, int write, int exec)
 {
 	uint64_t g = va & ~(G16 - 1), base = 0, frames[4] = { 0 };
 	uint64_t *e[4];
 	int valid = 0, prot = VM_PROT_READ | VM_PROT_WRITE;	/* never VM_PROT_EXECUTE: see copy_code */
 	km_why[0] = 0;
+	if (!write && kcpu_count > 1 && in_fixed(va) && km_is_code(va)) return 1;	/* another processor is changing it (kfast_place) */
 	if (in_fixed(va)) { WHY( "an access the protections forbid"); return 0; }
 	if (exec) {	/* code: from a private copy only (copy_code says why) */
 		if (copy_code(g, va) > 0) return 1;
@@ -486,6 +551,7 @@ int km_fault(uint64_t va, int write, int exec)
 		set_del(g);
 		km_stats.unmirrored++;
 	}
+	if (kfast_in(g) || kfast_in(g + G16 - 4)) kfast_evict(g);	/* the kernel uses the place where stubs were put */
 	for (int i = 0; i < 4; i++) {
 		uint64_t pa;
 		e[i] = walk(g + i * 4096ULL, &pa);
@@ -518,6 +584,7 @@ int km_fault(uint64_t va, int write, int exec)
 	if (nouser < 0) nouser = getenv("LIBEROXS_NOUSERMIRROR") != NULL;
 	int user = nouser && (g < 0x100000000ULL || g >= 0x8000000000ULL) && g < 0x400000000000ULL;
 	if (user) km_stats.user_direct++;
+	if (kcpu_count > 1 && !user) user = differs(g);
 	if (valid < 4 || nomirror || user || g < mlo || g >= mhi) {
 		/* a group with empty slots goes access by access: the kernel expects a
 		 * fault from an empty slot (a page made on first touch, or found from
@@ -548,7 +615,7 @@ int km_fault(uint64_t va, int write, int exec)
 		/* hardware dirty tracking, as DBM would do it: the whole group, since macOS maps it
 		 * as one (also when this page was dirty and a neighbour is still clean) */
 		for (int i = 0; i < 4; i++)
-			if ((*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { *e[i] &= ~KM_READONLY; km_stats.dirtied++; km_changed.vm_tlb = 1; }
+			if ((*e[i] & KM_SW_WRITE) && (*e[i] & KM_READONLY)) { dirty(e[i]); km_changed.vm_tlb = 1; }
 	}
 	/* macOS gives the 16 KiB one protection: writable only if all four pages are. The
 	 * kernel's own constants do not count when the page beside them is written (an
@@ -569,9 +636,15 @@ int km_fault(uint64_t va, int write, int exec)
 	mach_vm_address_t at = g;
 	vm_prot_t cur, max;
 	int ours = set_has(g) || in_reserve(g);
-	kern_return_t kr = mach_vm_remap(mach_task_self(), &at, G16, 0, VM_FLAGS_FIXED | (ours ? VM_FLAGS_OVERWRITE : 0), mach_task_self(),
-					 (mach_vm_address_t)km_va(base >> 12), FALSE, &cur, &max, VM_INHERIT_NONE);
-	if (kr == KERN_SUCCESS) kr = mach_vm_protect(mach_task_self(), g, G16, FALSE, prot);
+	kern_return_t kr;
+	if (kcpu_count > 1) {	/* with its protection from the start: another processor may be waiting to write */
+		cur = prot; max = VM_PROT_READ | VM_PROT_WRITE;
+		kr = mach_vm_remap_new(mach_task_self(), &at, G16, 0, VM_FLAGS_FIXED | (ours ? VM_FLAGS_OVERWRITE : 0), mach_task_self(),
+				       (mach_vm_address_t)km_va(base >> 12), FALSE, &cur, &max, VM_INHERIT_NONE);
+	} else
+		kr = mach_vm_remap(mach_task_self(), &at, G16, 0, VM_FLAGS_FIXED | (ours ? VM_FLAGS_OVERWRITE : 0), mach_task_self(),
+				   (mach_vm_address_t)km_va(base >> 12), FALSE, &cur, &max, VM_INHERIT_NONE);
+	if (kr == KERN_SUCCESS && kcpu_count == 1) kr = mach_vm_protect(mach_task_self(), g, G16, FALSE, prot);
 	if (kr != KERN_SUCCESS && !ours) {	/* the host's memory is there: this access by hand */
 		WHY( "mirroring 0x%llx: %s (the host's memory is there)", (unsigned long long)g, mach_error_string(kr));
 		km_stats.taken++;
@@ -731,14 +804,15 @@ static int still_right(mirror *m, int code_changed)
 static void km_flush(void)
 {
 	/* for all processors, then for this one again (MiArchInvalidateTlbAll): once is enough */
-	static uint64_t last_pc;
+	static uint64_t lasts[KCPUS];
 	static long last_traps;
+	uint64_t *last = &lasts[kcpu_me()->no], pc = ksys_pc();
 	long traps = ksys_stats.mrs + ksys_stats.msr + ksys_stats.msr_imm + ksys_stats.sys;
-	int again = ksys_pc > last_pc && ksys_pc - last_pc <= 16 && traps == last_traps + 1;
-	last_pc = ksys_pc; last_traps = traps;
+	int again = pc > *last && pc - *last <= 16 && traps == last_traps + 1;
+	*last = pc; last_traps = traps;
 	if (again) return;
 	km_stats.flushes++;
-	kfast_flush();
+	unsigned had = kfast_flush();
 	int changed = km_changed.code != 0;
 	km_changed.code = 0;
 	leaves(1);
@@ -748,17 +822,27 @@ static void km_flush(void)
 			km_stats.rechecked++;
 			if (!still_right(&ms[i], changed)) unmirror(ms[i].g);
 		}
+	if (kcpu_count > 1) kcpu_settle(had);
 }
 
 /* the kernel's KiLiberoxsRoots: where it sees the two root tables in use (MiArchPteWrite) */
 volatile uint64_t *km_roots;
+static void msr(uint32_t enc, uint64_t old, uint64_t value);
 
 void km_msr(uint32_t enc, uint64_t old, uint64_t value)
+{
+	if (enc != KSYS_ENC(3, 0, 2, 0, 0) && enc != KSYS_ENC(3, 0, 2, 0, 1)) return;
+	kcpu_lock();
+	msr(enc, old, value);
+	kcpu_unlock();
+}
+
+static void msr(uint32_t enc, uint64_t old, uint64_t value)
 {
 	if ((enc == KSYS_ENC(3, 0, 2, 0, 0) || enc == KSYS_ENC(3, 0, 2, 0, 1)) && old != value) {
 		km_stats.switches++;
 		int upper = enc == KSYS_ENC(3, 0, 2, 0, 1);
-		if (km_roots) km_roots[upper] = KM_PHYS_MAP + (value & KM_FRAME_MASK);
+		if (km_roots) km_roots[kcpu_me()->no * 2 + upper] = KM_PHYS_MAP + (value & KM_FRAME_MASK);
 		if (enc == KSYS_ENC(3, 0, 2, 0, 0)) km_sw0++; else km_sw1++;
 		static int all = -1;
 		if (all < 0) all = getenv("LIBEROXS_DROP_ALL") != NULL;	/* (the old way, to compare) */
@@ -768,14 +852,30 @@ void km_msr(uint32_t enc, uint64_t old, uint64_t value)
 	}
 }
 
+int km_batch;
+static void tlbi(uint32_t insn, uint64_t xt);
 void km_tlbi(uint32_t insn, uint64_t xt)
+{
+	kcpu_lock();
+	tlbi(insn, xt);
+	kcpu_unlock();
+	if (kcpu_count > 1) { if (km_batch) kcpu_me()->tlbi = 1; else kuser_flush(0); }
+}
+
+void km_ic(void)
+{
+	km_changed.code = 1;
+	kuser_flush(1);
+}
+
+static void tlbi(uint32_t insn, uint64_t xt)
 {
 	uint32_t crm = (insn >> 8) & 15, op2 = (insn >> 5) & 7;
 	km_stats.tlbi++;
 	km_changed.vm_tlb = 1;
 	if ((crm & 1) && (op2 & 1)) {	/* by address: VAE1, VAAE1, VALE1, VAALE1 and their IS/OS forms */
 		uint64_t va = (xt & 0xFFFFFFFFFFFULL) << 12;
-		if (!in_fixed(va)) { unmirror(va & ~(G16 - 1)); kfast_forget(va); }
+		if (!in_fixed(va)) { unmirror(va & ~(G16 - 1)); unsigned had = kfast_forget(va); if (kcpu_count > 1) kcpu_settle(had); }
 		return;
 	}
 	km_flush();

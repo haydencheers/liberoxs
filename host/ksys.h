@@ -8,6 +8,9 @@
 void ksys_install(void);
 /* virtual system register by its MRS/MSR encoding (op0:op1:CRn:CRm:op2, 15 bits) */
 uint64_t *ksys_reg(uint32_t enc);
+uint64_t *ksys_reg_of(int cpu, uint32_t enc);	/* another processor's */
+void ksys_like_first(int cpu);	/* its settings as the first one's, before it starts */
+void ksys_stack(void);	/* this thread's stack for signal handlers */
 /* the virtual PSTATE.DAIF (bits 9:6) */
 uint64_t *ksys_daif(void);
 #define KSYS_ENC(op0, op1, crn, crm, op2) ((((op0) - 2) << 14) | ((op1) << 11) | ((crn) << 7) | ((crm) << 3) | (op2))
@@ -25,14 +28,13 @@ extern void (*ksys_on_wfi)(void);	/* WFI/WFE: wait for an interrupt (kirq.c) */
 /* called after each emulated instruction, with the context to resume */
 extern void (*ksys_after)(void *uc);
 /* the instruction being emulated */
-extern uint64_t ksys_pc;
+uint64_t ksys_pc(void);
 /* called after each MSR to a system register: its encoding and the value */
 extern void (*ksys_on_msr)(uint32_t enc, uint64_t old, uint64_t value);
 /* called for each TLBI the kernel runs: the instruction and its register */
 extern void (*ksys_on_tlbi)(uint32_t insn, uint64_t xt);
+extern void (*ksys_on_ic)(void);	/* IC IALLU(IS), with several processors */
 /* called for each AT S1E1R/W: returns the PAR_EL1 value (bit 0 set: no translation) */
 extern uint64_t (*ksys_on_at)(uint32_t insn, uint64_t va);
 #define KSYS_BRK_BUGCHECK 0xD4224680u
 void ksys_report_insns(void (*show)(uint32_t insn, uint64_t pc, long n));
-/* keep DAIF at this address (the kernel reads and writes it there too) */
-void ksys_use_daif(uint64_t *where);

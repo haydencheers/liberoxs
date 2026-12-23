@@ -7,6 +7,7 @@
 #include "ktime.h"
 #include "kpatch.h"
 #include "kfast.h"
+#include "kcpu.h"
 #include "kemul.h"
 #include "kcon.h"
 #include "kshare.h"
@@ -176,8 +177,11 @@ const char *sym_at(uint64_t va, uint64_t *off)
 static const char *module_at(uint64_t va, uint64_t *off);
 static void backtrace_from(uint64_t fp_)
 {
-	uint64_t *fp = (uint64_t *)fp_;
-	for (int d = 0; d < 24 && fp && ((uint64_t)fp & 7) == 0 && (uint64_t)fp > 0x100000000ULL; d++, fp = (uint64_t *)fp[0]) {
+	uint64_t fp[2] = { fp_, 0 };
+	for (int d = 0; d < 24 && fp[0] && (fp[0] & 7) == 0 && fp[0] > 0x100000000ULL; d++) {
+		mach_vm_size_t got = 0;	/* (a frame may be damaged, or of another program: never touch it directly) */
+		uint64_t at = fp[0];
+		if ((mach_vm_read_overwrite(mach_task_self(), at, 16, (mach_vm_address_t)fp, &got) != KERN_SUCCESS || got != 16) && !km_rw(at, fp, 16, 0)) break;
 		uint64_t o, mo; const char *n = sym_at(fp[1], &o), *m = module_at(fp[1], &mo);
 		if (strcmp(m, "?") && strcmp(m, "ntoskrnl.exe")) fprintf(stderr, "  #%d %s+0x%llx\n", d, m, (unsigned long long)mo);
 		else fprintf(stderr, "  #%d %s+0x%llx\n", d, n, (unsigned long long)o);
@@ -192,7 +196,7 @@ static void check_mirrors(const char *after)
 	if (km_check(&what, &where)) { last_bad = 0; return; }
 	if ((where & ~0x3FFFULL) == last_bad) return;
 	last_bad = where & ~0x3FFFULL;
-	const char *fn = sym_at(ksys_pc, &o);
+	const char *fn = sym_at(ksys_pc(), &o);
 	fprintf(stderr, "check: after %s at %s+0x%llx: %s (0x%llx)\n", after, fn, (unsigned long long)o, what, (unsigned long long)where);
 	if (strstr(what, "look-up")) km_dump_walk(where);
 }
@@ -231,6 +235,71 @@ static const char *module_at(uint64_t va, uint64_t *off)
 	return "?";
 }
 
+/* what the other processors are doing */
+static void others(void)
+{
+	static int once;
+	if (once++) return;	/* a fault in the report itself */
+	ktrap_history(sym_at);
+	uint64_t o, lo;
+	const char *f, *l;
+	static struct { _STRUCT_ARM_THREAD_STATE64 ss; int ok; } st[KCPUS];
+	/* all stopped for a moment, and only then the words: one of them may hold stdio's lock */
+	for (int i = 0; kcpu_count > 1 && i < kcpu_count; i++) {
+		mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+		kcpu *c = &kcpus[i];
+		if (!c->on || pthread_equal(c->thread, pthread_self()) || thread_suspend(c->port) != KERN_SUCCESS) continue;
+		st[i].ok = thread_get_state(c->port, ARM_THREAD_STATE64, (thread_state_t)&st[i].ss, &n) == KERN_SUCCESS;
+		if (st[i].ok && c->uc) st[i].ss = ((ucontext_t *)c->uc)->uc_mcontext->__ss;
+		thread_resume(c->port);
+	}
+	for (int i = 0; kcpu_count > 1 && i < kcpu_count; i++) {
+		kcpu *c = &kcpus[i];
+		if (!c->on) continue;
+		uint64_t pcr = pthread_equal(c->thread, pthread_self()) ? kcpu_pcr() : 0, thread = 0;
+		if (!pcr) { uint64_t *slots = (uint64_t *)((uint8_t *)c->slots + KPCR_SLOT); pcr = *slots; }
+		km_rw(pcr + 0x988, &thread, 8, 0);	/* PcCurrentThread */
+		fprintf(stderr, "processor %d: thread %llx, daif %llx, waiting %llx, mask %llx, own lines pending %x enabled %x%s%s%s%s\n", i, (unsigned long long)thread, (unsigned long long)c->daif, (unsigned long long)c->waiting,
+			(unsigned long long)c->mask, ((uint32_t *)sym("LiberoxsOwnPending"))[i], ((uint32_t *)sym("LiberoxsOwnEnabled"))[i], c->uc ? ", in a handler" : "", c->in_host ? ", in the host's loop" : "",
+			c->in_guest ? ", in a program" : "", c->sleeping ? ", asleep" : "");
+		if (!st[i].ok) continue;
+		f = sym_at(st[i].ss.__pc, &o); l = sym_at(st[i].ss.__lr, &lo);
+		fprintf(stderr, "  pc %s+0x%llx, lr %s+0x%llx, sp %llx\n", f, (unsigned long long)o, l, (unsigned long long)lo, (unsigned long long)st[i].ss.__sp);
+		thread_basic_info_data_t b1, b2;	/* frozen, asleep or running? */
+		mach_msg_type_number_t bn = THREAD_BASIC_INFO_COUNT;
+		if (thread_info(c->port, THREAD_BASIC_INFO, (thread_info_t)&b1, &bn) == KERN_SUCCESS) {
+			usleep(20000);
+			bn = THREAD_BASIC_INFO_COUNT;
+			thread_info(c->port, THREAD_BASIC_INFO, (thread_info_t)&b2, &bn);
+			fprintf(stderr, "  suspended %d times, run state %d; in 20 ms: %d us of its own, %d us in macOS\n", b2.suspend_count, b2.run_state,
+				(b2.user_time.seconds - b1.user_time.seconds) * 1000000 + b2.user_time.microseconds - b1.user_time.microseconds,
+				(b2.system_time.seconds - b1.system_time.seconds) * 1000000 + b2.system_time.microseconds - b1.system_time.microseconds);
+		}
+		/* going round one instruction's signal for ever? The first few places its handlers were called from */
+		uint64_t seen[4] = { 0 };
+		for (int k = 0, n = 0; k < 4000 && n < 4; k++) {
+			_STRUCT_ARM_THREAD_STATE64 now = { 0 };
+			uint32_t insn = 0;
+			int in = 0, new = 1;
+			uint32_t esr = 0; uint64_t far = 0;
+			if (thread_suspend(c->port) != KERN_SUCCESS) break;
+			ucontext_t *uc = c->uc;
+			if (uc) { now = uc->uc_mcontext->__ss; esr = uc->uc_mcontext->__es.__esr; far = uc->uc_mcontext->__es.__far; in = 1; }
+			thread_resume(c->port);
+			usleep(20);
+			if (!in) continue;
+			for (int j = 0; j < n; j++) new &= seen[j] != now.__pc;
+			if (!new) continue;
+			seen[n++] = now.__pc;
+			if (now.__pc >= KM_KSEG0_BASE) km_rw(now.__pc, &insn, 4, 0);
+			f = sym_at(now.__pc, &o); l = sym_at(now.__lr, &lo);
+			fprintf(stderr, "  a handler for %s+0x%llx (%llx: %08x), ESR %08x at %llx, lr %s+0x%llx\n", f, (unsigned long long)o, (unsigned long long)now.__pc, insn, esr, (unsigned long long)far, l, (unsigned long long)lo);
+			if (n == 1 && now.__pc >= KM_KSEG0_BASE) backtrace_from(now.__fp);
+		}
+		if (st[i].ss.__pc >= KM_KSEG0_BASE) backtrace_from(st[i].ss.__fp);
+	}
+}
+
 static void on_bugcheck(void *ctx)
 {
 	ucontext_t *uc = ctx;
@@ -244,6 +313,7 @@ static void on_bugcheck(void *ctx)
 		if (strcmp(m, "?")) fprintf(stderr, "  parameter %d: %s+0x%llx\n", i, m, (unsigned long long)mo);
 	}
 	backtrace_from(uc->uc_mcontext->__ss.__fp);
+	others();
 	report();
 }
 
@@ -364,7 +434,7 @@ static void note_slow(uint64_t va, uint64_t pc, uint64_t lr, uint64_t fp)
 	}
 	if (slow[i].n == 1000) {	/* the entries as they are while the group is busy */
 		for (int k = 0; k < 4; k++) slow[i].e[k] = km_entry(g + k * 4096ULL);
-		uint64_t pcr = *(uint64_t *)sym("KeArm64CurrentPcr"), thread = 0;
+		uint64_t pcr = kcpu_pcr(), thread = 0;
 		if (pcr) km_rw(pcr + 0x988, &thread, 8, 0);	/* PcCurrentThread */
 		if (thread) km_rw(thread + 0x240, &slow[i].proc, 8, 0);
 	}
@@ -384,17 +454,7 @@ static uint64_t copy_entry(const char *name, const uint32_t *host)	/* the kernel
 	return (uint64_t)p;
 }
 static uint64_t copy_fwd, copy_bwd, copy_fill;
-/* a fault in the host's own copy routine (kfast_asm.S): the same moment in the kernel's */
-static int copy_as_kernel(ucontext_t *uc)
-{
-	uint64_t pc = uc->uc_mcontext->__ss.__pc;
-	if (pc < (uint64_t)kfast_copy_forward || pc >= (uint64_t)kfast_copy_end) return 0;
-	__uint64_t *x = uc->uc_mcontext->__ss.__x;
-	x[1] -= x[13]; x[3] -= x[14];
-	x[13] = x[14] = 0;
-	uc->uc_mcontext->__ss.__pc = pc >= (uint64_t)kfast_fill_bytes ? copy_fill : pc >= (uint64_t)kfast_copy_backward ? copy_bwd : copy_fwd;
-	return 1;
-}
+static int is_copy_of_ours(uint64_t pc) { return pc == (uint64_t)kfast_copy_forward || pc == (uint64_t)kfast_copy_backward || pc == (uint64_t)kfast_fill_bytes; }
 
 static int copy_for_kernel(ucontext_t *uc)
 {
@@ -405,11 +465,12 @@ static int copy_for_kernel(ucontext_t *uc)
 	}
 	uint64_t pc = uc->uc_mcontext->__ss.__pc;
 	__uint64_t *x = uc->uc_mcontext->__ss.__x;
-	if (pc >= (uint64_t)kfast_copy_forward && pc < (uint64_t)kfast_fill_bytes) {
-		uint64_t to = x[3] - x[14], from = x[1] - x[13];
-		if ((to > from ? to - from : from - to) < 64) return 0;	/* as below, and it stays where it is */
+	/* one of ours, at its start (kfast_undo): the same moment in the kernel's */
+	int ours = is_copy_of_ours(pc);
+	if (ours) {
+		pc = pc == (uint64_t)kfast_fill_bytes ? copy_fill : pc == (uint64_t)kfast_copy_backward ? copy_bwd : copy_fwd;
+		uc->uc_mcontext->__ss.__pc = pc;
 	}
-	if (copy_as_kernel(uc)) pc = uc->uc_mcontext->__ss.__pc;
 	if (pc < fwd || pc >= end) return 0;
 	uint64_t to = x[3], from = x[1], n = x[2], done;
 	if (pc >= fill) {
@@ -418,7 +479,7 @@ static int copy_for_kernel(ucontext_t *uc)
 	} else {
 		/* closer than one round of the loop, some of it may be overwritten already */
 		uint64_t apart = to > from ? to - from : from - to;
-		if (apart < 64) return 0;
+		if (apart < 64 && !ours) return 0;
 		int back = pc >= bwd;
 		done = km_copy(to, from, n, back);
 		x[3] = back ? to - done : to + done;
@@ -430,7 +491,17 @@ static int copy_for_kernel(ucontext_t *uc)
 	return 1;
 }
 
+/* with kcpu_lock: 1 the kernel goes on; 0 the fault is the kernel's to look at */
+static int fault(siginfo_t *si, ucontext_t *uc, uint32_t *esr_, uint64_t *fault_va);
+static void segv(int sig, siginfo_t *si, void *ctx);
 static void on_segv(int sig, siginfo_t *si, void *ctx)
+{
+	KCPU_HANDLER(ctx, 1);
+	segv(sig, si, ctx);
+	KCPU_HANDLER_END();
+}
+
+static void segv(int sig, siginfo_t *si, void *ctx)
 {
 	ucontext_t *uc = ctx;
 	uint64_t pc = uc->uc_mcontext->__ss.__pc, off;
@@ -440,35 +511,14 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	 * has nothing to do, as RAM here is coherent */
 	int cm = (ec & ~1u) == 0x24 && (esr & (1u << 8));
 	uint64_t fault_va = (uint64_t)si->si_addr;
-	/* in a stub of kfast.c, at the kernel's own instruction: as if at its place in the kernel */
-	uint32_t moved = 0;
-	uint64_t site = kfast_site(pc, &moved);
-	if (site) uc->uc_mcontext->__ss.__pc = pc = site;
-	kemul_insn = moved;
 	/* data (0x24/0x25) and instruction (0x20/0x21) aborts: perhaps a kernel mapping to mirror */
-	if ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)
-		switch (km_fault((uint64_t)si->si_addr, (ec & ~1u) == 0x24 && (esr & (1u << 6)) && !cm, (ec & ~1u) == 0x20)) {
-		case 1: return;
-		case 2: if (cm) { slow_cm++; km_last_kind = 3; sample_fn(pc); uc->uc_mcontext->__ss.__pc = pc + 4; return; }
-			kemul_fault_va = 0;
-			if ((ec & ~1u) == 0x24 && copy_for_kernel(uc)) return;
-			if (uc->uc_mcontext->__ss.__pc != pc) {	/* one of our copies, at a page that is not there: the kernel's, at its own routine */
-				pc = uc->uc_mcontext->__ss.__pc;
-				fault_va = km_stopped_va;	/* (not always the one that faulted: the other page may be the one missing) */
-				esr = (esr & ~(1u << 6)) | (km_stopped_write ? 1u << 6 : 0);
-				slow_failed++;
-				break;
-			}
-			if (!moved && !kfast_off && (ec & ~1u) == 0x24) moved = *(uint32_t *)pc;
-			if ((ec & ~1u) == 0x24 && kemul_access(uc, kfast_off ? km_xlate : km_xlate_fast)) {
-				if (!kfast_off && !kemul_insn && km_is_code(pc)) kfast_note(pc, moved);
-				note_slow((uint64_t)si->si_addr, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp); return; }
-			slow_failed++;
-			/* an access that runs into a page that is not there: the kernel's to fix, at that page */
-			if (kemul_fault_va) fault_va = kemul_fault_va;
-			else fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", moved ? moved : *(uint32_t *)pc);
-		}
-	if (copy_as_kernel(uc)) pc = uc->uc_mcontext->__ss.__pc;
+	if ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20) {
+		kcpu_lock();
+		int done = fault(si, uc, &esr, &fault_va);
+		kcpu_unlock();
+		if (done) return;
+		pc = uc->uc_mcontext->__ss.__pc;
+	}
 	/* anything else the kernel's own code did: the kernel's fault handler decides */
 	if (pc >= KM_KSEG0_BASE && pc < IMPORT_TRAP && ((ec & ~1u) == 0x24 || (ec & ~1u) == 0x20)) {
 		uint64_t far = fault_va;
@@ -504,8 +554,66 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		f, (unsigned long long)off, lf, (unsigned long long)lroff);
 	if (km_why[0]) fprintf(stderr, "kmem: %s\n", km_why);
 	backtrace_from(uc->uc_mcontext->__ss.__fp);
+	{	/* its registers, and its stack as it sees it and by the kernel's tables */
+		__uint64_t *x = uc->uc_mcontext->__ss.__x;
+		uint64_t sp = uc->uc_mcontext->__ss.__sp;
+		for (int i = 0; i < 28; i += 4) fprintf(stderr, "  x%-2d %016llx %016llx %016llx %016llx\n", i, x[i], x[i + 1], x[i + 2], x[i + 3]);
+		fprintf(stderr, "  x28 %016llx fp %016llx sp %016llx, processor %d, esr %x\n", x[28], uc->uc_mcontext->__ss.__fp, (unsigned long long)sp, kcpu_me()->no, esr);
+		for (int i = -24; i < 200; i++) {
+			uint64_t v = 0, t = 0; mach_vm_size_t got;
+			int seen = mach_vm_read_overwrite(mach_task_self(), sp + i * 8LL, 8, (mach_vm_address_t)&v, &got) == KERN_SUCCESS, is = km_rw(sp + i * 8LL, &t, 8, 0);
+			if (i > 7 && !v && !t) continue;
+			fprintf(stderr, "  sp%+4d: %016llx %016llx%s%s %s\n", i * 8, (unsigned long long)v, (unsigned long long)t, seen ? "" : " (not mapped)", is ? "" : " (no page)", t >> 44 == 4 ? sym_at(t, &off) : "");
+		}
+		km_dump_walk(sp);
+		uint64_t far = ktrap_last_far();
+		fprintf(stderr, "  entries: of the stack %016llx, of its last exception's address %llx %016llx\n", (unsigned long long)km_entry(sp), (unsigned long long)far, (unsigned long long)km_entry(far));
+	}
+	others();
 	report();
 	_exit(71);
+}
+
+static int fault(siginfo_t *si, ucontext_t *uc, uint32_t *esr_, uint64_t *fault_va)
+{
+	uint64_t pc = uc->uc_mcontext->__ss.__pc, va = (uint64_t)si->si_addr;
+	uint32_t esr = *esr_, ec = esr >> 26;
+	int cm = (ec & ~1u) == 0x24 && (esr & (1u << 8)), data = (ec & ~1u) == 0x24, write = data && (esr & (1u << 6)) && !cm;
+	/* the kernel's instruction there; `moved` if a branch to a stub is in its place */
+	uint32_t insn = 0, moved = 0;
+	int ours = is_copy_of_ours(pc);
+	static uint64_t lost[KCPUS];	/* a group where the next exclusive load is to be done by hand */
+	uint64_t *mylost = &lost[kcpu_me()->no];
+	if (data && pc >= KM_KSEG0_BASE) { insn = *(uint32_t *)pc; uint32_t was = kfast_original(pc, insn); if (was != insn) moved = insn = was; }
+	kemul_insn = moved;
+	int how = *mylost && (va & ~0x3FFFULL) == *mylost && data && !write && (insn & 0x3FC00000) == 0x08400000 && km_present(va) ? 2 : km_fault(va, write, !data);
+	if (how == 1) return 1;
+	if (how == 2) {
+		if (cm) { slow_cm++; km_last_kind = 3; sample_fn(pc); uc->uc_mcontext->__ss.__pc = pc + 4; return 1; }
+		kemul_fault_va = 0;
+		if (data && copy_for_kernel(uc)) return 1;
+		if (ours) {	/* one of our copies, at a page that is not there: the kernel's, at its own routine */
+			*fault_va = km_stopped_va;	/* (not always the one that faulted: the other page may be the one missing) */
+			*esr_ = (esr & ~(1u << 6)) | (km_stopped_write ? 1u << 6 : 0);
+			slow_failed++;
+			return 0;
+		}
+		if (data && kemul_access(uc, kfast_off ? km_xlate : km_xlate_fast)) {
+			if (kemul_lost_va && kcpu_count > 1) { *mylost = va & ~0x3FFFULL; km_unshare(va); }
+			if (!kfast_off && !moved && km_is_code(pc)) kfast_note(pc, insn);
+			note_slow(va, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__fp);
+			return 1;
+		}
+		slow_failed++;
+		/* an access that runs into a page that is not there: the kernel's to fix, at that page */
+		if (kemul_fault_va) *fault_va = kemul_fault_va;
+		else fprintf(stderr, "kemul: cannot do instruction 0x%08x\n", insn);
+	}
+	if (is_copy_of_ours(uc->uc_mcontext->__ss.__pc)) {	/* the kernel's fault, at its own routine */
+		uint64_t p = uc->uc_mcontext->__ss.__pc;
+		uc->uc_mcontext->__ss.__pc = p == (uint64_t)kfast_fill_bytes ? copy_fill : p == (uint64_t)kfast_copy_backward ? copy_bwd : copy_fwd;
+	}
+	return 0;
 }
 
 static void on_alarm(int sig, siginfo_t *si, void *ctx)
@@ -522,6 +630,7 @@ static void on_alarm(int sig, siginfo_t *si, void *ctx)
 			(unsigned long long)*ksys_reg(KSYS_ENC(3, 3, 14, 3, 1)), (long long)(*ksys_reg(KSYS_ENC(3, 3, 14, 3, 2)) - ksys_counter()));
 	}
 	backtrace_from(uc->uc_mcontext->__ss.__fp);
+	others();
 	report();
 	_exit(73);
 }
@@ -534,7 +643,7 @@ static int on_brk(void *ctx, uint32_t imm)
 		/* a thread's system routine returned: it is a user thread, about to
 		 * leave for user mode (KiThreadStartup reads x18 there, which macOS
 		 * has cleared). The host takes it to the VM. */
-		uint64_t pcr = *(uint64_t *)sym("KeArm64CurrentPcr"), thread = 0, trap = 0, process = 0, upc = 0, usp = 0;
+		uint64_t pcr = kcpu_pcr(), thread = 0, trap = 0, process = 0, upc = 0, usp = 0;
 		char name[16] = "?";
 		km_rw(pcr + 0x988, &thread, 8, 0);	/* PcCurrentThread */
 		km_rw(thread + 0x88, &trap, 8, 0);	/* ThTrapFrame */
@@ -656,6 +765,8 @@ static void report(void)
 	fprintf(stderr, "user mode: the VM's TLB emptied at %ld entries, its I-cache too at %ld\n", kuser_stats.emptied_tlb, kuser_stats.emptied_all);
 	fprintf(stderr, "user mode: the VM's counter set %ld times\n", kuser_stats.counter_set);
 	if (kuser_stats.host_calls) fprintf(stderr, "user mode: %ld calls to the host (console)\n", kuser_stats.host_calls);
+	if (kcpu_count > 1) fprintf(stderr, "processors: the lock taken %ld times, waited for %ld; %ld times another's look-ups waited for (%ld stops), %ld flushes of programs' processors at once\n",
+		kcpu_stats.locks, kcpu_stats.slept, kcpu_stats.settled, kcpu_stats.stopped, kuser_stats.broadcasts);
 	kuser_report();
 }
 
@@ -686,6 +797,10 @@ int main(int argc, char **argv)
 	reserve_images(argv);
 	if (argc < 3) { fprintf(stderr, "usage: kstart ntoskrnl.exe ntoskrnl.syms [step]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
+	kcpu_init();
+	kcpu_count = getenv("LIBEROXS_CPUS") ? atoi(getenv("LIBEROXS_CPUS")) : 1;
+	if (kcpu_count < 1 || kcpu_count > KCPUS) { fprintf(stderr, "liberoxs: LIBEROXS_CPUS is 1 to %d\n", KCPUS); return 2; }
+	if (kcpu_count > 1) setenv("LIBEROXS_NOUSERMIRROR", "1", 1);	/* each processor has another program's memory */
 	/* the terminal's standard output is the Windows console's alone (kcon.c);
 	 * the host's own messages go to standard error */
 	if (kcon_wanted() && !getenv("LIBEROXS_GUI")) kcon_init();
@@ -705,6 +820,7 @@ int main(int argc, char **argv)
 	ksys_on_tlbi = getenv("LIBEROXS_CHECK") ? tlbi_checked : km_tlbi;
 	ksys_on_msr = getenv("LIBEROXS_CHECK") ? msr_checked : km_msr;
 	ksys_on_brk = on_brk;
+	ksys_on_ic = km_ic;
 	ksys_on_at = km_at;
 	/* the CPU the kernel sees: an Apple core, with what this Mac's M-series has
 	 * (sysctl hw.optional.arm): CSV2/CSV3 (no Meltdown, so no KVA shadow), DIT,
@@ -882,9 +998,9 @@ int main(int argc, char **argv)
 			if (kload_bind(&kl_modules[i], import_trap)) return 1;
 		load_syms(argv[2]);
 		if (!getenv("LIBEROXS_NOPATCH")) {	/* (to compare) */
-			kpatch_vars v = { sym("KiLiberoxsDaif"), sym("KiLiberoxsIrqWaiting"), sym("KiArm64EmptyUserRootPhysical") };
+			kpatch_vars v = { sym("KiArm64EmptyUserRootPhysical") };
 			long n = 0;
-			for (int i = 0; i < kl_count && v.daif && v.waiting && v.empty_root; i++) {
+			for (int i = 0; i < kl_count && v.empty_root; i++) {
 				pe_image *m = &kl_modules[i].img;
 				for (uint32_t j = 0; j < m->nsections; j++)
 					if (m->sections[j].flags & 0x20000000)
@@ -943,9 +1059,7 @@ int main(int argc, char **argv)
 		kfast_arena((uint64_t)km_va(at), pages * 4096);
 	}
 
-	/* until KiInitializeSystem installs its own, a zeroed per-CPU block */
-	static uint8_t early_pcr[0x10000] __attribute__((aligned(4096)));
-	*(uint64_t *)sym("KeArm64CurrentPcr") = (uint64_t)early_pcr;
+	*(uint64_t *)sym("KeArm64CurrentPcr") = kcpu_pcr();	/* zeroes, until KiInitializeSystem installs its own */
 
 	boot.RamBase = (uint64_t)ram;
 	boot.RamFirstPage = RAM_FIRST_PAGE;
@@ -965,15 +1079,13 @@ int main(int argc, char **argv)
 		.enabled = (volatile uint32_t *)sym("LiberoxsEnabled"),
 		.vector = sym("KiArm64PermVectorIrqSpx_Handler"),
 		.code_lo = KM_KSEG0_BASE + (RAM_FIRST_PAGE << 12), .code_hi = KM_KSEG0_BASE + (RAM_FIRST_PAGE << 12) + RAM_BYTES,
-		.waiting = (volatile int32_t *)sym("KiLiberoxsIrqWaiting"),
+		.own_pending = (volatile uint32_t *)sym("LiberoxsOwnPending"),
+		.own_enabled = (volatile uint32_t *)sym("LiberoxsOwnEnabled"),
 	});
-	ksys_use_daif((uint64_t *)sym("KiLiberoxsDaif"));
-	if (sym("KiLiberoxsTpidr")) kuser_use_tpidr((volatile uint64_t *)sym("KiLiberoxsTpidr"));
-	else { fprintf(stderr, "kstart: the kernel has no KiLiberoxsTpidr\n"); return 1; }	/* the kernel reads and writes it directly (lxdaif.h) */
+	if (!sym("LiberoxsOwnPending")) { fprintf(stderr, "kstart: the kernel is older than this program\n"); return 1; }	/* (they share the processors' blocks: lxdaif.h) */
 	kx_targets.handler = sym("KiLiberoxsSyncEntry");	/* into KiArm64HandleSynchronousException, unwindably */
 	if (!kx_targets.handler) { fprintf(stderr, "kstart: the kernel has no KiLiberoxsSyncEntry\n"); return 1; }
 	kx_targets.restore_irql = sym("KiRestoreTrapFrameIrql");
-	kx_targets.pcr_ptr = sym("KeArm64CurrentPcr");
 	kx_targets.thread_startup_exit = sym("KiArm64ThreadStartupExit");
 	kx_targets.irq_dispatch = sym("KiArm64InterruptDispatchOnIsrStack");
 	kx_targets.irq_save_debug = sym("KiArm64SaveIrqUserDebugState");

@@ -75,7 +75,7 @@ A group gets one protection from macOS, though its four pages may differ:
   the group is mirrored writable once the data is written. A stray write by
   the kernel to those constants would then not be caught.
 
-With `LIBEROXS_NOUSERMIRROR=1` (a step towards several processors, `plan.md` 7.6)
+With several processors (`LIBEROXS_CPUS`, below), or `LIBEROXS_NOUSERMIRROR=1`,
 the memory of programs is never mirrored. One address means another page for each
 program, and a Mac process has one meaning for an address, so two processors
 could not run the kernel for two programs at once. Instead an instruction that
@@ -148,8 +148,24 @@ When Windows has nothing to do, its idle loop runs `wfi`. The host waits about
 2 ms (work usually comes back quickly while something is being drawn), then
 sleeps until the next timer deadline or a device interrupt.
 
-More than one CPU would need either one Mac process per Windows process, or
-mirrors shared between threads; that's plan 7.6.
+## Several processors
+
+`LIBEROXS_CPUS=2` (up to 8) gives Windows more processors. Each is a Mac thread with
+a virtual CPU of its own in the one VM, and the kernel runs on all of them at once.
+
+- **What each has of its own** (`host/kcpu.h`): system registers, interrupt mask, look-up table,
+  the kernel's processor block. The kernel's code finds it through the thread: `TPIDRRO_EL0`
+  points to the thread's pthread values, and two of those are liberoxs's (`lxdaif.h`). An interrupt in the middle
+  of such a look-up goes back to its start (`kirq.c`, `restart`).
+- **Programs' memory** is never mapped in the Mac process, and kernel memory only where it
+  is the same for all processors (`differs` in `kmem.c`): each processor looks up the rest by its own tables.
+- **A page that goes away.** The kernel's TLBI empties the look-up tables of all processors, and
+  waits until none is between look-up and access (`kcpu_settle`). It stops the others' threads to
+  look where they are, and never changes them. Programs' TLBs are emptied once for all
+  TLBIs before a DSB, by a broadcast from the VM (`kuser_flush`).
+- **Nothing temporary at a kernel address.** Another processor may use it at that moment, so
+  mirrors and copies of code are made elsewhere and put in place in one step (`kfast_place`).
+- **One lock** for mirrors, look-up tables and stubs, and one for devices.
 
 ## Devices
 

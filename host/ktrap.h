@@ -5,7 +5,7 @@
 
 /* the kernel functions the stand-in vector calls */
 extern struct kx_targets {
-	uint64_t handler, restore_irql, pcr_ptr;
+	uint64_t handler, restore_irql, unused;
 	uint64_t thread_startup_exit, irq_dispatch, irq_save_debug, irq_load_debug;
 	uint64_t trap_return;	/* KiTrapReturn, where the host puts brk #0x5ec5 */
 } kx_targets;
@@ -21,3 +21,5 @@ extern int ktrap_verbose;	/* print each exception delivered */
 
 /* the instruction the host puts at the start of KiTrapReturn */
 #define KTRAP_BRK_TRAP_RETURN 0xD42BD8A0u	/* brk #0x5ec5 */
+void ktrap_history(const char *(*name)(uint64_t va, uint64_t *off));	/* the last exceptions delivered */
+uint64_t ktrap_last_far(void);	/* this processor's last one's address */

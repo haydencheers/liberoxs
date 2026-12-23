@@ -9,12 +9,13 @@ typedef struct {
 	volatile uint32_t *enabled;	/* LiberoxsEnabled */
 	uint64_t vector;		/* KiArm64PermVectorIrqSpx_Handler */
 	uint64_t code_lo, code_hi;	/* where the kernel's code is: an IRQ goes in only there */
-	volatile int32_t *waiting;	/* KiLiberoxsIrqWaiting: an IRQ waits for the kernel to unmask */
+	volatile uint32_t *own_pending, *own_enabled;	/* LiberoxsOwnPending, LiberoxsOwnEnabled: lines 0-31 of each processor */
 } kirq_targets;
 struct kirq_stats { long timer, taken, deferred; unsigned long long slept_ns; };
 extern struct kirq_stats kirq_stats;
 void kirq_start(const kirq_targets *t);
 void kirq_raise(unsigned line);
+void kirq_wake(int cpu);	/* a processor has an interrupt to take */
 void kirq_level(unsigned line, int (*asserted)(void));	/* one level-triggered line: raised again while asserted() */	/* raise a device line (any thread) */
 #define KIRQ_INPUT_LINE 48
 #define KIRQ_SOUND_LINE 50	/* the end of a period of sound (ksound.c, overlay lxaudio.cpp) */

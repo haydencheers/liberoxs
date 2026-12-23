@@ -23,15 +23,16 @@ __attribute__((noreturn)) void ktrap_user_irq(const kuser_regs *r, uint64_t kern
 
 /* interrupts (kirq.c): is one pending and enabled? (also latches the timer) */
 int kirq_poll(void);
-/* set while the thread is inside the VM; kirq stops the VM with kuser_kick */
-extern volatile int kuser_in_guest;
-void kuser_kick(void);
+/* stop a processor that runs a program (kcpu.in_guest) */
+void kuser_kick(int cpu);
+void kuser_cpu(void);	/* this thread's virtual CPU */
+/* with several processors: empty all virtual CPUs' TLBs (code: and instruction caches) */
+void kuser_flush(int code);
 /* what kuser_go set up, now, when already on the host's stack */
 __attribute__((noreturn)) void kuser_run(void);
 
-extern struct kuser_stats { long entries, svc, aborts, other, irqs, kicks, kicks_in_vector, host_calls, emptied_all, emptied_tlb, counter_set; } kuser_stats;
+extern struct kuser_stats { long entries, svc, aborts, other, irqs, kicks, kicks_in_vector, host_calls, emptied_all, emptied_tlb, counter_set, broadcasts; } kuser_stats;
 
 extern int kuser_verbose;
 void kuser_report(void);
-void kuser_use_tpidr(volatile uint64_t *where);	/* the kernel's KiLiberoxsTpidr */
 

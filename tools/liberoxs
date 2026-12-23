@@ -41,6 +41,10 @@ if [ ! -f "$disk" ]; then
 	echo "liberoxs: a new disk, build/disk.img, from the built image" >&2
 elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)" ]; then
 	echo "liberoxs: Windows on build/disk.img is not from the latest build; tools/liberoxs --update brings it up to date and keeps what is on it" >&2
+	if [ "${LIBEROXS_CPUS:-1}" -gt 1 ]; then
+		echo "liberoxs: with several processors (LIBEROXS_CPUS) Windows and liberoxs have to be from the same build: update first" >&2
+		exit 1
+	fi
 fi
 pwshdir='X:\Program Files\PowerShell\7'
 if [ -n "$pwsh" ]; then

@@ -1,0 +1,268 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 15:32:03 +1100
+Subject: [PATCH] [NTOS:KE/ARM64] Several processors under liberoxs
+
+Each processor is a macOS thread. The kernel finds its processor block through
+the thread, page-table changes reach the others through the host, and the start
+of a processor is waited for as long as it takes.
+---
+ ntos/hal/arm64/start.c           |  9 ++++++++
+ ntos/include/internal/arm64/ke.h |  7 +++++-
+ ntos/ke/arm64/ctxswitch.S        | 17 +++++++++------
+ ntos/ke/arm64/irql.c             |  8 ++++++-
+ ntos/ke/arm64/kiinit.c           |  9 ++++++++
+ ntos/ke/arm64/stubs.c            |  5 +++++
+ ntos/mm/arch/arm64/cpu.c         |  5 ++---
+ sdk/include/ndk/arm64/ketypes.h  | 37 +++++++++++++++++++++++++++-----
+ 8 files changed, 80 insertions(+), 17 deletions(-)
+
+diff --git a/ntos/hal/arm64/start.c b/ntos/hal/arm64/start.c
+index 69b607a0..1cad1623 100644
+--- a/ntos/hal/arm64/start.c
++++ b/ntos/hal/arm64/start.c
+@@ -702,6 +702,15 @@ HalStartNextProcessor(
+         return FALSE;
+     }
+ 
++#if defined(LIBEROXS)
++    /* a processor is a thread of the host's process: no firmware, no trampoline */
++    {
++        BOOLEAN NTAPI KiLiberoxsStartProcessor(ULONG64 Pc, ULONG64 Sp, PVOID Argument);
++
++        return KiLiberoxsStartProcessor(ProcessorState->ContextFrame.Pc, ProcessorState->ContextFrame.Sp, LoaderBlock);
++    }
++#endif
++
+     /*
+      * Determine which processor to start next, skipping over any MADT GICC
+      * entries whose enabled flag is clear. Advancing past disabled cores (rather
+diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
+index 9143fd1a..0ba34c7c 100644
+--- a/ntos/include/internal/arm64/ke.h
++++ b/ntos/include/internal/arm64/ke.h
+@@ -813,7 +813,12 @@ KiSetCurrentIrql(
+     }
+ 
+ #if defined(LIBEROXS)
+-    *(volatile UCHAR *)((PUCHAR)KeGetPcr() + ARM64_KPCR_CURRENT_IRQL) = (UCHAR)Value;
++    {
++        ULONG64 Pcr;
++
++        __asm__ __volatile__(KI_LX_PCR "\n\tstrb %w1, [%0, #" ARM64_KPCR_STRINGIFY(ARM64_KPCR_CURRENT_IRQL) "]"
++                             : "=&r"(Pcr) : "r"(Value) : "memory");
++    }
+ #elif defined(_MSC_VER) && !defined(__clang__)
+     _ReadWriteBarrier();
+     __writex18byte(ARM64_KPCR_CURRENT_IRQL, (UCHAR)Value);
+diff --git a/ntos/ke/arm64/ctxswitch.S b/ntos/ke/arm64/ctxswitch.S
+index d3e93054..38f5cec7 100644
+--- a/ntos/ke/arm64/ctxswitch.S
++++ b/ntos/ke/arm64/ctxswitch.S
+@@ -1,5 +1,8 @@
+ #include <asm.h>
+ #include <ksarm64.h>
++#ifdef LIBEROXS
++#include <libernt/arm64/lxdaif.h>
++#endif
+ 
+ #define KI_SWAP_EXCEPTION_FRAME_LENGTH ((KEXCEPTION_FRAME_LENGTH + 15) & ~15)
+ 
+@@ -247,9 +250,9 @@ KiSwapContext:
+     str     x29, [sp, #SwFp]
+ #ifdef LIBEROXS
+     /* liberoxs: TPIDR_EL0 here is the macOS thread's, which macOS rewrites;
+-     * the user thread's value lives in KiLiberoxsTpidr, which the host gives the VM */
+-    adrp    x10, KiLiberoxsTpidr
+-    ldr     x9, [x10, :lo12:KiLiberoxsTpidr]
++     * the user thread's value lives in the processor's block, which the host gives the VM (lxdaif.h) */
++    LX_CPU  x10
++    ldr     x9, [x10, #LX_CPU_TPIDR]
+ #else
+     mrs     x9, tpidr_el0
+ #endif
+@@ -288,8 +291,8 @@ KiSwapContext:
+     /* Restore the saved non-volatile register bank */
+     ldr     x9, [sp, #SwTpidr]
+ #ifdef LIBEROXS
+-    adrp    x10, KiLiberoxsTpidr
+-    str     x9, [x10, :lo12:KiLiberoxsTpidr]
++    LX_CPU  x10
++    str     x9, [x10, #LX_CPU_TPIDR]
+ #else
+     msr     tpidr_el0, x9
+ #endif
+@@ -386,8 +389,8 @@ KiSwapContextInternal:
+     ldr     x30, [sp], #16       /* Restore return address to LR */
+     ldr     x9, [sp, #SwTpidr]
+ #ifdef LIBEROXS
+-    adrp    x10, KiLiberoxsTpidr
+-    str     x9, [x10, :lo12:KiLiberoxsTpidr]
++    LX_CPU  x10
++    str     x9, [x10, #LX_CPU_TPIDR]
+ #else
+     msr     tpidr_el0, x9
+ #endif
+diff --git a/ntos/ke/arm64/irql.c b/ntos/ke/arm64/irql.c
+index 2c06b87c..bdc96041 100644
+--- a/ntos/ke/arm64/irql.c
++++ b/ntos/ke/arm64/irql.c
+@@ -79,7 +79,13 @@ KiQueryCurrentProcessorNumber(VOID)
+     }
+ 
+ #if defined(LIBEROXS)
+-    Number = *(volatile ULONG *)((PUCHAR)KeGetPcr() + ARM64_KPCR_PRCB_NUMBER);
++    {
++        ULONG64 Value;
++
++        __asm__ __volatile__(KI_LX_PCR "\n\tldr %w0, [%0, #" ARM64_KPCR_STRINGIFY(ARM64_KPCR_PRCB_NUMBER) "]"
++                             : "=r"(Value) :: "memory");
++        Number = (ULONG)Value;
++    }
+ #elif defined(_MSC_VER) && !defined(__clang__)
+     Number = __readx18dword(ARM64_KPCR_PRCB_NUMBER);
+ #else
+diff --git a/ntos/ke/arm64/kiinit.c b/ntos/ke/arm64/kiinit.c
+index d4fffe05..666995fa 100644
+--- a/ntos/ke/arm64/kiinit.c
++++ b/ntos/ke/arm64/kiinit.c
+@@ -335,6 +335,9 @@ KiArm64PrepareBootPcr(_Inout_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock)
+ 
+     Pcr = &KiArm64BootPcr;
+     KeArm64CurrentPcr = Pcr;
++#if defined(LIBEROXS)
++    LxSetPcr(Pcr);
++#endif
+     Pcr->Self = (struct _KPCR *)Pcr;
+     Pcr->CurrentPrcb = &Pcr->Prcb;
+     Pcr->Prcb.Context = &Pcr->Prcb.ProcessorState.ContextFrame;
+@@ -363,6 +366,9 @@ KiArm64InitializeStubPcr(VOID)
+ {
+     RtlZeroMemory(&KiArm64PcrStub, sizeof(KiArm64PcrStub));
+     KeArm64CurrentPcr = &KiArm64PcrStub;
++#if defined(LIBEROXS)
++    LxSetPcr(&KiArm64PcrStub);
++#endif
+     KeArm64CurrentPcr->CurrentPrcb = &KeArm64CurrentPcr->Prcb;
+     KeArm64CurrentPcr->LockArray = KeArm64CurrentPcr->Prcb.LockQueue;
+     KeArm64CurrentPcr->Self = (struct _KPCR *)KeArm64CurrentPcr;
+@@ -968,6 +974,9 @@ KiInitializePcr(_In_ ULONG ProcessorNumber,
+         KiArm64SetPcrRegister(Pcr);
+ #else
+         __asm__ __volatile__("mov x18, %0" : : "r"(Pcr) : "memory");
++#endif
++#if defined(LIBEROXS)
++        LxSetPcr(Pcr);
+ #endif
+         ARM64_ISB();
+ 
+diff --git a/ntos/ke/arm64/stubs.c b/ntos/ke/arm64/stubs.c
+index 6e1658b8..cf6e24b2 100644
+--- a/ntos/ke/arm64/stubs.c
++++ b/ntos/ke/arm64/stubs.c
+@@ -828,6 +828,11 @@ KeStartAllProcessors(
+                 volatile ULONG ApWait;
+                 for (ApWait = 0; ApWait < 10000000; ApWait++)
+                 {
++#if defined(LIBEROXS)
++                    /* A processor is a macOS thread: on a busy Mac it can take far longer than
++                     * this count to begin, and it would then join a system that gave it up. */
++                    ApWait = 0;
++#endif
+                     if (KeBugCheckActive)
+                         HalHaltSystem();
+                     if (KeLoaderBlock->Prcb == 0)
+diff --git a/ntos/mm/arch/arm64/cpu.c b/ntos/mm/arch/arm64/cpu.c
+index 3762b707..abd2f57e 100644
+--- a/ntos/mm/arch/arm64/cpu.c
++++ b/ntos/mm/arch/arm64/cpu.c
+@@ -103,7 +103,7 @@ MiArchDebugMapFrame(_In_ ULONG64 Frame)
+ }
+ 
+ #if defined(LIBEROXS)
+-extern volatile ULONG64 KiLiberoxsRoots[2];
++BOOLEAN KiLiberoxsRootInUse(_In_ ULONG_PTR Table);
+ #endif
+ 
+ MI_PTE
+@@ -157,8 +157,7 @@ MiArchPteWrite(
+ 
+ #if defined(LIBEROXS)
+     /* liberoxs: the host keeps what it mapped for an entry the table in use lacks; now it has one */
+-    if (!(Old & 1ULL) && (((ULONG_PTR)Slot & ~(ULONG_PTR)(PAGE_SIZE - 1)) == KiLiberoxsRoots[0] ||
+-                          ((ULONG_PTR)Slot & ~(ULONG_PTR)(PAGE_SIZE - 1)) == KiLiberoxsRoots[1]))
++    if (!(Old & 1ULL) && KiLiberoxsRootInUse((ULONG_PTR)Slot & ~(ULONG_PTR)(PAGE_SIZE - 1)))
+     {
+         __asm__ __volatile__("dsb ish\n\ttlbi vmalle1\n\tdsb ish\n\tisb" ::: "memory");
+     }
+diff --git a/sdk/include/ndk/arm64/ketypes.h b/sdk/include/ndk/arm64/ketypes.h
+index 80bfbaef..90d87aeb 100644
+--- a/sdk/include/ndk/arm64/ketypes.h
++++ b/sdk/include/ndk/arm64/ketypes.h
+@@ -1046,9 +1046,13 @@ extern NTKERNELAPI BOOLEAN KeArm64DpcRoutineActive;
+  * _NTOSKRNL_EARLY_INIT_ can still be used to force the fallback path.
+  */
+ /*
+- * liberoxs: the kernel runs in a macOS process, which clears x18 on every
+- * trap; it has one virtual CPU, so the early-boot global is always right.
++ * liberoxs: the kernel runs in a macOS process, which clears x18 on every trap.
++ * A processor is a macOS thread, and the PCR one of the thread's own values: see
++ * lxdaif.h, which also says how the IRQ migration window is closed there.
+  */
++#if defined(LIBEROXS)
++#define KI_LX_PCR "mrs %0, tpidrro_el0\n\tand %0, %0, #-8\n\tldr %0, [%0, #3208]" /* LX_SLOT_PCR */
++#endif
+ #if defined(_M_ARM64) && !defined(_NTOSKRNL_EARLY_INIT_) && !defined(LIBEROXS)
+ #if defined(_MSC_VER) && !defined(__clang__)
+ #define KeArm64PcrRegister ((PKIPCR)__getReg(18))
+@@ -1063,6 +1067,13 @@ KeGetPcr(VOID)
+ {
+     return KeArm64PcrRegister;
+ }
++#elif defined(LIBEROXS)
++#define KeGetPcr() \
++    __extension__ ({ \
++        PKIPCR _lx_pcr; \
++        __asm__ __volatile__(KI_LX_PCR : "=r"(_lx_pcr)); \
++        _lx_pcr; \
++    })
+ #else
+ /* Early boot path: Use global variable (before x18/TPIDR_EL1 init) */
+ #define KeGetPcr() (KeArm64CurrentPcr)
+@@ -1085,7 +1096,12 @@ KeGetCurrentPrcb(VOID)
+ /* IRQL is per-CPU and x18 contains the current processor's KPCR. */
+ #if defined(LIBEROXS)
+ #define KeGetCurrentIrql() \
+-    (*(volatile KIRQL *)((PUCHAR)KeGetPcr() + ARM64_KPCR_CURRENT_IRQL))
++    __extension__ ({ \
++        ULONG64 _ci_irql; \
++        __asm__ __volatile__(KI_LX_PCR "\n\tldrb %w0, [%0, #" ARM64_KPCR_STRINGIFY(ARM64_KPCR_CURRENT_IRQL) "]" \
++                             : "=r"(_ci_irql) :: "memory"); \
++        (KIRQL)_ci_irql; \
++    })
+ #elif defined(_MSC_VER) && !defined(__clang__)
+ #define KeGetCurrentIrql() ((KIRQL)__readx18byte(ARM64_KPCR_CURRENT_IRQL))
+ #else
+@@ -1118,9 +1134,20 @@ _KeIsExecutingDpc(VOID)
+ }
+ #elif defined(LIBEROXS)
+ #define _KeGetCurrentThread() \
+-    (*(PKTHREAD volatile *)((PUCHAR)KeGetPcr() + ARM64_KPCR_PRCB_CURRENT_THREAD))
++    __extension__ ({ \
++        PKTHREAD _ct_thread; \
++        __asm__ __volatile__(KI_LX_PCR "\n\tldr %0, [%0, #" ARM64_KPCR_STRINGIFY(ARM64_KPCR_PRCB_CURRENT_THREAD) "]" \
++                             : "=r"(_ct_thread) :: "memory"); \
++        _ct_thread; \
++    })
+ #define _KeGetPreviousMode() (_KeGetCurrentThread()->PreviousMode)
+-#define _KeIsExecutingDpc() (KeGetPcr()->Prcb.DpcRoutineActive)
++#define _KeIsExecutingDpc() \
++    __extension__ ({ \
++        ULONG64 _dpc_active; \
++        __asm__ __volatile__(KI_LX_PCR "\n\tldrb %w0, [%0, %1]" \
++                             : "=r"(_dpc_active) : "i"(FIELD_OFFSET(KIPCR, Prcb.DpcRoutineActive)) : "memory"); \
++        (BOOLEAN)_dpc_active; \
++    })
+ #else
+ #define _KeGetCurrentThread() \
+     __extension__ ({ \
