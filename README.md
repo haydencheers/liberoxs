@@ -46,8 +46,9 @@ system drive](docs/first-desktop.png)
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
   over 50 MB/s from a nearby server. Nothing can connect in to Windows.
 - Firefox for Arm browses the web: a page is on screen about 4 s after starting
-  liberoxs (8 s the first time). Tried on a handful of sites; not yet with video
-  or downloads.
+  liberoxs (8 s the first time). Tried on a handful of sites. VP9 video
+  plays up to 1080p at 60 frames a second without dropped frames; YouTube and
+  downloads have not been tried.
 - Sound: what Windows plays comes out of the Mac's current output, with
   Windows' own volume control. There is no microphone.
 - Windows' clock and time zone are the Mac's.

@@ -485,7 +485,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
      patch 0040), set at each start; a zone chosen inside Windows lasts until then.
    - The network libraries asked for the adapter list for each entry (patch 0039): less
      than half the calls, about 5-10% less CPU with Firefox open.
-   Not tried: video, downloads, signing in, long sessions.
+   Not tried: downloads, signing in, long sessions.
    kernel32 tests: 309 of 330 pass. `WerCrashReport` failed once in the full run, then
    passed 18 times of 18.
 0. Updating a disk without erasing it (Hayden, 23 Dec 2026): done [V].
@@ -519,10 +519,25 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    To know: the driver is installed by Plug and Play, which waits for Windows' first
    start of the desktop, so a disk that has only been used in the terminal has no sound.
    The first sound of a session starts about 0.8 s late (the Mac's output wakes up).
-   Not tried: video, changing the Mac's output while it plays, the Mac sleeping.
+   Not tried: changing the Mac's output while it plays, the Mac sleeping.
    Left: the microphone (needs the owner's permission in macOS).
    kernel32 tests: 309 of 330 pass. `ThreadKernelStack` fails now and then (6 of 60 runs;
    also in runs before sound): it counts memory committed in all of Windows.
+0. Video in Firefox, and whether to add processors (Hayden, 23 Dec 2026): measured [V].
+   Own VP9 clips with Opus sound, in the page (not full screen): 360p, 720p, 1080p at 30
+   frames a second, and 1080p at double speed: no dropped frames, sound without a gap.
+   About a fifth fewer frames were reported to the page than decoded (330 of 413) at
+   every size; not looked into. Not tried: YouTube, H.264, full screen, 4K.
+   Where the one processor's time goes: 1080p30: programs 20-22%, idle about half.
+   1080p60: programs 33%, idle about 40%. Firefox starting: programs 37%, nearly all the
+   rest the kernel and the host.
+   **Decision: no second processor for now.** Only programs could run side by side (7.6),
+   video does not need it, and Firefox's start could at the very best be 1.6 times
+   faster. Making the kernel's share cheaper helps start-up more, at less risk. Look
+   again if a load turns up that is mostly programs' own work. LiberNT is no
+   obstacle: its kernel is built for several processors (`CONFIG_SMP`).
+   Found on the way and fixed: an idle Windows polled for 0.1 ms before each sleep
+   (patch 0043). While a 1080p video plays, `kstart` went from 49% to 28% of a core.
 0. The screen size following the window; the clipboard. Speed still to
    gain: windows (3.8 times QEMU), writing to disk (2.9 times), and TLB
    invalidations and address-space switches (about 1.2 and 0.7 million traps in
@@ -660,7 +675,7 @@ runs through FEX in the VM.
 | 7.3 | Clipboard with macOS | Claude | R6 | to do |
 | 7.4 | Dock and menu bar for Windows programs | Claude | R6 | to do |
 | 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | done [V] 23 Dec 2026: `tools/bench.sh`, `performance.md` |
-| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | idea |
+| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | not now (measured 23 Dec 2026, see above): programs in parallel in the VM, the kernel one at a time |
 
 ## F: keeping the fork
 
