@@ -62,7 +62,7 @@ cd libernt
 `-O2`; LiberNT's own default is no optimisation, which is up to 18 times slower at
 drawing. The two together build in their own folder,
 `libernt/output-Clang-arm64-debug-liberoxs-O2`. `LIBEROXS` also makes the disk image
-3 GiB instead of 1.5 GiB, and puts the full ICU in it. The first run fetches
+64 GiB instead of 1.5 GiB (a sparse file: about 1 GB on the Mac), and puts the full ICU in it. The first run fetches
 the sources LiberNT's build needs (`feeds.conf`); add `--no-feeds-update` on
 later runs to skip that.
 
@@ -86,6 +86,12 @@ disk, `ninja liberntimg`, then one of:
   it when all is well. New default settings in a build do not reach an updated disk.
 - `tools/liberoxs --fresh` starts from the new image. **It erases Windows' disk**: the
   programs you installed, the accounts and the files on it.
+
+A disk made before 23 December 2026 is a RAM disk with the letter `X:`, 3 or 4 GB in size, and `--update` leaves it
+so: the letter is written all over its registry. Only a new disk is a `C:` of 64 GB.
+
+Windows' disk grows on the Mac as you fill it, and does not shrink by itself when you delete files in Windows.
+`tools/liberoxs --compact` gives that room back. Close Windows first. It needs a `C:` disk.
 
 ## 5. Run it
 
@@ -124,7 +130,7 @@ mkdir -p build/pwsh && unzip -q PowerShell-7.7.1-win-arm64.zip -d build/pwsh
 tools/liberoxs --pwsh -NoProfile -Command 'Get-Date'
 ```
 
-The first `--pwsh` copies PowerShell onto Windows' disk (`X:\Program
+The first `--pwsh` copies PowerShell onto Windows' disk (`C:\Program
 Files\PowerShell\7`), which takes a few minutes; later runs start it directly
 (about 5 s after Windows is up). With no arguments you get PowerShell's
 prompt in your terminal.

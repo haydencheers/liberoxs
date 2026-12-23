@@ -503,8 +503,8 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    Ctrl-C with a window write everything first (`lxinput.c`, `LxiClose`), and Shut down
    and Restart end liberoxs instead of waiting for ever (patch 0041; Restart does not
    start it again). Ctrl+] and `kill -9` can still lose the last seconds.
-   Left: `--window PROGRAM` as the very first start of a new disk shows the desktop's
-   setup instead (no room for the command in the registry).
+   `--window PROGRAM` as the first start of a new disk showed the desktop's setup when the command was too long for
+   its place in the registry; fixed the same day (`lxcon` then asks the host for it).
    Test programs are not in the optimised image: the kernel32 run copied them
    from the `-O0` one onto a copy of the disk.
 0. Sound (Hayden, 23 Dec 2026): done [V], except by ear. Windows' sound system is
@@ -538,20 +538,20 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    obstacle: its kernel is built for several processors (`CONFIG_SMP`).
    Found on the way and fixed: an idle Windows polled for 0.1 ms before each sleep
    (patch 0043). While a 1080p video plays, `kstart` went from 49% to 28% of a core.
-0. **Next session (Hayden, 23 Dec 2026, evening):**
-   - **A real virtual disk instead of the RAM disk.** The RAM disk was the quickest way to a first start: the
-     kernel's own driver, no new one. The Mac file is mapped into Windows' memory, so changes are kept, but Windows sees memory. Costs: the
-     disk takes Windows' physical addresses; start-up grows with it (0.25 s more for 20 GB, 0.11 s for 12 GB [V]);
-     nothing past 4 GB is read right (`upstream-bugs.md`); the drive is `X:`. Instead a small disk driver that asks the host to
-     read and write, like the other host devices, on a sparse file of 64 GB or more. Early start (the registry, boot drivers) already
-     comes from the host. Decide the format (raw and sparse is the simplest) and what `--update` does with old disks.
-   - **`C:` as the system drive**, with it: `X:` is the RAM disk driver's built-in letter (`ramdisk.c`, `L'X'`). Several
-     of the failing Windows API tests want `C:`. Existing disks have `X:` in their registry.
-   - **Firefox uses a whole CPU and lags on Hayden's desktop**; `firefox` and `dwm` take nearly all of it. Not measured yet. First ask:
-     does it happen with two processors (after `--update`), and with which page?
+0. **A real virtual disk, with `C:`: done, 23 Dec 2026.** `lxdisk.sys` and `host/kdisk.c`; a raw, sparse file of
+   64 GB. Disks from before go on as RAM disks with `X:`; `--update` does not change that. Measured in
+   [performance.md](performance.md).
+   Large files filled Windows' memory for the first time, and that showed faults of our own, now fixed:
+   - The table of mirrors was full, and what went first was win32k's code, over and over (stop 0x101).
+   - Four pages in a row were looked for one group at a time and rarely found.
+   - Kernel stacks got pages that were apart, so every access to them went through the host: 20 million in a minute,
+     most of them in the interrupt handler. Firefox then took nearly two CPUs on a quiet page.
+     **Probably what Hayden saw as Firefox and `dwm` taking all the CPU**; not confirmed on that desktop.
+   `ThreadKernelStack` and the other known tests aside, 321 of 330 kernel32 tests pass (311 before).
+0. **Next (Hayden, 23 Dec 2026):**
+   - Firefox and `dwm`: ask whether it is still slow after `--update`, and with which page.
    - **A larger desktop.**
    - The waiting Windows for `--core` (below), if wanted.
-   For now a new disk is 4 GB with 2.8 GB free (3 GB with 1.8 before); filled with 2.6 GB and compared, all right [V].
 0. **Several processors: Hayden's priority (23 Dec 2026).** Two are the default since the same evening.
    What helps: LiberNT is built for several (`CONFIG_SMP`), and finds the current one
    through one global (`KeArm64CurrentPcr`).

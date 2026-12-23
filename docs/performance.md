@@ -210,11 +210,35 @@ A PowerShell loop of `[Threading.Thread]::Sleep(10)`: each takes about 19 ms
 (1,500 in 27.4 s), close to Windows' usual timer granularity.
 `Start-Sleep -Milliseconds 500` takes 515–1,070 ms.
 
+## The disk
+
+The virtual disk (`lxdisk`) against the RAM disk it replaced, 23 Dec 2026, two processors, 2 GB of memory for
+Windows. One run each unless a range is given:
+
+| | RAM disk | virtual disk |
+|---|---|---|
+| `cmd /c ver`, start to end | 1.03 s | 0.82 s |
+| Write 2 GB | 411 MB/s | 707 MB/s |
+| Read it back | did not finish in the time given | 546 MB/s |
+
+Files larger than Windows' memory showed two faults of liberoxs's own, both about memory full of cached files. The same
+tests on the virtual disk, before and after:
+
+| | before | after |
+|---|---|---|
+| Write 6 GB | 260 MB/s | 1,030 MB/s |
+| Read it back | 198 MB/s | 1,270 MB/s |
+| Read 4 GB | 319 MB/s, or a stop (0x101) | 1,423 MB/s |
+| Firefox, memory full: processor time in 15 s, starting about 28 s in | 27–29 s | 12.5 s |
+
+The same 15 s with memory not full: 7 s. Another 20 s later, when Firefox had settled, it was 3.1 s with memory full and
+4.1 s without, both after the change. The Firefox numbers after the change are single runs.
+
 ## Network
 
 A 64 MB file from a web server on the Mac's own network address, read by
 PowerShell's `HttpClient` and thrown away (`CopyTo([IO.Stream]::Null)`): 2.2–2.9
-MB/s over six runs. Saved to `X:` with `Invoke-WebRequest -OutFile`: 1.2 MB/s.
+MB/s over six runs. Saved to the RAM disk with `Invoke-WebRequest -OutFile`: 1.2 MB/s.
 After the speed work (23 Dec, the
 same file from the same place, in memory, bytes counted): 52–59 MB/s, the first
 of a run 26–37. (An earlier version of this page said 3.9–4.2 MB/s: that was a

@@ -12,7 +12,7 @@ stale() { t=$1; shift; [ -f "$t" ] || return 0; for f; do [ "$f" -nt "$t" ] && r
 # one at the same time, leaves no half-made file that looks up to date
 if stale build/kstart host/*.c host/*.h host/*.S tools/hypervisor.entitlements tools/run-kstart.sh "$out/host-tools/bin/sdk/lib/cmlib/libcmlibhost.a"; then
 	new=build/kstart.$$
-	cc -O2 -Wall -Wl,-export_dynamic -o $new host/pe.c host/ksys.c host/kmem.c host/kemul.c host/ktrap.c host/ktrap_asm.S host/kirq.c host/kload.c host/kuser.c host/kcon.c host/kshare.c host/kscreen.c host/knet.c host/kntfs.c host/kpatch.c host/kfast.c host/kfast_asm.S host/kcpu.c host/ktime.c host/ksound.c host/kstart.c "$out/host-tools/bin/sdk/lib/cmlib/libcmlibhost.a" -I/opt/homebrew/opt/libslirp/include -L/opt/homebrew/opt/libslirp/lib -lslirp -framework Hypervisor
+	cc -O2 -Wall -Wl,-export_dynamic -o $new host/pe.c host/ksys.c host/kmem.c host/kemul.c host/ktrap.c host/ktrap_asm.S host/kirq.c host/kload.c host/kuser.c host/kcon.c host/kshare.c host/kscreen.c host/knet.c host/kntfs.c host/kpatch.c host/kfast.c host/kfast_asm.S host/kcpu.c host/ktime.c host/ksound.c host/kdisk.c host/kstart.c "$out/host-tools/bin/sdk/lib/cmlib/libcmlibhost.a" -I/opt/homebrew/opt/libslirp/include -L/opt/homebrew/opt/libslirp/lib -lslirp -framework Hypervisor
 	# user mode runs in a Hypervisor.framework VM, which needs this entitlement (an ad-hoc signature is enough)
 	codesign --sign - --force --entitlements tools/hypervisor.entitlements $new 2>/dev/null || codesign --sign - --force --entitlements tools/hypervisor.entitlements $new
 	mv $new build/kstart

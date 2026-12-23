@@ -21,6 +21,7 @@
 #define UM_GROUP 4
 
 static volatile ULONG MiUmCursor;
+static volatile LONG MiUmRest;  /* groups to go before the next search for free blocks: there were none */
 volatile LONG64 MiUmGroupHits, MiUmGroupMisses;
 
 static BOOLEAN
@@ -31,26 +32,87 @@ MiUmFrameFree(PMI_PFN_DATABASE Db, ULONG Frame)
     return State == MiPageFree || State == MiPageZeroed;
 }
 
-/* an aligned block of four free frames, from the cursor on: the frame for page Index of it */
-static ULONG
-MiUmFindBlock(PMI_PFN_DATABASE Db, ULONG Index)
+static BOOLEAN
+MiUmFrameUsable(PMI_PFN_DATABASE Db, ULONG Frame)
 {
-    ULONG Limit = (Db->DirectFrames - Db->FirstFrame) / UM_GROUP, Scanned;
+    return MiUmFrameFree(Db, Frame) || MI_PEEK(Db->Pfn[Frame].State) == MiPageStandby;
+}
 
-    for (Scanned = 0; Scanned < Limit && Scanned < 4096; Scanned++)
+static BOOLEAN
+MiUmBlockUsable(PMI_PFN_DATABASE Db, ULONG Base)
+{
+    return Base >= Db->FirstFrame && Base + UM_GROUP <= Db->DirectFrames && MiUmFrameUsable(Db, Base) &&
+           MiUmFrameUsable(Db, Base + 1) && MiUmFrameUsable(Db, Base + 2) && MiUmFrameUsable(Db, Base + 3);
+}
+
+/* an aligned block of four free frames (or standby ones), from the cursor on: the frame for page Index of it */
+static ULONG
+MiUmFindBlock(PMI_PFN_DATABASE Db, ULONG Index, ULONG Most, BOOLEAN Standby)
+{
+    ULONG Limit = (Db->DirectFrames - Db->FirstFrame) / UM_GROUP, Scanned = 0;
+
+    if (Limit > Most)
+        Limit = Most;
+    while (Scanned < Limit)
     {
         ULONG Cursor = MI_PEEK(MiUmCursor), Base = Cursor & ~(UM_GROUP - 1);
+        BOOLEAN Found = FALSE;
 
-        if (Base < Db->FirstFrame || Base + UM_GROUP > Db->DirectFrames)
-            Base = (Db->FirstFrame + UM_GROUP - 1) & ~(UM_GROUP - 1);
-        /* each block is looked at by one processor: two that took the same one would scatter each other's group */
-        if ((ULONG)InterlockedCompareExchange((volatile LONG *)&MiUmCursor, (LONG)(Base + UM_GROUP), (LONG)Cursor) != Cursor)
-            continue;
-        if (MiUmFrameFree(Db, Base) && MiUmFrameFree(Db, Base + 1) && MiUmFrameFree(Db, Base + 2) &&
-            MiUmFrameFree(Db, Base + 3))
+        while (!Found && Scanned++ < Limit)
         {
-            return Base + Index;
+            if (Base < Db->FirstFrame || Base + UM_GROUP > Db->DirectFrames)
+                Base = (Db->FirstFrame + UM_GROUP - 1) & ~(UM_GROUP - 1);
+            Found = Standby ? MiUmBlockUsable(Db, Base) :
+                    MiUmFrameFree(Db, Base) && MiUmFrameFree(Db, Base + 1) && MiUmFrameFree(Db, Base + 2) &&
+                    MiUmFrameFree(Db, Base + 3);
+            Base += UM_GROUP;
         }
+        /* each block is given to one processor: two that took the same one would scatter each other's group */
+        if ((ULONG)InterlockedCompareExchange((volatile LONG *)&MiUmCursor, (LONG)Base, (LONG)Cursor) != Cursor)
+            continue;
+        if (Found)
+            return Base - UM_GROUP + Index;
+    }
+    return MI_FRAME_INVALID;
+}
+
+/*
+ * The same when most memory is in use, by the cache of files say: the lists
+ * tell where the few free frames are, and which cached pages would be taken
+ * back next. The block around one of the first of a list will do if its other
+ * frames can be had too. They came in together, so mostly they can.
+ */
+static ULONG
+MiUmFindListedBlock(PMI_PFN_DATABASE Db, ULONG Index)
+{
+    static const UCHAR States[] = {MiPageFree, MiPageZeroed, MiPageStandby};
+    static volatile LONG Turn;
+    ULONG Start = (ULONG)InterlockedIncrement(&Turn), Attempt;
+
+    for (Attempt = 0; Attempt < RTL_NUMBER_OF(States) * MI_PFN_SHARDS; Attempt++)
+    {
+        PMI_PFN_SHARD Shard = &Db->Shard[(Start + Attempt) & (MI_PFN_SHARDS - 1)];
+        PMI_PFN_LIST List = &Shard->List[States[Attempt / MI_PFN_SHARDS]];
+        ULONG Frame, Steps, Found = MI_FRAME_INVALID;
+        KIRQL OldIrql;
+
+        if (MI_ATOMIC_READ64(&List->Count) == 0)
+            continue;
+
+        MI_SPIN_ACQUIRE(&Shard->Lock, &OldIrql);
+        Frame = List->Head;
+        for (Steps = 0; Steps < 16 && Frame != MI_FRAME_INVALID; Steps++)
+        {
+            if (MiUmBlockUsable(Db, Frame & ~(UM_GROUP - 1)))
+            {
+                Found = (Frame & ~(UM_GROUP - 1)) + Index;
+                break;
+            }
+            Frame = Db->Pfn[Frame].Flink;
+        }
+        MI_SPIN_RELEASE(&Shard->Lock, OldIrql);
+        if (Found != MI_FRAME_INVALID)
+            return Found;
     }
     return MI_FRAME_INVALID;
 }
@@ -76,7 +138,18 @@ MiUmAllocateInGroup(PMI_PFN_DATABASE Db, ULONG Flags, ULONG Index, const ULONG64
     }
 
     if (Preferred == MI_FRAME_INVALID)
-        Preferred = MiUmFindBlock(Db, Index);
+    {
+        if (MI_PEEK(MiUmRest) > 0)
+            InterlockedDecrement(&MiUmRest);
+        else
+            Preferred = MiUmFindBlock(Db, Index, 4096, FALSE);
+        if (Preferred == MI_FRAME_INVALID && !(Flags & MI_ALLOCATE_NO_RECLAIM))
+        {
+            Preferred = MiUmFindListedBlock(Db, Index);
+            if (Preferred != MI_FRAME_INVALID && MI_PEEK(MiUmRest) <= 0)
+                MiUmRest = 256;
+        }
+    }
 
     Frame = (Preferred != MI_FRAME_INVALID) ? MiPfnAllocatePagePreferred(Db, Flags, Preferred)
                                             : MiPfnAllocatePage(Db, Flags);
@@ -91,7 +164,7 @@ MiUmAllocateInGroup(PMI_PFN_DATABASE Db, ULONG Flags, ULONG Index, const ULONG64
          * frame back if a block is found.
          */
         MiUmCursor = (Frame - 256) & ~(UM_GROUP - 1);
-        Preferred = MiUmFindBlock(Db, Index);
+        Preferred = MiUmFindBlock(Db, Index, 4096, FALSE);
         if (Preferred != MI_FRAME_INVALID)
         {
             Other = MiPfnAllocatePagePreferred(Db, Flags, Preferred);
@@ -112,6 +185,46 @@ MiUmAllocateInGroup(PMI_PFN_DATABASE Db, ULONG Flags, ULONG Index, const ULONG64
     else
         MI_ATOMIC_ADD64(&MiUmGroupMisses, 1);
     return Frame;
+}
+
+/*
+ * All four at once. Page by page, another processor or the ordinary allocator
+ * may take the next frame of the block in between; with memory full it takes
+ * from the same end of the standby lists, and 3 in 100 pages ended up apart.
+ */
+ULONG
+MiUmAllocateGroup(PMI_PFN_DATABASE Db, ULONG Flags)
+{
+    ULONG Attempt;
+
+    for (Attempt = 0; Attempt < 8; Attempt++)
+    {
+        /* at last in all of memory: worth a millisecond for a stack */
+        ULONG Base = (Attempt == 0) ? MiUmFindBlock(Db, 0, 4096, FALSE) : (Attempt < 6) ? MiUmFindListedBlock(Db, 0) :
+                     MiUmFindBlock(Db, 0, MAXULONG, TRUE);
+        ULONG Claimed;
+
+        if (Base == MI_FRAME_INVALID)
+            continue;
+        for (Claimed = 0; Claimed < UM_GROUP; Claimed++)
+        {
+            ULONG Frame = MiPfnAllocatePagePreferred(Db, Flags, Base + Claimed);
+
+            if (Frame == Base + Claimed)
+                continue;
+            if (Frame != MI_FRAME_INVALID)
+                MiPfnShareDecrement(Db, Frame, TRUE);
+            break;
+        }
+        if (Claimed == UM_GROUP)
+        {
+            MI_ATOMIC_ADD64(&MiUmGroupHits, UM_GROUP);
+            return Base;
+        }
+        while (Claimed != 0)
+            MiPfnShareDecrement(Db, Base + --Claimed, TRUE);
+    }
+    return MI_FRAME_INVALID;
 }
 
 ULONG

@@ -1,0 +1,6 @@
+# liberoxs: the hard disk, a file of the Mac (lxdisk.c), with vioblk's SCSI commands (lxscsi.c)
+add_library(lxdisk MODULE lxdisk.c lxscsi.c lxdisk.rc)
+set_module_type(lxdisk kernelmodedriver)
+add_importlibs(lxdisk storport ntoskrnl)
+add_cd_file(TARGET lxdisk DESTINATION reactos/system32/drivers NO_CAB FOR all)
+add_registry_inf(lxdisk_reg.inf)

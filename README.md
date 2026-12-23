@@ -53,9 +53,9 @@ system drive](docs/first-desktop.png)
 - Sound: what Windows plays comes out of the Mac's current output, with
   Windows' own volume control. There is no microphone.
 - Windows' clock and time zone are the Mac's.
-- Of the 330 `kernel32_apitest` tests that report a result, 311 pass with no
+- Of the 330 `kernel32_apitest` tests that report a result, 321 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
-  to how liberoxs is set up (no `C:` drive, programs run as SYSTEM, a RAM disk).
+  to how liberoxs is set up (programs run as SYSTEM, an unusual console).
 
 ## What doesn't (yet)
 
@@ -86,18 +86,20 @@ Windows 11, or CrossOver. liberoxs is a different experiment.
 
 ```sh
 tools/liberoxs                   # cmd.exe in this terminal
-tools/liberoxs cmd /c dir X:\\   # one command; exits with its exit code
+tools/liberoxs cmd /c dir C:\\   # one command; exits with its exit code
 tools/liberoxs --share ~/folder  # a Mac folder as drive M:
 tools/liberoxs --desktop         # the Windows desktop in a Mac window
 tools/liberoxs --window notepad.exe   # one program in a Mac window
 tools/liberoxs --pwsh            # PowerShell 7 (unpacked in build/pwsh)
 tools/liberoxs --update          # newer Windows files on your disk; the rest stays
+tools/liberoxs --compact         # give the room of deleted files back to the Mac
 tools/liberoxs --fresh           # start again from the built disk image: erases your disk
 ```
 
 Close the window or choose Shut down to end the desktop. Ctrl+] stops a program in
-the terminal at any time; its last few seconds of changes may be lost. Windows' disk (`X:`) keeps its changes in
-`build/disk.img`.
+the terminal at any time; its last few seconds of changes may be lost. Windows' disk (`C:`, 64 GB)
+keeps its changes in `build/disk.img`, which takes room on the Mac only for what is on it (about 1 GB when new).
+A disk made before 23 December 2026 stays as it was: `X:`, 3 or 4 GB. Only a new one (`--fresh`) is `C:`.
 
 **[Set up and build](docs/getting-started.md)** ·
 **[How it works](docs/architecture.md)** ·
@@ -122,7 +124,7 @@ the terminal at any time; its last few seconds of changes may be lost. Windows' 
   screen and the window's input.
 - **Devices** are small LiberNT drivers that talk to the host: an interrupt
   controller, the keyboard and mouse (by interrupt), the Mac-folder drive, the
-  console (`lxcon`), the screen and the disk (an image file behind a RAM disk).
+  console (`lxcon`), the screen and the disk (an image file).
 - **lxview** is a separate small Mac app that shows the Windows screen and
   sends it the keyboard and mouse.
 

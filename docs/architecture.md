@@ -47,8 +47,8 @@ reads through its interface for controllers without hardware
 
 ## Memory
 
-Windows' "physical" memory is one block of the process's memory (about 2 GB,
-plus the disk; macOS fills it in only where it is touched).
+Windows' "physical" memory is one block of the process's memory (about 2 GB;
+macOS fills it in only where it is touched).
 
 The kernel uses its own page tables, but the Mac's CPU uses macOS's page
 tables for the process. So the host **mirrors** kernel addresses: where the
@@ -57,7 +57,13 @@ process (`mach_vm_remap`, `host/kmem.c`). The Mac's pages are 16 KiB and
 Windows' are 4 KiB, so a mirror covers a group of four Windows pages, and only
 when all four are present, in order, in four RAM pages next to each other.
 Under `LIBEROXS` the memory manager hands out and fills memory in whole groups
-for this (patch 0019, `umframes.c`).
+for this (patch 0019, `umframes.c`). When memory is full, mostly of cached files, it
+takes back whole groups of cached pages, found through the lists of free and
+cached pages. Kernel stacks matter most: they live long and are used all the
+time, so they get their pages four at a time.
+
+The table of mirrors holds 1 GiB. When it is full the oldest of the largest
+part of it go, but never the copies of code.
 
 An access to a kernel address with no mirror faults. The host then works out
 the address through the kernel's page tables, performs that one access itself,
@@ -191,7 +197,8 @@ through a `brk` instruction (a call the host answers itself).
 
 | Device | Windows side | Mac side |
 |---|---|---|
-| Disk | LiberNT's RAM-disk driver; the volume is part of RAM | The disk image file mapped into that RAM (`build/disk.img`), so writes go straight to the file |
+| Disk | `lxdisk.sys`: a StorPort miniport, with the SCSI half of LiberNT's `vioblk` driver | `host/kdisk.c`: reads and writes between `build/disk.img` and Windows' RAM, with no copy in between; a flush is a write barrier (`F_BARRIERFSYNC`), a trim makes a hole in the file |
+| Disk, made before 23 Dec 2026 | LiberNT's RAM-disk driver; the volume is part of RAM, drive `X:` | The image file mapped into that RAM. The host sees from the registry on the disk which kind it is |
 | Console | `lxcon.exe`, started by winlogon: a pseudo-console for the program | `host/kcon.c`: the terminal, raw |
 | Screen | LiberNT's basic display driver, on a frame buffer the host describes as the firmware's | `host/kscreen.c` and `lxview` |
 | Keyboard and mouse | `lxinput.c`: a keyboard and a mouse as win32k finds them; the host raises interrupt 48 while events wait | `lxview` sends events to `kstart` |

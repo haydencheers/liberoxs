@@ -143,7 +143,7 @@ static int in_fixed(uint64_t va)	/* mapped for good at start: KSEG0 RAM, the phy
 #define NSET (1 << 16)
 typedef struct { uint64_t g, base, frames[4]; int32_t chain, next, prev; int writable; } mirror;
 static mirror ms[NSET];	/* ms[0] is not used: 0 ends a list */
-static int32_t bucket[NSET], heads[512], spare, used = 1;
+static int32_t bucket[NSET], heads[512], count[512], spare, used = 1;
 static uint64_t held[512];
 static long nset;
 uint16_t km_filter[1 << KM_FILTER_BITS];
@@ -169,6 +169,7 @@ static int set_del(uint64_t a)
 		if (ms[i].next) ms[ms[i].next].prev = ms[i].prev;
 		ms[i].chain = spare; spare = i;
 		FILTER(a)--;
+		count[top(a)]--;
 		nset--;
 		return 1;
 	}
@@ -176,17 +177,33 @@ static int set_del(uint64_t a)
 }
 static void unmirror(uint64_t g);
 static uint64_t *top_entry(uint64_t va);
+/*
+ * The table is full: with a GiB of files in Windows' cache it is. The oldest
+ * eighth of the longest list goes, which is that cache, all at once as finding
+ * the oldest takes a walk through the list. Code stays: it is the dearest to
+ * make again, and in use (the first list's oldest used to go, always a piece
+ * of win32k; it was copied again and again, and nothing else got done).
+ */
+static void make_room(void)
+{
+	int t = 0;
+	for (int i = 1; i < 512; i++) if (count[i] > count[t]) t = i;
+	int32_t i = heads[t];
+	while (ms[i].next) i = ms[i].next;
+	for (int n = count[t] / 8 + 1, p; i && n; i = p) {
+		p = ms[i].prev;
+		if (ms[i].base == COPY) continue;
+		unmirror(ms[i].g);
+		km_stats.crowded++;
+		n--;
+	}
+	if (!spare) unmirror(ms[heads[t]].g);	/* nothing but code */
+}
 static void set_add(uint64_t a, uint64_t base, const uint64_t *frames, int writable)
 {
 	mirror *m = set_find(a);
 	if (!m) {
-		if (!spare && used == NSET)	/* full: the oldest of some list goes */
-			for (int t = 0; t < 512 && !spare; t++) {
-				int32_t i = heads[t];
-				if (!i) continue;
-				while (ms[i].next) i = ms[i].next;
-				unmirror(ms[i].g);
-			}
+		if (!spare && used == NSET) make_room();
 		int32_t i = spare;
 		if (i) spare = ms[i].chain; else i = used++;
 		m = &ms[i];
@@ -196,6 +213,7 @@ static void set_add(uint64_t a, uint64_t base, const uint64_t *frames, int writa
 		if (m->next) ms[m->next].prev = i;
 		heads[top(a)] = i;
 		FILTER(a)++;
+		count[top(a)]++;
 		nset++;
 	}
 	m->base = base;

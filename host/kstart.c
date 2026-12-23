@@ -13,6 +13,7 @@
 #include "kshare.h"
 #include "knet.h"
 #include "ksound.h"
+#include "kdisk.h"
 #include "kntfs.h"
 #include "kscreen.h"
 #include <sys/time.h>
@@ -30,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/clonefile.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
@@ -70,6 +72,7 @@ typedef struct {
 	uint64_t ScreenPage;	/* the framebuffer's first physical page; 0 for none (LIBEROXS_GUI) */
 	uint32_t ScreenWidth, ScreenHeight;	/* 32-bit pixels, rows of ScreenWidth */
 	ktime_zone Zone;	/* the Mac's time zone */
+	uint32_t DiskSignature, DiskCheckSum;	/* the real disk (kdisk.c), as a loader tells the kernel which one it started from; 0, 0: none */
 } liberoxs_boot;
 
 /* an import no module has: a trap that names it when called (only the kernel's, by index) */
@@ -115,6 +118,31 @@ static int read_sparse(int fd, uint64_t off, uint64_t len, uint8_t *to)
 		at = stop;
 	}
 	return 0;
+}
+
+/* the file as Windows' disk for this run only: a copy without a name, gone at the end (an APFS clone) */
+static int throwaway(const char *path)
+{
+	char copy[1100];
+	snprintf(copy, sizeof copy, "%s.run-%d", path, getpid());
+	if (clonefile(path, copy, 0)) return -1;
+	int fd = open(copy, O_RDWR);
+	unlink(copy);
+	return fd;
+}
+
+/* %SystemDrive% in the command to run: the letter of Windows' own disk, C:, or X: when it is a RAM disk */
+static void name_drive(const char *drive)
+{
+	const char *run = getenv("LIBEROXS_RUN"), *p;
+	if (!run || !strcasestr(run, "%SystemDrive%")) return;
+	char *line = malloc(strlen(run) + 1), *to = line;	/* never longer */
+	for (p = run; *p; )
+		if (strncasecmp(p, "%SystemDrive%", 13)) *to++ = *p++;
+		else { to = stpcpy(to, drive); p += 13; }
+	*to = 0;
+	setenv("LIBEROXS_RUN", line, 1);
+	free(line);
 }
 
 /* read a file to dst; returns its size rounded up to 4 KiB */
@@ -761,6 +789,7 @@ static void report(void)
 	for (int i = 0; i < 64; i++) if (slow[i].n < 0) slow[i].n = -slow[i].n;
 	fprintf(stderr, "memory: %ld groups done access by access where the host's own memory is\n", km_stats.taken);
 	fprintf(stderr, "memory: %ld flushes, %ld mirrors looked at\n", km_stats.flushes, km_stats.rechecked);
+	if (km_stats.crowded) fprintf(stderr, "memory: %ld old mirrors went to make room\n", km_stats.crowded);
 	fprintf(stderr, "memory: %ld copies and fills finished by the host, %ld MB\n", km_stats.bulk, km_stats.bulk_bytes >> 20);
 	fprintf(stderr, "memory: accesses one by one: %ld in all, %ld where a group's pages are scattered, %ld where some are missing\n",
 		km_stats.split, km_stats.split_scattered, km_stats.split_missing);
@@ -790,6 +819,7 @@ static void report(void)
 		km_stats.mirrored, km_stats.flips, km_stats.copies, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
 		ktrap_stats.delivered, ktrap_stats.resumed);
 	ksound_report();
+	kdisk_report();
 	if (knet_stats.sent || knet_stats.received)
 		fprintf(stderr, "net: %llu frames sent, %llu received, %llu dropped (queue full), %llu empty polls\n",
 			(unsigned long long)knet_stats.sent, (unsigned long long)knet_stats.received,
@@ -870,7 +900,7 @@ int main(int argc, char **argv)
 	*ksys_reg(KSYS_ENC(3, 0, 0, 6, 0)) = (2ULL << 20) | (1ULL << 16) | (1ULL << 12) | (1ULL << 8) | (2ULL << 4);	/* ID_AA64ISAR0_EL1 */
 	*ksys_reg(KSYS_ENC(3, 0, 0, 7, 0)) = 5 | (2ULL << 4) | (1ULL << 20) | (0xFULL << 24);	/* ID_AA64MMFR0_EL1 */
 	static liberoxs_boot boot;
-	boot.Version = 8;
+	boot.Version = 9;
 	ktime_zone_get(&boot.Zone);
 	{	/* the clock: the Mac's local time, as a PC's clock holds it for Windows */
 		struct timeval tv;
@@ -895,15 +925,41 @@ int main(int argc, char **argv)
 	if (getenv("LIBEROXS_RAM") && atoll(getenv("LIBEROXS_RAM")) >= 256)
 		RAM_BYTES = (uint64_t)atoll(getenv("LIBEROXS_RAM")) << 20;
 	uint64_t disk_off = 0, disk_len = 0, disk_page = 0;	/* its first page in RAM */
+	uint8_t *disk_hive = NULL;	/* the SYSTEM hive on it */
+	uint64_t disk_hive_len = 0, disk_bytes = 0;
+	int real_disk = 0;
 	if (disk_fd >= 0) {
+		struct stat st;
+		fstat(disk_fd, &st);
+		disk_bytes = st.st_size;
 		find_volume(disk_fd, &disk_off, &disk_len);
-		RAM_BYTES += (disk_len + (2 << 20) - 1) & ~((2ULL << 20) - 1);
+		void *view = mmap(NULL, disk_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE, disk_fd, 0);
+		if (view != MAP_FAILED) {
+			disk_hive = kntfs_system_hive((uint8_t *)view + disk_off, disk_len, &disk_hive_len);
+			munmap(view, disk_bytes);
+		}
+		/* a Windows with the driver for it (lxdisk) has a hard disk; an older one's disk is put in RAM, as X: */
+		real_disk = disk_off && disk_hive && memmem(disk_hive, disk_hive_len, "lxdisk", 6);
+		name_drive(real_disk ? "C:" : "X:");
+		if (!real_disk) RAM_BYTES += (disk_len + (2 << 20) - 1) & ~((2ULL << 20) - 1);
 	} else if (strcmp(disk, "none"))
 		fprintf(stderr, "kstart: no disk (%s: %s)\n", disk, strerror(errno));
 	/* accesses that look their page up themselves: with programs' memory not mapped here, or to compare */
 	kfast_off = getenv("LIBEROXS_FAST") ? !atoi(getenv("LIBEROXS_FAST")) : !getenv("LIBEROXS_NOUSERMIRROR");
 	void *ram = km_init(RAM_FIRST_PAGE, RAM_BYTES / 4096);
-	if (disk_fd >= 0) {
+	if (real_disk) {
+		if (!keep) {
+			close(disk_fd);
+			if ((disk_fd = throwaway(disk)) < 0) { perror(disk); return 1; }
+		}
+		uint32_t mbr[128];
+		if (pread(disk_fd, mbr, 512, 0) != 512) { perror(disk); return 1; }
+		memcpy(&boot.DiskSignature, (uint8_t *)mbr + 440, 4);
+		for (int i = 0; i < 128; i++) boot.DiskCheckSum -= mbr[i];	/* with this the sector adds up to 0 */
+		kdisk_start(disk_fd, disk_bytes, RAM_FIRST_PAGE, RAM_BYTES / 4096);
+		boot.ArcBootDevice = "multi(0)disk(0)rdisk(0)partition(2)";
+		printf("disk: %s, %llu MiB, %s\n", disk, (unsigned long long)(disk_bytes >> 20), keep ? "kept" : "changes are dropped at the end");
+	} else if (disk_fd >= 0) {
 		uint64_t pg = disk_page = km_take((disk_len + 4095) / 4096, 16, KM_DISK);
 		if (keep && ((disk_off | disk_len) & 4095)) { fprintf(stderr, "kstart: %s: the volume is not page-aligned; it cannot be kept\n", disk); keep = 0; }
 		if (keep) {
@@ -940,7 +996,8 @@ int main(int argc, char **argv)
 		const char *hive = getenv("LIBEROXS_HIVE");
 		uint8_t *h = NULL;
 		uint64_t n = 0;
-		if (!hive && disk_page && !(h = kntfs_system_hive(km_va(disk_page), disk_len, &n)))
+		if (!hive && (h = disk_hive)) n = disk_hive_len;
+		else if (!hive && disk_page)
 			fprintf(stderr, "registry: no SYSTEM hive on the disk; using the build's\n");
 		if (!h) {
 			char built[1100];
@@ -973,8 +1030,10 @@ int main(int argc, char **argv)
 			type = unfinished ? 1 : 0;
 			fprintf(stderr, unfinished ? "logon: the first time: Windows sets itself up, then logs on\n" : "logon: the user of this disk\n");
 		}
+		/* a long command does not fit in the hive's cell: lxcon asks the host for it (kcon.c) */
+		if (run && !kcon_set_setup_cmdline(km_va(pg), n, run)) run = kcon_set_setup_cmdline(km_va(pg), n, "lxcon") ? "lxcon" : run;
 		if (run && (!kcon_set_setup_cmdline(km_va(pg), n, run) || !kcon_setup_dword(km_va(pg), n, "SetupType", &type, 1)))
-			fprintf(stderr, "registry: Setup in the SYSTEM hive has no room for %s\n", run);
+			fprintf(stderr, "registry: Setup in the SYSTEM hive could not be set to run %s\n", run);
 	}
 
 	/* KUSER_SHARED_DATA: one page in RAM, mapped in the boot tables like a loader
@@ -1010,12 +1069,17 @@ int main(int argc, char **argv)
 		kl_module *km = kload_add_loaded(&k, "ntoskrnl.exe");
 		trap_image = &km->img;
 		km->first_page = kpage;
-		static const struct { const char *file, *name, *service, *group; } mods[] = {
+		static const struct { const char *file, *name, *service, *group; int with; /* 1: the real disk only, 2: the RAM disk only */ } mods[] = {
 			{ "hal/halarm/hal.dll", "hal.dll", NULL, NULL },
 			{ "drivers/base/bootvid/bootvid.dll", "bootvid.dll", NULL, NULL },
 			{ "drivers/base/kdrosdbg/kdcom.dll", "kdcom.dll", NULL, NULL },
 			{ "drivers/storage/mountmgr/mountmgr.sys", "mountmgr.sys", "MountMgr", "System Bus Extender" },
-			{ "drivers/storage/class/ramdisk/ramdisk.sys", "ramdisk.sys", "RamDisk", NULL },
+			{ "drivers/storage/partmgr/partmgr.sys", "partmgr.sys", "partmgr", "System Bus Extender", 1 },
+			{ "drivers/storage/port/storport/storport.sys", "storport.sys", "storport", "SCSI Miniport", 1 },
+			{ "drivers/storage/port/lxdisk/lxdisk.sys", "lxdisk.sys", "lxdisk", "SCSI Miniport", 1 },
+			{ "drivers/storage/class/classpnp/classpnp.sys", "classpnp.sys", "", NULL, 1 },
+			{ "drivers/storage/class/disk/disk.sys", "disk.sys", "Disk", "SCSI Class", 1 },
+			{ "drivers/storage/class/ramdisk/ramdisk.sys", "ramdisk.sys", "RamDisk", NULL, 2 },
 			{ "drivers/filesystems/ntfs_new/ntfs.sys", "ntfs.sys", "Ntfs", "Boot File System" },
 			/* boot drivers (Start 0) whose DriverEntry others rely on: loaded later as
 			 * a mere import, ndis.sys would never set up its lists. TODO: every Start 0
@@ -1029,6 +1093,7 @@ int main(int argc, char **argv)
 		int nmods = boot.ArcBootDevice ? (int)(sizeof mods / sizeof mods[0]) : 3;
 		for (int i = 0; i < nmods; i++) {
 			char rel[96];
+			if (mods[i].with && mods[i].with != (real_disk ? 1 : 2)) continue;
 			snprintf(path, sizeof path, "%s/%s", out, mods[i].file);
 			snprintf(rel, sizeof rel, "system32\\%s%s", mods[i].service ? "drivers\\" : "", mods[i].name);
 			if (!kload_file(path, mods[i].name, rel, mods[i].service, mods[i].group, mods[i].service ? KM_DRIVER : KM_HAL))

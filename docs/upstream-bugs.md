@@ -276,6 +276,28 @@ KnownDLL failed", for `SysWOW64\wldap32.dll`. In the 12 GB image that file is ri
 
 **The cause.** Not found. It looks like an offset cut to 32 bits. The amount of memory is not it: a 3 GB disk with 12 GB of memory starts.
 
-**What we do.** The disk is just under 4 GB, until a real virtual disk replaces the RAM disk (`plan.md`).
+**What we do.** New disks are no RAM disk any more (`lxdisk`), and 10 GB of files on one, a 5 GB one among them,
+read back right after a restart. The fault is still there for a RAM disk, so those stay under 4 GB.
 
-**How to see it.** Set `PREINSTALL_IMAGE_SIZE_MB` to 12288 and build `liberntimg`.
+**How to see it.** With the sources of commit `9dfdab5`, set `PREINSTALL_IMAGE_SIZE_MB` to 12288 and build `liberntimg`.
+
+## LiberNT: a page that held a program's code can be reused without the processor being told
+
+**Project:** LiberNT (`ntos/mm/core/pfndb.c`, `MiPfnClaimFrame`). **Found:** 23 Dec 2026, reading the code.
+**Confirmed upstream:** by reading only; nothing was seen to go wrong.
+
+**What goes wrong.** Windows notes for each page of memory whether the processor's store of instructions is up to date
+for it. When a cached page is reused for something else the note must be wiped. The usual way of
+reusing a page does that. A second way, for memory that has to be in one piece or in a certain range, does not. If
+such a page then gets new code, the processor could run what was there before.
+
+**What we do.** We wipe the note there too.
+
+## LiberNT: the file system never tells the disk what was deleted
+
+**Project:** LiberNT (its NTFS driver). **Found:** 23 Dec 2026, with the virtual disk. **Confirmed upstream:** no.
+
+**What goes wrong.** Windows tells a disk which parts are free after files are deleted ("trim"). This one
+does not, so a disk file on the Mac only grows. It is a missing feature, not damage.
+
+**What we do.** `tools/liberoxs --compact` fills the free space with one file, trims that file's place and deletes it.

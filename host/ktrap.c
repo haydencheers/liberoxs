@@ -11,6 +11,7 @@
 #include "ktrap.h"
 #include "kcpu.h"
 #include "kshare.h"
+#include "kdisk.h"
 #include "knet.h"
 #include "ksound.h"
 #include "kscreen.h"
@@ -471,6 +472,12 @@ int ktrap_brk(void *ctx, uint32_t imm)
 		int r = device(uc, imm);
 		kcpu_devices(0);
 		return r;
+	}
+	if (imm == 0x5ecf) {	/* the hard disk: x0 = operation, x1 to x3 = its arguments (kdisk.c) */
+		uint64_t *x = uc->uc_mcontext->__ss.__x;
+		x[0] = (uint64_t)kdisk_call(x[0], x[1], x[2], x[3]);
+		uc->uc_mcontext->__ss.__pc += 4;
+		return 1;
 	}
 	if (imm == 0x5ece) {	/* a DSB after TLBIs (kpatch.c) */
 		kcpu_me()->tlbi = 0;

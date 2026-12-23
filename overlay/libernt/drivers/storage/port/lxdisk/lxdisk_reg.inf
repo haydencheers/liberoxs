@@ -1,0 +1,25 @@
+; PROJECT:     liberoxs (LiberNT's kernel in a macOS process)
+; LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+; PURPOSE:     The liberoxs hard disk's adapter, installed in the image's registry.
+;              The host looks for this service: a disk without it goes into a RAM disk (host/kstart.c)
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXDISK\0000","HardwareID",0x00010000,"ROOT\LXDISK"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXDISK\0000","Service",0x00000000,"lxdisk"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXDISK\0000","Class",0x00000000,"SCSIAdapter"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXDISK\0000","ClassGUID",0x00000000,"{4D36E97B-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXDISK\0000","Driver",0x00000000,"{4D36E97B-E325-11CE-BFC1-08002BE10318}\0090"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXDISK\0000","DeviceDesc",0x00000000,"liberoxs disk adapter"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXDISK\0000","Mfg",0x00000000,"liberoxs"
+HKLM,"SYSTEM\CurrentControlSet\Enum\Root\LXDISK\0000","ConfigFlags",0x00010001,0x00000000
+
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97B-E325-11CE-BFC1-08002BE10318}\0090","DriverDesc",0x00000000,"liberoxs disk adapter"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97B-E325-11CE-BFC1-08002BE10318}\0090","ProviderName",0x00000000,"liberoxs"
+HKLM,"SYSTEM\CurrentControlSet\Control\Class\{4D36E97B-E325-11CE-BFC1-08002BE10318}\0090","MatchingDeviceId",0x00000000,"root\lxdisk"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\lxdisk","ErrorControl",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\lxdisk","Group",0x00000000,"SCSI Miniport"
+HKLM,"SYSTEM\CurrentControlSet\Services\lxdisk","ImagePath",0x00020000,"system32\drivers\lxdisk.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\lxdisk","Start",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\lxdisk","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\lxdisk\Parameters","BusType",0x00010001,0x00000001

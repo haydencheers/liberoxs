@@ -3,21 +3,22 @@
 # in this terminal, as its console.
 #   tools/liberoxs                  cmd.exe
 #   tools/liberoxs ver.exe          any command line, run by Windows
-#   tools/liberoxs cmd /c dir X:\\  ... exits with the program's exit code
+#   tools/liberoxs cmd /c dir C:\\  ... exits with the program's exit code
 #   tools/liberoxs --update         bring Windows' own files up to the built image; programs,
-#                                   accounts and files on X: stay (tools/update/update.sh)
+#                                   accounts and files stay (tools/update/update.sh)
+#   tools/liberoxs --compact        give the room of files deleted in Windows back to the Mac
 #   tools/liberoxs --fresh [...]    start again from the built disk image; this erases
-#                                   the programs, accounts and files on X:
+#                                   the programs, accounts and files on it
 #   tools/liberoxs --share DIR [...]  the Mac folder DIR as drive M: (read and
 #                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
 #   tools/liberoxs --pwsh [args]    PowerShell 7 (unpacked in build/pwsh; copied
-#                                   onto X: the first time)
+#                                   onto the disk the first time)
 #   tools/liberoxs --core [...]     a faster start for command-line programs: no services,
 #                                   logon or disk check (docs/performance.md)
 #   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
 #                                   --window [program] for one program in it.
 #                                   Closing the window ends the run.
-# Windows's disk (X:) keeps its changes in build/disk.img, a copy of the built
+# Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in build/disk.img, a copy of the built
 # image made the first time. Keys typed while Windows starts are kept. Ctrl+]
 # stops liberoxs at any time (changes not yet written may then be lost).
 # The host's own messages go to build/liberoxs.log (LIBEROXS_HOSTLOG).
@@ -29,6 +30,7 @@ while :; do
 	case $1 in
 	--fresh) shift; rm -f "$disk" "$disk.pwsh" "$disk.built" ;;
 	--update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
+	--compact) exec "$here/tools/compact/compact.sh" "$disk" ;;
 	--pwsh) shift; pwsh=1 ;;
 	--core) shift; LIBEROXS_CORE=1; export LIBEROXS_CORE ;;
 	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; desktop=1 ;;
@@ -52,11 +54,11 @@ elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)"
 		exit 1
 	fi
 fi
-pwshdir='X:\Program Files\PowerShell\7'
+pwshdir='%SystemDrive%\Program Files\PowerShell\7'
 if [ -n "$pwsh" ]; then
 	if [ ! -f "$disk.pwsh" ]; then
 		[ -f "$here/build/pwsh/pwsh.exe" ] || { echo "liberoxs: --pwsh needs PowerShell unpacked in build/pwsh (PowerShell-*-win-arm64.zip)" >&2; exit 2; }
-		echo "liberoxs: copying PowerShell onto X: (once)" >&2
+		echo "liberoxs: copying PowerShell onto Windows' disk (once)" >&2
 		LIBEROXS_SHARE=$here/build/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
 			LIBEROXS_TIMEOUT=0 LIBEROXS_LOG=0 LIBEROXS_DISK=$disk LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" < /dev/null || exit 1
 		touch "$disk.pwsh"

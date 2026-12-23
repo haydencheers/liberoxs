@@ -20,6 +20,8 @@ ULONG MiUmAllocatePageForVa(struct _MI_PFN_DATABASE *Db, ULONG Flags, struct _MI
 /* the frame for page Index of a group whose other pages are in Neighbor[] (MI_UM_NO_FRAME: none) */
 #define MI_UM_NO_FRAME (~0ULL)
 ULONG MiUmAllocateInGroup(struct _MI_PFN_DATABASE *Db, ULONG Flags, ULONG Index, const ULONG64 *Neighbor);
+/* four frames for a whole group: the first; MI_FRAME_INVALID when no block could be had */
+ULONG MiUmAllocateGroup(struct _MI_PFN_DATABASE *Db, ULONG Flags);
 ULONG MiUmAllocateDemandZeroPage(struct _MI_PFN_DATABASE *Db, ULONG Flags, struct _MI_ADDRESS_SPACE *Space,
                                  PMI_PTE Slot, ULONG64 VirtualAddress);
 

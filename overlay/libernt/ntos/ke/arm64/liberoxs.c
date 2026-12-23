@@ -44,7 +44,7 @@ KiLiberoxsStartProcessor(_In_ ULONG64 Pc, _In_ ULONG64 Sp, _In_ PVOID Argument)
     return X0 != 0;
 }
 
-/* What the host tells the kernel. Version 8. Keep in step with host/kstart.c and host/kmem.h. */
+/* What the host tells the kernel. Version 9. Keep in step with host/kstart.c and host/kmem.h. */
 #define LIBEROXS_MAX_MODULES 16
 #define LIBEROXS_NAME_CHARS 160
 
@@ -105,6 +105,8 @@ typedef struct _LIBEROXS_BOOT
         USHORT DaylightStart[8];
         WCHAR Key[128];
     } Zone;
+    ULONG DiskSignature;    /* of the hard disk Windows is on (lxdisk), and what makes its first sector add up to 0 */
+    ULONG DiskCheckSum;
 } LIBEROXS_BOOT, *PLIBEROXS_BOOT;
 
 enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS, LIBEROXS_RAM_REGISTRY,
@@ -178,6 +180,9 @@ static UCHAR DECLSPEC_ALIGN(PAGE_SIZE) LiberoxsPcrPage[2 * PAGE_SIZE];
 static UCHAR DECLSPEC_ALIGN(16) LiberoxsPanicStack[LIBEROXS_STACK_SIZE];
 static UCHAR DECLSPEC_ALIGN(16) LiberoxsInterruptStack[LIBEROXS_STACK_SIZE];
 static UCHAR DECLSPEC_ALIGN(16) LiberoxsDpcStack[LIBEROXS_STACK_SIZE];
+static ARC_DISK_INFORMATION LiberoxsDisks;
+static ARC_DISK_SIGNATURE LiberoxsDisk;
+static CHAR LiberoxsArcDisk[] = "multi(0)disk(0)rdisk(0)";
 static CHAR LiberoxsArcBoot[] = "multi(0)disk(0)rdisk(0)partition(1)";
 static CHAR LiberoxsNtBootPath[] = "\\Windows\\";
 static CHAR LiberoxsNtHalPath[] = "\\Windows\\System32\\";
@@ -644,16 +649,26 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         LiberoxsLoadOptions[i] = Boot->LoadOptions[i];
     Lpb->LoadOptions = LiberoxsLoadOptions;
 
-    if (Boot->Version != 8)
+    if (Boot->Version != 9)
     {
-        DbgPrint("liberoxs: the host speaks version %lu, the kernel 8\n", Boot->Version);
-        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 8, 0);
+        DbgPrint("liberoxs: the host speaks version %lu, the kernel 9\n", Boot->Version);
+        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 9, 0);
     }
     LiberoxsLocalTime = Boot->LocalTime;
     LiberoxsZone = Boot->Zone;
     LiberoxsCounterAtTime = Boot->CounterAtTime;
     LiberoxsCounterFrequency = Boot->CounterFrequency;
     LiberoxsAddModules(Lpb, Boot);
+    if (Boot->DiskSignature || Boot->DiskCheckSum)
+    {
+        InitializeListHead(&LiberoxsDisks.DiskSignatureListHead);
+        LiberoxsDisk.Signature = Boot->DiskSignature;
+        LiberoxsDisk.CheckSum = Boot->DiskCheckSum;
+        LiberoxsDisk.ArcName = LiberoxsArcDisk;
+        LiberoxsDisk.ValidPartitionTable = TRUE;
+        InsertTailList(&LiberoxsDisks.DiskSignatureListHead, &LiberoxsDisk.ListEntry);
+        Lpb->ArcDiskInformation = &LiberoxsDisks;
+    }
     LiberoxsLoaderExtension.Size = sizeof(LiberoxsLoaderExtension);
     if (Boot->ScreenPage)
     {

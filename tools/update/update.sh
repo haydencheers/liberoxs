@@ -33,7 +33,7 @@ cp -c "$disk" "$new" 2>/dev/null || cp "$disk" "$new" || give_up "no copy could 
 windows() {	# windows ARGS...: run update.exe on the copy; its result in $line
 	unset LIBEROXS_GUI LIBEROXS_CORE
 	rm -f "$stage/result.txt"
-	LIBEROXS_SHARE=$stage LIBEROXS_SHARE_DRIVE=M LIBEROXS_RUN="M:\\update.exe M: X: $*" LIBEROXS_TIMEOUT=600 LIBEROXS_LOG=20000 \
+	LIBEROXS_SHARE=$stage LIBEROXS_SHARE_DRIVE=M LIBEROXS_RUN="M:\\update.exe M: %SystemDrive% $*" LIBEROXS_TIMEOUT=600 LIBEROXS_LOG=20000 \
 		LIBEROXS_DISK=$new LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" </dev/null >"$log.out" 2>>"$log"
 	code=$?
 	line=$(tail -1 "$stage/result.txt" 2>/dev/null | tr -d '\r')

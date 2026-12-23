@@ -11,7 +11,7 @@ export LIBEROXS_CPUS=$cpus MallocNanoZone=0 LIBEROXS_SOUND=none LIBEROXS_LOG=600
 	LIBEROXS_DISK=build/soak/$n.img LIBEROXS_DISK_KEEP=1 LIBEROXS_TIMEOUT=$((min * 60 + 30))
 if [ $kind = web ]; then
 	s="wait 20"; i=0; while [ $i -lt $min ]; do i=$((i + 1)); s="$s; wait 55; shot soak/$n"; [ $((i % 5)) = 0 ] && s="$s-$i"; done
-	export LIBEROXS_GUI=headless LIBEROXS_SCRIPT="$s; close" LIBEROXS_RUN='"X:\Program Files\Mozilla Firefox\firefox.exe" --wait-for-browser file:///M:/soak.html'
+	export LIBEROXS_GUI=headless LIBEROXS_SCRIPT="$s; close" LIBEROXS_RUN='"%SystemDrive%\Program Files\Mozilla Firefox\firefox.exe" --wait-for-browser file:///M:/soak.html'
 else
 	export LIBEROXS_RUN="cmd /c M:\\soak.cmd $((min * 60)) $cpus"
 fi

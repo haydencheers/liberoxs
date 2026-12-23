@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 20:14:17 +1100
+Subject: [PATCH] liberoxs: a virtual disk of 64 GB, and whole groups of pages
+ when memory is full
+
+lxdisk is built with LIBEROXS; the preinstalled image is a sparse 64 GiB.
+MiPfnAllocatePagePreferred also takes a standby page, and
+MiPfnClaimFrame wipes the page's note about code when it does.
+Kernel stacks get and grow by 16 KiB groups.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/storage/port/CMakeLists.txt |  3 +++
+ image/images.cmake                  |  7 +++----
+ ntos/mm/core/pfndb.c                | 24 +++++++++++++++++-------
+ ntos/mm/sys/kstack.c                | 27 +++++++++++++++++++++++++++
+ 4 files changed, 50 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/storage/port/CMakeLists.txt b/drivers/storage/port/CMakeLists.txt
+index 76ca8d9b..cde33dd4 100644
+--- a/drivers/storage/port/CMakeLists.txt
++++ b/drivers/storage/port/CMakeLists.txt
+@@ -10,3 +10,6 @@ if(ARCH STREQUAL "amd64")
+     add_subdirectory(storvsc)
+ endif()
+ add_subdirectory(vioblk)
++if(LIBEROXS)
++    add_subdirectory(lxdisk)
++endif()
+diff --git a/image/images.cmake b/image/images.cmake
+index beb3ea97..d52b9db3 100644
+--- a/image/images.cmake
++++ b/image/images.cmake
+@@ -480,10 +480,9 @@ endif()
+ # partition.
+ # TODO: grow the NTFS system partition to the whole medium at first boot; a fixed image size only defers running out of space
+ if(LIBEROXS)
+-    # liberoxs: room for programs such as PowerShell (about 280 MiB); the
+-    # disk is a file the Mac fills in only where it is written
+-    # Just under 4 GiB: files further in were read wrongly (docs/upstream-bugs.md)
+-    set(_preinstall_default_size_mb 4160)
++    # liberoxs: the disk is a file that takes room on the Mac only where it is
++    # written (host/kdisk.c)
++    set(_preinstall_default_size_mb 65536)
+ else()
+     set(_preinstall_default_size_mb 1536)
+ endif()
+diff --git a/ntos/mm/core/pfndb.c b/ntos/mm/core/pfndb.c
+index 94921377..446fda45 100644
+--- a/ntos/mm/core/pfndb.c
++++ b/ntos/mm/core/pfndb.c
+@@ -806,17 +806,22 @@ static
+ BOOLEAN
+ MiPfnClaimFrame(
+     _Inout_ PMI_PFN_DATABASE Db,
+-    _In_ ULONG Frame)
++    _In_ ULONG Frame,
++    _Out_opt_ PBOOLEAN Zeroed)
+ {
+     PMI_PFN Entry = &Db->Pfn[Frame];
+-    BOOLEAN Claimed;
++    BOOLEAN Claimed, IsZero;
+     KIRQL OldIrql;
+ 
+     OldIrql = MiPfnLock(Db, Frame);
+-    Claimed = MiPfnListRemove(Db, Frame, MiPageFree) || MiPfnListRemove(Db, Frame, MiPageZeroed);
++    IsZero = MiPfnListRemove(Db, Frame, MiPageZeroed);
++    Claimed = IsZero || MiPfnListRemove(Db, Frame, MiPageFree);
++    if (Zeroed != NULL)
++        *Zeroed = IsZero;
+ 
+     if (!Claimed && Entry->ReferenceCount == 0 && MiPfnListRemove(Db, Frame, MiPageStandby))
+     {
++        MiPfnExecCleanClear(Db, Frame); /* as MiPfnReclaimStandby does: other contents from now on */
+         if (Db->Repurpose != NULL)
+             Db->Repurpose(Db, Frame);
+ 
+@@ -849,6 +854,7 @@ MiPfnClaimFrame(
+  * Allocate a page, trying one particular frame first. Used by architectures
+  * that need related pages in related frames (liberoxs: four user pages of a
+  * 16 KiB group in four contiguous frames, so the host can map them at once).
++ * A frame on the standby list will do, as MiPfnAllocatePage would take one.
+  */
+ ULONG
+ MiPfnAllocatePagePreferred(
+@@ -859,10 +865,14 @@ MiPfnAllocatePagePreferred(
+     if (Preferred >= Db->FirstFrame && Preferred < Db->DirectFrames)
+     {
+         UCHAR State = MI_PEEK(Db->Pfn[Preferred].State);
++        BOOLEAN Zeroed;
+ 
+-        if ((State == MiPageFree || State == MiPageZeroed) && MiPfnClaimFrame(Db, Preferred))
++        if ((State == MiPageFree || State == MiPageZeroed ||
++             (State == MiPageStandby && !(Flags & MI_ALLOCATE_NO_RECLAIM) &&
++              ((Flags & MI_ALLOCATE_RESERVE) || Db->ReserveFloor == NULL || MiPfnAboveFloor(Db, Db->ReserveFloor(Db))))) &&
++            MiPfnClaimFrame(Db, Preferred, &Zeroed))
+         {
+-            if ((Flags & MI_ALLOCATE_ZEROED) && State != MiPageZeroed)
++            if ((Flags & MI_ALLOCATE_ZEROED) && !Zeroed)
+             {
+                 MiPfnZeroFrame(Db, Preferred);
+                 MI_ATOMIC_ADD64(&Db->ZeroedOnDemand, 1);
+@@ -909,7 +919,7 @@ MiPfnScanContiguous(
+             continue;
+         }
+ 
+-        while (Claimed < Count && MiPfnClaimFrame(Db, Start + Claimed))
++        while (Claimed < Count && MiPfnClaimFrame(Db, Start + Claimed, NULL))
+             Claimed++;
+ 
+         if (Claimed == Count)
+@@ -1032,7 +1042,7 @@ MiPfnAllocatePageInRange(
+         if (State != MiPageFree && State != MiPageZeroed && State != MiPageStandby)
+             continue;
+ 
+-        if (MiPfnClaimFrame(Db, Frame))
++        if (MiPfnClaimFrame(Db, Frame, NULL))
+             return Frame;
+     }
+ 
+diff --git a/ntos/mm/sys/kstack.c b/ntos/mm/sys/kstack.c
+index 69c1cdc2..5afe0006 100644
+--- a/ntos/mm/sys/kstack.c
++++ b/ntos/mm/sys/kstack.c
+@@ -88,9 +88,23 @@ MiCommitStackPages(
+     if (!MiChargeCommit(Space, Count))
+         return STATUS_COMMITMENT_LIMIT;
+ 
++#if defined(LIBEROXS)
++    ULONG Group = MI_FRAME_INVALID;
++#endif
+     for (i = 0; i < Count && NT_SUCCESS(Status); i++)
+     {
++#if defined(LIBEROXS)
++        /* whole 16 KiB groups at once: a stack whose pages are apart is slow for as long as it lives (umframes.c) */
++        ULONG Index = (ULONG)(VirtualAddress >> PAGE_SHIFT) + i, Frame;
++
++        Index &= 3;
++        if (Index == 0)
++            Group = (Count - i >= 4) ? MiUmAllocateGroup(&System->Pfn, 0) : MI_FRAME_INVALID;
++        Frame = (Group != MI_FRAME_INVALID) ? Group + Index :
++                MI_ALLOCATE_PAGE_FOR_VA(&System->Pfn, 0, Space, VirtualAddress + (ULONG64)i * PAGE_SIZE);
++#else
+         ULONG Frame = MI_ALLOCATE_PAGE_FOR_VA(&System->Pfn, 0, Space, VirtualAddress + (ULONG64)i * PAGE_SIZE);
++#endif
+         MI_FRAME_NUMBER Number = Frame;
+ 
+         if (Frame == MI_FRAME_INVALID)
+@@ -102,7 +116,13 @@ MiCommitStackPages(
+         Status = MiSystemMapFrames(System, VirtualAddress + (ULONG64)i * PAGE_SIZE, &Number, 1, MI_PROT_READWRITE, 0,
+                                    TRUE);
+         if (!NT_SUCCESS(Status))
++        {
+             MiPfnShareDecrement(&System->Pfn, Frame, TRUE);
++#if defined(LIBEROXS)
++            while (Group != MI_FRAME_INVALID && ++Index < 4)
++                MiPfnShareDecrement(&System->Pfn, Group + Index, TRUE);
++#endif
++        }
+     }
+ 
+     if (!NT_SUCCESS(Status))
+@@ -244,6 +264,13 @@ MiGrowKernelStack(
+     if (NewLimit < Lowest)
+         return STATUS_STACK_OVERFLOW;
+ 
++#if defined(LIBEROXS)
++    /* to the start of a 16 KiB group: by the next time, others would have the frames of its lower pages */
++    NewLimit &= ~((ULONG64)MI_STACK_GROUP_PAGES * PAGE_SIZE - 1);
++    if (NewLimit < Lowest)
++        NewLimit = Lowest;
++#endif
++
+     Needed = (ULONG)((Limit - NewLimit) >> PAGE_SHIFT);
+     MI_ASSERT(Needed != 0 && Needed <= ReservePages - Committed);
+     Status = MiCommitStackPages(System, NewLimit, Needed);
