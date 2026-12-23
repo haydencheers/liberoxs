@@ -194,7 +194,8 @@ boot loader would put it. The host reads it from Windows' own disk, with a
 small read-only NTFS reader (`host/kntfs.c`), and applies the hive's log, so
 changes Windows made last time are there. It also sets how Windows starts:
 `--desktop` lets winlogon log Administrator on (the first time, Windows sets
-itself up first); the terminal and `--window` start one program as SYSTEM.
+itself up first); the terminal and `--window` start one program instead.
+`--window` runs it as SYSTEM, a terminal as Windows' user where it can ("Who a terminal runs as").
 
 Each device is a small driver in `overlay/libernt/` that talks to the host
 through a `brk` instruction (a call the host answers itself).
@@ -232,10 +233,19 @@ that is Windows' kernel; it starts with the first sound and ends with liberoxs.
 One `kstart` has the disk, and is Windows. Another for the same disk finds it locked and joins instead (`host/kterm.c`): over a
 socket in the user's private temporary folder it passes on its keys and size, and writes what comes back. In Windows each
 terminal has an `lxcon` with a number. `lxagent` starts it, so it runs as the desktop's user; without a desktop
-the first terminal's `lxcon` does, as SYSTEM. Each sleeps on its own kernel event (`\LiberoxsConsole<n>`) until there are
+the first terminal's `lxcon` does, and each logs on for itself (below). Each sleeps on its own kernel event (`\LiberoxsConsole<n>`) until there are
 keys or a new size. A terminal that is held up never blocks a processor of Windows: the host takes only what fits, and `lxcon` asks again.
 When the first terminal's program ends while others are there, Windows goes on until the last has left.
 Up to 15 can join. Test: `tests/terms.py DISK [desktop]`.
+
+### Who a terminal runs as
+
+Without a desktop `lxcon` itself is SYSTEM. If Windows is set to log its user on without asking (`AutoAdminLogon`, which
+its setup sets for an account without a password), `lxcon` logs that user on, loads their profile and starts the program as them, in
+their folder. Otherwise the program is SYSTEM's, and an interactive terminal says so. `--login` asks for the
+password in the terminal, does not show it, and starts nothing if Windows refuses it; no password is tried unasked. `--system` keeps
+SYSTEM. In a new Windows whose desktop was never opened there is no user yet: SYSTEM. `--core` has no logon service: always SYSTEM
+(asking it to log on ended Windows, so the host answers "SYSTEM" there). Test: `tests/login.py DISK`.
 
 ### The window and `lxagent`
 

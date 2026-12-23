@@ -26,6 +26,8 @@
 #   tools/liberoxs --env NAME --from OTHER   make it as a copy of OTHER ("default": the one without --env)
 #   tools/liberoxs --envs           the environments there are
 #   tools/liberoxs --env NAME --remove       put it into the Mac's Trash
+#   tools/liberoxs --login [...]    as Windows' user when they have a password: asks for it (without one it needs no asking)
+#   tools/liberoxs --system [...]   as SYSTEM, not as Windows' user
 # While Windows runs, the same commands in other terminals join it, up to 15 at a time: each gets a console of
 # its own; with the desktop open, as its user, and --window opens the program there. Ctrl+] then only leaves.
 # Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in build/disk.img, a copy of the built
@@ -64,6 +66,8 @@ while :; do
 		shift 2 ;;
 	--remove|--fresh|--update|--compact) action=$1; shift ;;
 	--pwsh) shift; pwsh=1 ;;
+	--system) shift; LIBEROXS_USER=system; export LIBEROXS_USER ;;
+	--login) shift; LIBEROXS_USER=login; export LIBEROXS_USER ;;
 	--core) shift; LIBEROXS_CORE=1; export LIBEROXS_CORE ;;
 	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; desktop=1 ;;
 	--window) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI ;;
@@ -75,6 +79,8 @@ while :; do
 	*) break ;;
 	esac
 done
+[ -z "$LIBEROXS_CORE" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--core has no users to log on (--login)"; }
+[ -z "$LIBEROXS_GUI" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--login is for terminals, not for --window or --desktop"; }
 shown=${disk#"$here/"}
 if [ "$env" != default ]; then
 	LIBEROXS_NAME=$env; export LIBEROXS_NAME	# in the window's title
@@ -124,7 +130,7 @@ if [ -n "$pwsh" ]; then
 	if [ ! -f "$disk.pwsh" ]; then
 		[ -f "$here/build/pwsh/pwsh.exe" ] || { echo "liberoxs: --pwsh needs PowerShell unpacked in build/pwsh (PowerShell-*-win-arm64.zip)" >&2; exit 2; }
 		echo "liberoxs: copying PowerShell onto Windows' disk (once)" >&2
-		LIBEROXS_NOJOIN=1 LIBEROXS_SHARE=$here/build/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
+		LIBEROXS_NOJOIN=1 LIBEROXS_USER=system LIBEROXS_SHARE=$here/build/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
 			LIBEROXS_TIMEOUT=0 LIBEROXS_LOG=0 LIBEROXS_DISK=$disk LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" < /dev/null || exit 1
 		touch "$disk.pwsh"
 	fi

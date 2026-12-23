@@ -320,7 +320,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
   kernel32 tests as before (WorkingSetPressure fails about half the time
   with the old idle too: timing).
   To compare: `LIBEROXS_WFI_SPIN=1` (the old 100 us wait),
-  `LIBEROXS_WFI_NOSPIN=1` (sleep at once), `LIBEROXS_DROP_ALL=1` (drop every
+  `LIBEROXS_DROP_ALL=1` (drop every
   mirror on a switch); `LIBEROXS_KEYTIMES=1` prints each typed key's times.
 - **PowerShell 7 and .NET [V] (22 Dec 2026).** PowerShell 7.7.1 for Windows
   on Arm64 (downloaded with the owner's approval; checksum checked against
@@ -778,8 +778,14 @@ Also: a terminal's new size now reaches Windows (it was read only at the start);
 (as Ctrl+Z; `sort` waited for ever before); `--fresh` refuses while Windows runs (the check tried, the refusal itself not).
 As a whole: 72 starts of 72, Intel 0 failures, `kernel32_apitest` 321 of 330 clean, two minutes of soak without an error.
 
-Next: the user in a terminal without a desktop.
+### 24 Dec 2026: a quiet idle, and terminals as Windows' user
+
 An idle Windows took about 17% of one Mac processor; now 2 to 3% (LiberNT patch 0051; `performance.md`, "An idle desktop").
+Terminals without a desktop run as Windows' user [V]; how in `architecture.md`, "Who a terminal runs as". `tests/login.py` 0 failures: settings
+and files kept, exit codes, core mode, an account with a password (made up, on a copy) with `--login` right, wrong and given up.
+After both: `tests/terms.py` 0 failures with and without a desktop and on an updated older disk, 48 starts of 48, Intel 0 failures,
+`kernel32_apitest` 321 of 330 clean as before, two minutes of soak without an error. Firefox (2 minutes, 0 wrong) ran after the idle work, before the terminal work.
+Left: `--window` without a desktop still runs its program as SYSTEM.
 
 ### 24 Dec 2026: environments by name
 

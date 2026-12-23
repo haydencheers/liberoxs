@@ -15,6 +15,7 @@
  *   x0 = 35  the size: x0 = columns, x1 = rows
  *   x0 = 36  the command, as kcon.c's 4
  *   x0 = 37  the program ended with code x1. For terminal 0, x0 = 1: others are still there, wait for the event
+ *   x0 = 38  who the program runs as: 0 Windows' user if Windows logs them on by itself, 1 SYSTEM, 2 the user, with a password typed
  *   x0 = 39  terminal 0 only: the number of a terminal that waits for its lxcon; 0: none
  *
  * On the socket, both ways: a byte (below), a 32-bit length, that many bytes.
@@ -46,8 +47,13 @@
 
 enum { T_HELLO = 1, T_KEYS, T_SIZE, T_EOF,		/* to Windows */
 	T_OUTPUT = 16, T_EXIT, T_SAY, T_READY };	/* from it */
-struct hello { uint32_t version, window; uint16_t columns, rows; };	/* then the command and the folder to share, each with a 0 */
-#define VERSION 1
+struct hello { uint32_t version, window; uint16_t columns, rows; uint32_t who; };	/* then the command and the folder to share, each with a 0 */
+#define VERSION 2
+static uint32_t who(void)	/* LIBEROXS_USER, tools/liberoxs --system and --login */
+{
+	const char *w = getenv("LIBEROXS_USER");
+	return !w ? 0 : !strcmp(w, "system") ? 1 : !strcmp(w, "login") ? 2 : 0;
+}
 #define TERMS 16
 #define RING 65536
 
@@ -56,6 +62,7 @@ struct term {
 	int waits;		/* its lxcon: 1 to be started, 2 being started, 0 there */
 	int gone, done;		/* the Mac's side has left; Windows' side has ended. Free again when both */
 	uint16_t columns, rows;
+	uint32_t who;
 	char *command;
 	uint8_t ring[RING];	/* the keys not yet read */
 	unsigned head, count;
@@ -200,7 +207,7 @@ static void *serve_one(void *arg)
 	for (int i = 1; i < TERMS && !t; i++) if (!terms[i].used) t = &terms[i];
 	if (t) {
 		memset(t, 0, sizeof *t);
-		*t = (struct term){ .used = 1, .fd = fd, .waits = 1, .columns = h.columns, .rows = h.rows, .command = strdup(command) };
+		*t = (struct term){ .used = 1, .fd = fd, .waits = 1, .columns = h.columns, .rows = h.rows, .who = h.who, .command = strdup(command) };
 	}
 	pthread_mutex_unlock(&lock);
 	if (!t) { say(fd, full); goto end; }
@@ -415,6 +422,9 @@ int kterm_call(uint64_t *x)
 		kscreen_wake_console(0);
 		x[0] = 0;
 		return 1;
+	case 38:
+		x[0] = getenv("LIBEROXS_CORE") ? 1 : id ? t->who : who();	/* core: there is nothing to log on to */
+		return 1;
 	case 39:
 		x[0] = 0;
 		for (unsigned i = 1; i < TERMS && !x[0]; i++)
@@ -459,7 +469,7 @@ int kterm_join(const char *disk)
 	struct winsize ws = { 0 };
 	int tty = !window && isatty(0), out = isatty(1);
 	if (ioctl(1, TIOCGWINSZ, &ws) && ioctl(0, TIOCGWINSZ, &ws)) ws.ws_col = 0;
-	struct hello h = { VERSION, (uint32_t)window, ws.ws_col, ws.ws_row };
+	struct hello h = { VERSION, (uint32_t)window, ws.ws_col, ws.ws_row, who() };
 	size_t rl = strlen(run) + 1, sl = strlen(share) + 1;
 	if (sizeof h + rl + sl > RING) { fprintf(stderr, "liberoxs: the command is too long\n"); return 1; }
 	memcpy(b, &h, sizeof h);
