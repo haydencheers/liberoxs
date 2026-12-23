@@ -8,6 +8,8 @@
 
 /* keep standard output for the console; the host's own output goes to standard error */
 void kcon_init(void);
+void kcon_say(const char *text);	/* to the user, also when messages go to the log */
+void kcon_log(int terminal);	/* standard error to build/liberoxs.log, if this is a terminal */
 /* x is the program's x0-x30; returns 0 when the program asked the host to stop */
 int kcon_call(uint64_t *x);
 /* the exit code a program gave with operation 5, else -1 */

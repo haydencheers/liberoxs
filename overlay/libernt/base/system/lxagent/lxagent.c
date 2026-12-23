@@ -1,0 +1,700 @@
+/*
+ * PROJECT:     liberoxs (LiberNT's kernel in a macOS process)
+ * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
+ * PURPOSE:     lxagent.exe: what the Mac and Windows share while a window is
+ *              open: the clipboard, the size of the screen, the keyboard's
+ *              layout, files and web addresses to open
+ *
+ * Started for the user by userinit, or by winlogon with -r: then it also runs
+ * the one program of `liberoxs --window` and ends with it. `lxagent -l ADDRESS`
+ * opens a web address in the Mac's browser. The host
+ * (host/kagent.c, a macOS process outside Windows) is called with
+ * `brk #0x5ec8`; the kernel's input driver sets the event \LiberoxsHost when
+ * the host has a message.
+ */
+
+#define COBJMACROS
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <winternl.h>
+
+NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes);
+
+#define HOST_COMMAND 4
+#define HOST_TAKE    16
+#define HOST_GIVE    17
+#define HOST_SCREEN  18
+#define HOST_END     19
+
+/* kinds of message: host/kagent.h */
+#define AGENT_TEXT    1
+#define AGENT_PICTURE 2
+#define AGENT_SCREEN  3
+#define AGENT_OPEN    4
+#define AGENT_LINK    5
+#define AGENT_HELLO   6
+#define AGENT_LAYOUT  7
+#define AGENT_DROP    8
+#define AGENT_FILES   9
+#define AGENT_SHUTDOWN 10
+
+#define PIECE 65536
+
+static HWND Window;
+static DWORD OwnChange;     /* the clipboard's sequence number after our own change */
+static BYTE *Piece;         /* what the host reads and writes directly */
+
+static LONG64 host(ULONG64 op, ULONG64 a, ULONG64 b, ULONG64 c, ULONG64 d, ULONG64 *second, ULONG64 *third)
+{
+    register ULONG64 x0 __asm__("x0") = op;
+    register ULONG64 x1 __asm__("x1") = a;
+    register ULONG64 x2 __asm__("x2") = b;
+    register ULONG64 x3 __asm__("x3") = c;
+    register ULONG64 x4 __asm__("x4") = d;
+    __asm__ volatile("brk #0x5ec8" : "+r"(x0), "+r"(x1), "+r"(x2) : "r"(x3), "r"(x4) : "memory");
+    if (second) *second = x1;
+    if (third) *third = x2;
+    return (LONG64)x0;
+}
+
+/* the host cannot bring in a page: all of the piece has to be there, and writable */
+static void TouchPiece(void)
+{
+    ULONG at;
+
+    for (at = 0; at < PIECE; at += 4096)
+        ((volatile BYTE *)Piece)[at] = Piece[at];
+}
+
+static void Give(ULONG kind, const void *data, SIZE_T bytes)
+{
+    const BYTE *from = data;
+
+    do
+    {
+        SIZE_T n = bytes < PIECE ? bytes : PIECE;
+
+        CopyMemory(Piece, from, n);
+        while (host(HOST_GIVE, (ULONG64)Piece, n, kind, n == bytes, NULL, NULL) == 0)
+            TouchPiece();
+        from += n;
+        bytes -= n;
+    } while (bytes);
+}
+
+/* the host's next message, or NULL; with two zero bytes after it; HeapFree it */
+static BYTE *Take(ULONG *kind, SIZE_T *bytes)
+{
+    BYTE *message = NULL;
+    SIZE_T have = 0;
+
+    for (;;)
+    {
+        ULONG64 type, left;
+        LONG64 got = host(HOST_TAKE, (ULONG64)Piece, PIECE, 0, 0, &type, &left);
+
+        if (got < 0)
+        {
+            TouchPiece();
+            continue;
+        }
+        if (!type)
+            return NULL;
+        if (!have)
+            message = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, got + left + 2);
+        if (message)
+            CopyMemory(message + have, Piece, got);
+        have += got;
+        if (!left)
+        {
+            *kind = (ULONG)type;
+            *bytes = have;
+            if (message)
+                return message;
+            have = 0;    /* no memory for it: the next one */
+        }
+    }
+}
+
+/* another program may have the clipboard open for a moment */
+static BOOL OpenClipboardSoon(void)
+{
+    int tries;
+
+    for (tries = 0; tries < 50; tries++)
+    {
+        if (OpenClipboard(Window))
+            return TRUE;
+        Sleep(10);
+    }
+    return FALSE;
+}
+
+static void SetClipboard(UINT format, HGLOBAL data)
+{
+    if (!OpenClipboardSoon())
+    {
+        GlobalFree(data);
+        return;
+    }
+    EmptyClipboard();
+    if (!SetClipboardData(format, data))
+        GlobalFree(data);
+    CloseClipboard();
+    OwnChange = GetClipboardSequenceNumber();
+}
+
+/* the Mac's text: its line ends become Windows' */
+static void TextFromMac(const WCHAR *text, SIZE_T count)
+{
+    SIZE_T i, n = 0;
+    HGLOBAL data;
+    WCHAR *to;
+
+    for (i = 0; i < count; i++)
+        n += (text[i] == L'\n' && (!i || text[i - 1] != L'\r')) ? 2 : 1;
+    data = GlobalAlloc(GMEM_MOVEABLE, (n + 1) * sizeof(WCHAR));
+    if (!data)
+        return;
+    to = GlobalLock(data);
+    for (i = 0; i < count; i++)
+    {
+        if (text[i] == L'\n' && (!i || text[i - 1] != L'\r'))
+            *to++ = L'\r';
+        *to++ = text[i];
+    }
+    *to = 0;
+    GlobalUnlock(data);
+    SetClipboard(CF_UNICODETEXT, data);
+}
+
+/* a BMP file is a 14-byte header before what the clipboard calls a DIB */
+#define BMP_HEADER 14
+
+static void PictureFromMac(const BYTE *bmp, SIZE_T bytes)
+{
+    HGLOBAL data;
+
+    if (bytes <= BMP_HEADER + sizeof(BITMAPINFOHEADER))
+        return;
+    data = GlobalAlloc(GMEM_MOVEABLE, bytes - BMP_HEADER);
+    if (!data)
+        return;
+    CopyMemory(GlobalLock(data), bmp + BMP_HEADER, bytes - BMP_HEADER);
+    GlobalUnlock(data);
+    SetClipboard(CF_DIB, data);
+}
+
+/* something was copied in Windows */
+static void ClipboardToMac(void)
+{
+    HANDLE data;
+    BYTE *out = NULL;
+    SIZE_T bytes = 0;
+    ULONG kind = 0;
+
+    if (GetClipboardSequenceNumber() == OwnChange)
+        return;
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && !IsClipboardFormatAvailable(CF_DIB))
+        return;
+    if (!OpenClipboardSoon())
+        return;
+    if ((data = GetClipboardData(CF_UNICODETEXT)) != NULL)
+    {
+        const WCHAR *text = GlobalLock(data);
+        SIZE_T most = GlobalSize(data) / sizeof(WCHAR), i, n = 0;
+
+        if (text && (out = HeapAlloc(GetProcessHeap(), 0, most * sizeof(WCHAR) + 1)) != NULL)
+        {
+            for (i = 0; i < most && text[i]; i++)
+                if (text[i] != L'\r' || i + 1 == most || text[i + 1] != L'\n')
+                    ((WCHAR *)out)[n++] = text[i];
+            bytes = n * sizeof(WCHAR);
+            kind = AGENT_TEXT;
+        }
+        if (text)
+            GlobalUnlock(data);
+    }
+    else if ((data = GetClipboardData(CF_DIB)) != NULL)
+    {
+        const BITMAPINFOHEADER *dib = GlobalLock(data);
+        SIZE_T size = GlobalSize(data);
+
+        if (dib && size > sizeof(*dib) && (out = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + BMP_HEADER)) != NULL)
+        {
+            ULONG colors = dib->biClrUsed;
+
+            if (!colors && dib->biBitCount <= 8)
+                colors = 1u << dib->biBitCount;
+            if (dib->biCompression == BI_BITFIELDS && dib->biSize == sizeof(*dib))
+                colors += 3;    /* the three masks */
+            bytes = size + BMP_HEADER;
+            out[0] = 'B';
+            out[1] = 'M';
+            *(UNALIGNED DWORD *)(out + 2) = (DWORD)bytes;
+            *(UNALIGNED DWORD *)(out + 10) = BMP_HEADER + dib->biSize + colors * 4;
+            CopyMemory(out + BMP_HEADER, dib, size);
+            kind = AGENT_PICTURE;
+        }
+        if (dib)
+            GlobalUnlock(data);
+    }
+    CloseClipboard();
+    if (kind)
+        Give(kind, out, bytes);
+    if (out)
+        HeapFree(GetProcessHeap(), 0, out);
+}
+
+/* ---- the screen's size: the Mac window's ---- */
+
+static DWORD WantWidth, WantHeight, SizeTries;
+#define TIMER_SIZE 1
+
+static void SetSize(void)
+{
+    DEVMODEW mode = { 0 };
+
+    KillTimer(Window, TIMER_SIZE);
+    if (!WantWidth || (GetSystemMetrics(SM_CXSCREEN) == (int)WantWidth && GetSystemMetrics(SM_CYSCREEN) == (int)WantHeight))
+        return;
+    if (!host(HOST_SCREEN, WantWidth, WantHeight, 0, 0, NULL, NULL))
+        return;
+    mode.dmSize = sizeof(mode);
+    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    mode.dmPelsWidth = WantWidth;
+    mode.dmPelsHeight = WantHeight;
+    /* not while the logon screen or a UAC prompt is in front: again later */
+    if (ChangeDisplaySettingsExW(NULL, &mode, NULL, 0, NULL) != DISP_CHANGE_SUCCESSFUL && SizeTries++ < 60)
+        SetTimer(Window, TIMER_SIZE, 1000, NULL);
+}
+
+/* ---- the keyboard's layout: the Mac's ---- */
+
+static BOOL CALLBACK TellLayout(HWND window, LPARAM layout)
+{
+    PostMessageW(window, WM_INPUTLANGCHANGEREQUEST, 0, layout);
+    return TRUE;
+}
+
+static void UseLayout(DWORD number)
+{
+    WCHAR name[KL_NAMELENGTH];
+    HKL layout;
+
+    wsprintfW(name, L"%08lX", number);
+    layout = LoadKeyboardLayoutW(name, KLF_ACTIVATE | KLF_SUBSTITUTE_OK);
+    if (!layout)
+        return;
+    SystemParametersInfoW(SPI_SETDEFAULTINPUTLANG, 0, &layout, SPIF_SENDCHANGE);
+    EnumWindows(TellLayout, (LPARAM)layout);
+}
+
+/* ---- files of the Mac ---- */
+
+/* the shell's data object for files, given as paths with a 0 after each: those in the first one's folder */
+static IDataObject *FilesObject(const WCHAR *paths, SIZE_T count)
+{
+    LPITEMIDLIST full[256];
+    LPCITEMIDLIST child[256];
+    IShellFolder *folder = NULL, *other;
+    IDataObject *object = NULL;
+    const WCHAR *path = paths, *end = paths + count;
+    WCHAR first[MAX_PATH * 4] = L"", parent[MAX_PATH * 4];
+    UINT files = 0, i;
+
+    for (; path < end && *path && files < ARRAYSIZE(full); path += lstrlenW(path) + 1)
+    {
+        lstrcpynW(parent, path, ARRAYSIZE(parent));
+        PathRemoveFileSpecW(parent);
+        if (!files)
+            lstrcpynW(first, parent, ARRAYSIZE(first));
+        else if (lstrcmpiW(first, parent))
+            continue;
+        if (FAILED(SHParseDisplayName(path, NULL, &full[files], 0, NULL)))
+            continue;
+        if (FAILED(SHBindToParent(full[files], &IID_IShellFolder, (void **)&other, &child[files])))
+        {
+            CoTaskMemFree(full[files]);
+            continue;
+        }
+        if (folder)
+            IShellFolder_Release(other);
+        else
+            folder = other;
+        files++;
+    }
+    if (files)
+        IShellFolder_GetUIObjectOf(folder, NULL, files, child, &IID_IDataObject, NULL, (void **)&object);
+    for (i = 0; i < files; i++)
+        CoTaskMemFree(full[i]);
+    if (folder)
+        IShellFolder_Release(folder);
+    return object;
+}
+
+static void CopyFiles(const WCHAR *paths, SIZE_T count)
+{
+    IDataObject *object = FilesObject(paths, count);
+
+    if (!object)
+        return;
+    if (SUCCEEDED(OleSetClipboard(object)))
+    {
+        OleFlushClipboard();
+        OwnChange = GetClipboardSequenceNumber();
+    }
+    IDataObject_Release(object);
+}
+
+/*
+ * A drop: the mouse button went up on the Mac, where the pointer is. To the
+ * window there it is an ordinary drag that ends at once.
+ */
+static int Asked;
+
+static HRESULT STDMETHODCALLTYPE SourceQueryInterface(IDropSource *self, REFIID id, void **object)
+{
+    if (IsEqualIID(id, &IID_IUnknown) || IsEqualIID(id, &IID_IDropSource))
+    {
+        *object = self;
+        return S_OK;
+    }
+    *object = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE SourceAddRef(IDropSource *self)
+{
+    (void)self;
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE SourceRelease(IDropSource *self)
+{
+    (void)self;
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE SourceContinue(IDropSource *self, BOOL escape, DWORD keys)
+{
+    (void)self;
+    (void)escape;
+    (void)keys;
+    return Asked++ ? DRAGDROP_S_DROP : S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE SourceFeedback(IDropSource *self, DWORD effect)
+{
+    (void)self;
+    (void)effect;
+    return DRAGDROP_S_USEDEFAULTCURSORS;
+}
+
+static IDropSourceVtbl SourceMethods =
+    { SourceQueryInterface, SourceAddRef, SourceRelease, SourceContinue, SourceFeedback };
+static IDropSource Source = { &SourceMethods };
+
+static void DropFiles(const WCHAR *paths, SIZE_T count)
+{
+    IDataObject *object;
+    DWORD effect = DROPEFFECT_NONE;
+    POINT at;
+    HWND target;
+    int i;
+
+    Sleep(50);    /* the pointer is on its way there, as a mouse's */
+    GetCursorPos(&at);
+    target = WindowFromPoint(at);
+    if (target)
+        SetForegroundWindow(GetAncestor(target, GA_ROOT));
+    /* a window that takes files the old way */
+    while (target && !(GetWindowLongW(target, GWL_EXSTYLE) & WS_EX_ACCEPTFILES) && !GetPropW(target, L"OleDropTargetInterface"))
+        target = GetParent(target);
+    if (target && !GetPropW(target, L"OleDropTargetInterface"))
+    {
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + (count + 2) * sizeof(WCHAR));
+        DROPFILES *drop = memory ? GlobalLock(memory) : NULL;
+
+        if (!drop)
+            return;
+        drop->pFiles = sizeof(*drop);
+        drop->fWide = TRUE;
+        drop->pt = at;
+        ScreenToClient(target, &drop->pt);
+        CopyMemory(drop + 1, paths, count * sizeof(WCHAR));
+        GlobalUnlock(memory);
+        if (!PostMessageW(target, WM_DROPFILES, (WPARAM)memory, 0))
+            GlobalFree(memory);
+        return;
+    }
+    object = FilesObject(paths, count);
+    if (!object)
+        return;
+    Asked = 0;
+    for (i = 0; i < 4; i++)    /* DoDragDrop looks again at each message of the mouse */
+        PostThreadMessageW(GetCurrentThreadId(), WM_MOUSEMOVE, 0, 0);
+    DoDragDrop(object, &Source, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
+    IDataObject_Release(object);
+}
+
+static void Open(const WCHAR *path)
+{
+    WCHAR folder[MAX_PATH * 4];
+
+    lstrcpynW(folder, path, ARRAYSIZE(folder));
+    PathRemoveFileSpecW(folder);
+    ShellExecuteW(NULL, NULL, path, NULL, folder, SW_SHOWNORMAL);
+}
+
+/* ---- web addresses: the Mac's browser, until Windows has one ---- */
+
+static void TakeLinks(void)
+{
+    static const WCHAR *const scheme[] = { L"http", L"https" };
+    WCHAR key[128], command[MAX_PATH * 2], own[MAX_PATH + 16], module[MAX_PATH];
+    DWORD size;
+    HKEY handle;
+    int i;
+
+    GetModuleFileNameW(NULL, module, MAX_PATH);
+    wsprintfW(own, L"\"%s\" -l \"%%1\"", module);
+    for (i = 0; i < 2; i++)
+    {
+        BOOL chosen, mine;
+
+        /* the user's own choice of a browser */
+        wsprintfW(key, L"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\%s\\UserChoice", scheme[i]);
+        size = sizeof(command);
+        chosen = RegGetValueW(HKEY_CURRENT_USER, key, L"ProgId", RRF_RT_REG_SZ, NULL, command, &size) == ERROR_SUCCESS;
+        /* what Windows would run: its Internet Explorer has no engine */
+        wsprintfW(key, L"%s\\shell\\open\\command", scheme[i]);
+        size = sizeof(command);
+        command[0] = 0;
+        RegGetValueW(HKEY_CLASSES_ROOT, key, NULL, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, command, &size);
+        mine = StrStrIW(command, L"lxagent.exe") != NULL;
+        wsprintfW(key, L"Software\\Classes\\%s\\shell\\open\\command", scheme[i]);
+        if (mine && chosen)
+            RegDeleteTreeW(HKEY_CURRENT_USER, key);
+        else if (!mine && !chosen && (!command[0] || StrStrIW(command, L"iexplore.exe")) &&
+                 RegCreateKeyExW(HKEY_CURRENT_USER, key, 0, NULL, 0, KEY_SET_VALUE, NULL, &handle, NULL) == ERROR_SUCCESS)
+        {
+            RegSetValueExW(handle, NULL, 0, REG_SZ, (const BYTE *)own, (lstrlenW(own) + 1) * sizeof(WCHAR));
+            RegCloseKey(handle);
+        }
+    }
+}
+
+static void OpenOnMac(const WCHAR *arguments)
+{
+    char address[8192];
+    int n;
+
+    while (*arguments == L' ' || *arguments == L'"')
+        arguments++;
+    n = WideCharToMultiByte(CP_UTF8, 0, arguments, -1, address, sizeof(address), NULL, NULL) - 1;
+    while (n > 0 && (address[n - 1] == '"' || address[n - 1] == ' '))
+        n--;
+    if (n > 0)
+        Give(AGENT_LINK, address, n);
+}
+
+static void ShutDown(void)
+{
+    TOKEN_PRIVILEGES privileges = { 1 };
+    HANDLE token;
+
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+    {
+        LookupPrivilegeValueW(NULL, SE_SHUTDOWN_NAME, &privileges.Privileges[0].Luid);
+        privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(token, FALSE, &privileges, 0, NULL, NULL);
+        CloseHandle(token);
+    }
+    ExitWindowsEx(EWX_POWEROFF, SHTDN_REASON_FLAG_PLANNED);
+}
+
+static void FromMac(void)
+{
+    ULONG kind;
+    SIZE_T bytes;
+    BYTE *message;
+
+    while ((message = Take(&kind, &bytes)) != NULL)
+    {
+        switch (kind)
+        {
+            case AGENT_TEXT:
+                TextFromMac((const WCHAR *)message, bytes / sizeof(WCHAR));
+                break;
+            case AGENT_PICTURE:
+                PictureFromMac(message, bytes);
+                break;
+            case AGENT_SCREEN:
+                WantWidth = ((DWORD *)message)[0];
+                WantHeight = ((DWORD *)message)[1];
+                SizeTries = 0;
+                SetSize();
+                break;
+            case AGENT_LAYOUT:
+                UseLayout(*(DWORD *)message);
+                break;
+            case AGENT_OPEN:
+                Open((const WCHAR *)message);
+                break;
+            case AGENT_FILES:
+                CopyFiles((const WCHAR *)message, bytes / sizeof(WCHAR));
+                break;
+            case AGENT_DROP:
+                DropFiles((const WCHAR *)message, bytes / sizeof(WCHAR));
+                break;
+            case AGENT_SHUTDOWN:
+                ShutDown();
+                break;
+        }
+        HeapFree(GetProcessHeap(), 0, message);
+    }
+}
+
+static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message == WM_CLIPBOARDUPDATE)
+    {
+        ClipboardToMac();
+        return 0;
+    }
+    if (message == WM_TIMER && wParam == TIMER_SIZE)
+    {
+        SetSize();
+        return 0;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+/* -r: the program the host was started for; NULL when there is none or it cannot start */
+static HANDLE RunCommand(void)
+{
+    WCHAR *command = VirtualAlloc(NULL, PIECE, MEM_COMMIT, PAGE_READWRITE);
+    STARTUPINFOW startup = { sizeof(startup) };
+    PROCESS_INFORMATION process;
+    ULONG at;
+
+    if (!command)
+        return NULL;
+    for (at = 0; at < PIECE; at += 4096)
+        ((volatile BYTE *)command)[at] = 0;
+    if (host(HOST_COMMAND, (ULONG64)command, PIECE, 0, 0, NULL, NULL) < 0)
+        return NULL;
+    startup.lpDesktop = (LPWSTR)L"WinSta0\\Default";
+    if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
+    {
+        MessageBoxW(NULL, command, L"liberoxs could not start this program", MB_OK | MB_ICONERROR);
+        return NULL;
+    }
+    CloseHandle(process.hThread);
+    return process.hProcess;
+}
+
+static BOOL CALLBACK FindVisible(HWND window, LPARAM found)
+{
+    RECT place;
+
+    if (!IsWindowVisible(window) || !GetWindowRect(window, &place) || IsRectEmpty(&place))
+        return TRUE;
+    *(BOOL *)found = TRUE;
+    return FALSE;
+}
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, int show)
+{
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attributes;
+    WNDCLASSW class = { 0 };
+    HANDLE wait[2];
+    DWORD waits = 1, code = 0;
+    BOOL run = !wcsncmp(arguments, L"-r", 2);
+    BOOL ended = FALSE;
+    int empty = 0;
+    MSG message;
+
+    (void)previous;
+    (void)show;
+    Piece = VirtualAlloc(NULL, PIECE, MEM_COMMIT, PAGE_READWRITE);
+    if (Piece && !wcsncmp(arguments, L"-l", 2))
+    {
+        TouchPiece();
+        OpenOnMac(arguments + 2);
+        return 0;
+    }
+    RtlInitUnicodeString(&name, L"\\LiberoxsHost");
+    InitializeObjectAttributes(&attributes, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!Piece || !NT_SUCCESS(NtOpenEvent(&wait[0], SYNCHRONIZE, &attributes)))
+        wait[0] = NULL;    /* not under liberoxs, or no window */
+
+    if (wait[0])
+    {
+        class.lpfnWndProc = Procedure;
+        class.hInstance = instance;
+        class.lpszClassName = L"LiberoxsAgent";
+        RegisterClassW(&class);
+        Window = CreateWindowExW(0, class.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, instance, NULL);
+        TouchPiece();
+        OleInitialize(NULL);
+        TakeLinks();
+        AddClipboardFormatListener(Window);
+        Give(AGENT_HELLO, L"", 0);
+        FromMac();
+    }
+    if (run)
+    {
+        wait[waits] = RunCommand();
+        if (!wait[waits])
+            return 1;
+        waits++;
+        if (!wait[0])
+        {
+            WaitForSingleObject(wait[1], INFINITE);
+            GetExitCodeProcess(wait[1], &code);
+            return (int)code;
+        }
+    }
+    else if (!wait[0])
+        return 0;
+
+    for (;;)
+    {
+        DWORD what = MsgWaitForMultipleObjectsEx(waits, wait, ended ? 500 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+
+        if (what == WAIT_OBJECT_0)
+            FromMac();
+        else if (waits == 2 && what == WAIT_OBJECT_0 + 1)
+        {
+            GetExitCodeProcess(wait[1], &code);
+            ended = TRUE;
+            waits = 1;
+        }
+        else if (what == WAIT_TIMEOUT)
+        {
+            /* it may have started another program: the end is when no window is left for two seconds */
+            BOOL found = FALSE;
+
+            EnumWindows(FindVisible, (LPARAM)&found);
+            empty = found ? 0 : empty + 1;
+            if (empty == 4)
+                break;
+        }
+        else if (what == WAIT_FAILED)
+            return 1;
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+        {
+            if (message.message == WM_QUIT)
+                return 0;
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    host(HOST_END, code, 0, 0, 0, NULL, NULL);
+    return (int)code;
+}

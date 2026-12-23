@@ -120,7 +120,7 @@ scale in Windows' own settings is set again at each start; use `LIBEROXS_SCALE` 
 
 The first run copies `LiberNT.img` to `build/disk.img` (an APFS clone, so it's
 instant); Windows' changes stay there. Each run rebuilds the Mac side,
-`build/kstart` and `build/lxview` (`tools/run-kstart.sh`), and signs `kstart`
+`build/kstart` and `build/liberoxs.app` (`tools/run-kstart.sh`), and signs `kstart`
 for the Hypervisor framework with an ad-hoc signature. No password or system
 setting is needed.
 
@@ -158,6 +158,8 @@ prompt in your terminal.
 | `LIBEROXS_RAM=N` | Windows' memory in MiB (2048 unless set; macOS provides only what is used) |
 | `LIBEROXS_CPUS=N` | Windows gets N processors (2 unless set; 1, 2 and 4 are tested, 8 is the most). More than one needs a disk from the latest build; until you run `tools/liberoxs --update`, liberoxs uses one |
 | `LIBEROXS_SOUND=none` | No sound card. `=FILE.wav`: what Windows plays goes into that file and nothing is heard |
+| `LIBEROXS_CLIPBOARD=0` | As `--no-clipboard` |
+| `LIBEROXS_VERBOSE=1` | With a window: the host's messages in the terminal, not in `build/liberoxs.log` |
 | `LIBEROXS_NET=none` | No network: Windows' adapter does not start |
 
 More, for comparing and debugging, are listed in [performance.md](performance.md).

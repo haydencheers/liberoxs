@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/clonefile.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
@@ -371,6 +372,16 @@ static void sample_fn(uint64_t pc)
 		return;
 	}
 }
+/* Windows restarts: this process ends as always, and tools/liberoxs, which named this file, starts
+ * another. Never exec here: replacing a process that has a VM most likely stopped the whole Mac
+ * (docs/upstream-bugs.md, entry 2). */
+void kstart_again(void)
+{
+	const char *f = getenv("LIBEROXS_AGAIN");
+	int fd = f && *f ? open(f, O_WRONLY | O_CREAT, 0600) : -1;
+	if (fd >= 0) close(fd);
+}
+
 /* forget the samples so far (kscreen.c, when a typing test starts: its cost alone) */
 void kstart_reset_samples(void)
 {
@@ -928,14 +939,26 @@ int main(int argc, char **argv)
 	uint64_t disk_off = 0, disk_len = 0, disk_page = 0;	/* its first page in RAM */
 	uint8_t *disk_hive = NULL;	/* the SYSTEM hive on it */
 	uint64_t disk_hive_len = 0, disk_bytes = 0;
-	int real_disk = 0;
+	int real_disk = 0, has_agent = 0;	/* has_agent: lxagent.exe is on it (not on one from before 24 December 2026) */
+	/* one Windows for a disk: two would destroy it */
+	if (disk_fd >= 0 && flock(disk_fd, (keep ? LOCK_EX : LOCK_SH) | LOCK_NB)) {
+		char text[1200];
+		snprintf(text, sizeof text, "a Windows is running on %s already; close it first", disk);
+		kcon_say(text);
+		return 1;
+	}
 	if (disk_fd >= 0) {
+		fcntl(disk_fd, F_SETFD, FD_CLOEXEC);
 		struct stat st;
 		fstat(disk_fd, &st);
 		disk_bytes = st.st_size;
 		find_volume(disk_fd, &disk_off, &disk_len);
 		void *view = mmap(NULL, disk_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE, disk_fd, 0);
 		if (view != MAP_FAILED) {
+			uint64_t n;
+			uint8_t *a = kntfs_read((uint8_t *)view + disk_off, disk_len, "Windows/System32/lxagent.exe", &n);
+			has_agent = a != NULL;
+			free(a);
 			disk_hive = kntfs_system_hive((uint8_t *)view + disk_off, disk_len, &disk_hive_len);
 			munmap(view, disk_bytes);
 		}
@@ -966,7 +989,7 @@ int main(int argc, char **argv)
 		if (keep) {
 			if (!km_back_with_file(pg, disk_len / 4096, disk_fd, disk_off)) { perror(disk); return 1; }
 		} else if (read_sparse(disk_fd, disk_off, disk_len, km_va(pg))) { perror(disk); return 1; }
-		close(disk_fd);
+		if (!keep) close(disk_fd);	/* open: the lock on it */
 		boot.ArcBootDevice = "ramdisk(0)";
 		printf(keep ? "disk: %s, volume at %llu MiB, %llu MiB, kept (changes are written to the file)\n"
 			    : "disk: %s, volume at %llu MiB, %llu MiB, in RAM\n", disk,
@@ -1041,6 +1064,7 @@ int main(int argc, char **argv)
 			type = unfinished ? 1 : 0;
 			fprintf(stderr, unfinished ? "logon: the first time: Windows sets itself up, then logs on\n" : "logon: the user of this disk\n");
 		}
+		else if (type && has_agent && strcmp(run, "setup -mini")) run = "lxagent -r";	/* it asks the host for the program (kcon.c) */
 		/* a long command does not fit in the hive's cell: lxcon asks the host for it (kcon.c) */
 		if (run && !kcon_set_setup_cmdline(km_va(pg), n, run)) run = kcon_set_setup_cmdline(km_va(pg), n, "lxcon") ? "lxcon" : run;
 		if (run && (!kcon_set_setup_cmdline(km_va(pg), n, run) || !kcon_setup_dword(km_va(pg), n, "SetupType", &type, 1)))
@@ -1056,13 +1080,15 @@ int main(int argc, char **argv)
 	 * and the host shows it (kscreen.c) */
 	if (getenv("LIBEROXS_GUI")) {
 		uint32_t w = screen_w, h = screen_h;
-		uint64_t pg = km_take(((uint64_t)w * h * 4 + 4095) / 4096, 4, KM_SCREEN);
-		memset(km_va(pg), 0, (size_t)w * h * 4);
+		uint64_t bytes = kscreen_bytes();	/* room for the largest; macOS gives memory only to what is used */
+		uint64_t pg = km_take((bytes + 4095) / 4096, 4, KM_SCREEN);
 		boot.ScreenPage = pg;
 		boot.ScreenWidth = w;
 		boot.ScreenHeight = h;
-		kscreen_init(km_va(pg), w, h);
+		kscreen_init(km_va(pg), w, h, bytes);
 	}
+	kscreen_events();
+	if (getenv("LIBEROXS_GUI") && !getenv("LIBEROXS_VERBOSE") && isatty(2)) { kcon_log(2); if (isatty(1)) dup2(2, 1); }
 
 	/* the boot page tables */
 	km_build_tables();

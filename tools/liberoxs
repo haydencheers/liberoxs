@@ -17,7 +17,8 @@
 #                                   logon or disk check (docs/performance.md)
 #   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
 #                                   --window [program] for one program in it.
-#                                   Closing the window ends the run.
+#                                   Closing the window shuts Windows down.
+#   tools/liberoxs --no-clipboard --desktop   the Mac's clipboard and Windows' stay apart
 #   tools/liberoxs --screen 1600x900 --desktop   the size of Windows' screen, or full: all of the
 #                                   Mac's; without it, the largest usual size that fits
 # Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in build/disk.img, a copy of the built
@@ -41,6 +42,7 @@ while :; do
 		LIBEROXS_SCREEN=$2; export LIBEROXS_SCREEN; shift 2 ;;
 	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }
 		LIBEROXS_SHARE=$2; export LIBEROXS_SHARE; shift 2 ;;
+	--no-clipboard) shift; LIBEROXS_CLIPBOARD=0; export LIBEROXS_CLIPBOARD ;;
 	*) break ;;
 	esac
 done
@@ -76,4 +78,18 @@ elif [ -n "$desktop" ]; then unset LIBEROXS_RUN; fi
 LIBEROXS_DISK=$disk
 LIBEROXS_DISK_KEEP=1
 export LIBEROXS_TIMEOUT LIBEROXS_LOG LIBEROXS_DISK LIBEROXS_DISK_KEEP
-exec "$here/tools/run-kstart.sh"
+if [ -n "$LIBEROXS_RUN" ]; then exec "$here/tools/run-kstart.sh"; fi
+# the desktop: Restart in Windows ends that process and leaves this file, then another starts
+LIBEROXS_AGAIN=$here/build/again.$$
+export LIBEROXS_AGAIN
+trap : INT	# Ctrl-C is for Windows; its end is ours
+while :; do
+	rm -f "$LIBEROXS_AGAIN"
+	"$here/tools/run-kstart.sh"
+	code=$?
+	if [ ! -e "$LIBEROXS_AGAIN" ]; then
+		[ $code -eq 0 ] || [ $code -eq 130 ] || echo "liberoxs: ended with $code; what happened is in build/liberoxs.log" >&2
+		exit $code
+	fi
+	rm -f "$LIBEROXS_AGAIN"
+done

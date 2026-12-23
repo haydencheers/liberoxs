@@ -15,12 +15,18 @@
  * cannot reach outside the folder.
  *
  * LIBEROXS_SHARE=<Mac folder> turns it on; LIBEROXS_SHARE_DRIVE=<letter>
- * picks the letter (default M).
+ * picks the letter (default M). With a window (LIBEROXS_GUI) there is always
+ * a drive, with nothing on it without LIBEROXS_SHARE: files the user drops on
+ * the window or copies in the Finder are at \Dropped\<their folder's name>\,
+ * where they are on the Mac, not copied. Windows then reaches that folder,
+ * as the program needs to save; but only the file itself when it lies in the
+ * home folder, Desktop, Documents, Downloads or a folder of the system.
  */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +35,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include "kcpu.h"
 #include "kmem.h"
 #include "kshare.h"
 
@@ -77,10 +84,40 @@ static char root[PATH_MAX];	/* the folder, resolved */
 static size_t root_len;
 static char letter = 'M';
 
+/* folders the user gave this Windows, at \Dropped\name */
+struct given { char *name, *path, **only; int count; };	/* only: the files of it Windows may reach; NULL: all */
+#define GIVEN 256
+#define ONLY 1024
+static struct given given[GIVEN];
+static int givens;
+static char scratch[PATH_MAX];	/* an empty folder: Dropped, and one in it for each, so that they are listed */
+
+static void remove_scratch(void)
+{
+	char p[PATH_MAX + 300];
+	for (int i = 0; i < givens; i++) { snprintf(p, sizeof p, "%s/Dropped/%s", scratch, given[i].name); rmdir(p); }
+	snprintf(p, sizeof p, "%s/Dropped", scratch);
+	rmdir(p);
+	rmdir(scratch);
+}
+
+static int make_scratch(void)
+{
+	char t[PATH_MAX], p[PATH_MAX + 16];
+	const char *tmp = getenv("TMPDIR");
+	snprintf(t, sizeof t, "%s/liberoxs-XXXXXX", tmp && *tmp ? tmp : "/private/tmp");
+	if (!mkdtemp(t) || !realpath(t, scratch)) return 0;
+	snprintf(p, sizeof p, "%s/Dropped", scratch);
+	mkdir(p, 0700);
+	atexit(remove_scratch);
+	return 1;
+}
+
 struct handle {
 	int fd;			/* -1: free */
 	int isdir;
 	char *path;		/* the Mac path, for delete and rename */
+	int top;		/* the shared folder itself, or \Dropped or one the user gave */
 	char **names;		/* a directory's entries, read at open */
 	int count;
 };
@@ -91,7 +128,14 @@ int kshare_init(void)
 {
 	const char *dir = getenv("LIBEROXS_SHARE"), *l = getenv("LIBEROXS_SHARE_DRIVE");
 	for (int i = 0; i < HANDLES; i++) handles[i].fd = -1;
-	if (!dir || !*dir) return 0;
+	if (l && ((*l >= 'A' && *l <= 'Z') || (*l >= 'a' && *l <= 'z'))) letter = *l & ~0x20;
+	int window = getenv("LIBEROXS_GUI") && make_scratch();
+	if (!dir || !*dir) {
+		if (!window) return 0;
+		strcpy(root, scratch);
+		root_len = strlen(root);
+		return 1;
+	}
 	if (!realpath(dir, root)) {
 		fprintf(stderr, "kstart: the shared folder %s: %s\n", dir, strerror(errno));
 		return -1;
@@ -102,7 +146,6 @@ int kshare_init(void)
 		return -1;
 	}
 	root_len = strlen(root);
-	if (l && ((*l >= 'A' && *l <= 'Z') || (*l >= 'a' && *l <= 'z'))) letter = *l & ~0x20;
 	return 1;
 }
 
@@ -119,6 +162,45 @@ static uint32_t from_errno(int e)
 	case ENAMETOOLONG: case ELOOP: case EILSEQ: return ST_NAME_INVALID;
 	default: return ST_UNSUCCESSFUL;
 	}
+}
+
+static struct given *filter;	/* the last path is a folder of which Windows may only see some files */
+static size_t base_len;	/* of the last path mac_path gave: how much of it is the shared folder itself */
+
+static int inside(const char *path, const char *folder)	/* "" when it is the folder, "/..." for something in it: 1 */
+{
+	size_t n = strlen(folder);
+	return !strncasecmp(path, folder, n) && (path[n] == 0 || path[n] == '/');
+}
+
+/* \Dropped is not in the shared folder: the folders the user gave, each where it is; 0 if refused */
+static int dropped(char *path, size_t cap)
+{
+	const char *p = path + root_len;
+	char rest[PATH_MAX];
+	base_len = root_len;
+	filter = NULL;
+	if (!scratch[0] || strncasecmp(p, "/Dropped", 8) || (p[8] && p[8] != '/')) return 1;
+	if (!p[8]) {
+		base_len = (size_t)snprintf(path, cap, "%s/Dropped", scratch);
+		return base_len < cap;
+	}
+	p += 9;
+	for (int i = 0; i < givens; i++) {
+		if (!inside(p, given[i].name)) continue;
+		const char *in = p + strlen(given[i].name);
+		if (strlen(in) >= sizeof rest) return 0;
+		strcpy(rest, in);
+		if (given[i].only && rest[0]) {
+			int k = 0;
+			while (k < given[i].count && !inside(rest + 1, given[i].only[k])) k++;
+			if (k == given[i].count) return 0;
+		}
+		if (given[i].only && !rest[0]) filter = &given[i];
+		base_len = strlen(given[i].path);
+		return (size_t)snprintf(path, cap, "%s%s", given[i].path, rest) < cap;
+	}
+	return 0;
 }
 
 /* UTF-16 (backslashes, relative to the folder) to a Mac path inside it; 0 if refused */
@@ -153,7 +235,7 @@ static int mac_path(const uint16_t *w, unsigned bytes, char *out, size_t cap)
 		if (len == 2 && out[start + 1] == '.' && out[start + 2] == '.') return 0;	/* ".." */
 	}
 	out[o] = 0;
-	return 1;
+	return dropped(out, cap);
 }
 
 /* a Mac name (UTF-8) as UTF-16; its length in bytes */
@@ -212,7 +294,7 @@ static int by_name(const void *a, const void *b)
 	return strcasecmp(*(char *const *)a, *(char *const *)b);
 }
 
-static void read_names(struct handle *h, int is_root)
+static void read_names(struct handle *h, int is_root, const struct given *only)
 {
 	int fd = dup(h->fd);
 	DIR *d = fd >= 0 ? fdopendir(fd) : NULL;
@@ -224,6 +306,11 @@ static void read_names(struct handle *h, int is_root)
 	struct dirent *e;
 	while ((e = readdir(d))) {
 		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+		if (only) {
+			int k = 0;
+			while (k < only->count && strcmp(only->only[k], e->d_name)) k++;
+			if (k == only->count) continue;
+		}
 		if (h->count == cap) h->names = realloc(h->names, (cap *= 2) * sizeof *h->names);
 		h->names[h->count++] = strdup(e->d_name);
 	}
@@ -240,7 +327,7 @@ static int parent_inside(const char *path)
 	memcpy(parent, path, slash - path);
 	parent[slash - path] = 0;
 	if (!realpath(parent, real)) return 0;
-	return !strncmp(real, root, root_len) && (real[root_len] == 0 || real[root_len] == '/');
+	return !strncmp(real, path, base_len) && (real[base_len] == 0 || real[base_len] == '/');
 }
 
 static void do_open(struct lxreq *r)
@@ -249,7 +336,7 @@ static void do_open(struct lxreq *r)
 	unsigned disp = r->flags & 0xFF;
 	int want_dir = r->flags & 0x100, want_file = r->flags & 0x200, want_write = r->flags & 0x400;
 	if (!mac_path(r->name, r->name_len, path, sizeof path)) { r->status = ST_NAME_INVALID; return; }
-	int is_root = strlen(path) == root_len;
+	int is_root = strlen(path) == root_len && base_len == root_len, top = strlen(path) == base_len;
 	struct stat st;
 	int exists = !lstat(path, &st);
 	if (exists && S_ISLNK(st.st_mode)) { r->status = ST_ACCESS_DENIED; return; }
@@ -282,8 +369,8 @@ static void do_open(struct lxreq *r)
 	}
 	if (fd < 0) { r->status = from_errno(errno); return; }
 	fstat(fd, &st);
-	handles[h] = (struct handle){ .fd = fd, .isdir = dir, .path = strdup(path) };
-	if (dir) read_names(&handles[h], is_root);
+	handles[h] = (struct handle){ .fd = fd, .isdir = dir, .path = strdup(path), .top = top };
+	if (dir) read_names(&handles[h], is_root, filter);
 	const char *base = strrchr(path, '/');
 	put_attrs(r, &st, is_root ? NULL : base + 1);
 	r->handle = h;
@@ -317,6 +404,77 @@ static void do_rw(struct lxreq *r, int write)
 	r->status = ST_SUCCESS;
 }
 
+/* a folder too large to give for one file in it */
+static int wide(const char *folder)
+{
+	static const char *const in_home[] = { "", "/Desktop", "/Documents", "/Downloads", "/Library" };
+	static const char *const system[] = { "/", "/Applications", "/Library", "/System", "/Users", "/Volumes", "/private", "/private/tmp", "/private/var", "/opt", "/usr" };
+	const char *home = getenv("HOME");
+	char p[PATH_MAX];
+	for (unsigned i = 0; home && i < sizeof in_home / sizeof *in_home; i++) {
+		snprintf(p, sizeof p, "%s%s", home, in_home[i]);
+		if (!strcasecmp(folder, p)) return 1;
+	}
+	for (unsigned i = 0; i < sizeof system / sizeof *system; i++) if (!strcasecmp(folder, system[i])) return 1;
+	return !strchr(folder + 1, '/');	/* a folder right at the top */
+}
+
+static size_t windows_path(const char *top, const char *rest, uint16_t *w, size_t room)
+{
+	char p[PATH_MAX + 32];
+	uint16_t all[NAME_CHARS];
+	if (snprintf(p, sizeof p, "%c:%s%s%s", letter, top, *rest && *rest != '/' ? "/" : "", rest) >= (int)sizeof p) return 0;
+	size_t n = to_utf16(p, all) / 2;
+	if (n > room || n + 2 >= NAME_CHARS) return 0;
+	for (size_t i = 0; i < n; i++) w[i] = all[i] == '/' ? '\\' : all[i];
+	return n;
+}
+
+size_t kshare_path(const char *mac, uint16_t *w, size_t room)
+{
+	static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+	char real[PATH_MAX], folder[PATH_MAX], name[300], p[PATH_MAX + 300];
+	size_t got = 0;
+	if (!root_len || !scratch[0] || !realpath(mac, real)) return 0;
+	if (inside(real, root)) return windows_path("", real + root_len, w, room);
+	char *slash = strrchr(real, '/');
+	if (!slash || !slash[1]) return 0;
+	struct stat st;
+	int dir = !stat(real, &st) && S_ISDIR(st.st_mode);
+	snprintf(folder, sizeof folder, "%.*s", slash == real ? 1 : (int)(slash - real), real);
+	int narrow = dir || wide(folder);	/* a folder: that one, not all beside it */
+	kcpu_devices(1);	/* not while Windows is in kshare_call */
+	pthread_mutex_lock(&one);
+	int i = 0;
+	while (i < givens && strcmp(given[i].path, folder)) i++;
+	if (i == givens && givens < GIVEN) {
+		const char *base = strrchr(folder, '/') + 1;
+		if (!*base) base = "Mac";
+		for (int n = 1, k = -1; k != givens; n++) {	/* a name no other has */
+			if (n == 1) snprintf(name, sizeof name, "%.250s", base); else snprintf(name, sizeof name, "%.250s %d", base, n);
+			for (k = 0; k < givens && strcasecmp(given[k].name, name); k++) ;
+		}
+		given[i] = (struct given){ .name = strdup(name), .path = strdup(folder), .only = narrow ? calloc(ONLY, sizeof(char *)) : NULL };
+		snprintf(p, sizeof p, "%s/Dropped/%s", scratch, name);
+		mkdir(p, 0700);
+		__atomic_store_n(&givens, givens + 1, __ATOMIC_RELEASE);
+	}
+	if (i < givens) {
+		struct given *g = &given[i];
+		if (g->only && !narrow) { g->only = NULL; }
+		else if (g->only) {
+			int k = 0;
+			while (k < g->count && strcmp(g->only[k], slash + 1)) k++;
+			if (k == g->count && k < ONLY) { g->only[k] = strdup(slash + 1); __atomic_store_n(&g->count, k + 1, __ATOMIC_RELEASE); }
+		}
+		snprintf(p, sizeof p, "/Dropped/%s", g->name);
+		got = windows_path(p, slash, w, room);
+	}
+	pthread_mutex_unlock(&one);
+	kcpu_devices(0);
+	return got;
+}
+
 void kshare_call(uint64_t req)
 {
 	static struct lxreq r;
@@ -342,7 +500,7 @@ void kshare_call(uint64_t req)
 	case OP_STAT:
 		if (!(h = get(r.handle))) { r.status = ST_INVALID_HANDLE; break; }
 		fstat(h->fd, &st);
-		put_attrs(&r, &st, strlen(h->path) == root_len ? NULL : strrchr(h->path, '/') + 1);
+		put_attrs(&r, &st, h->top ? NULL : strrchr(h->path, '/') + 1);
 		r.status = ST_SUCCESS;
 		break;
 	case OP_READDIR:	/* entry number r.offset of a directory */
@@ -365,13 +523,13 @@ void kshare_call(uint64_t req)
 		break;
 	case OP_DELETE:
 		if (!(h = get(r.handle))) { r.status = ST_INVALID_HANDLE; break; }
-		if (strlen(h->path) == root_len) { r.status = ST_ACCESS_DENIED; break; }
+		if (h->top) { r.status = ST_ACCESS_DENIED; break; }
 		r.status = (h->isdir ? rmdir(h->path) : unlink(h->path)) ? from_errno(errno) : ST_SUCCESS;
 		break;
 	case OP_RENAME: {
 		static char to[PATH_MAX];
 		if (!(h = get(r.handle))) { r.status = ST_INVALID_HANDLE; break; }
-		if (!mac_path(r.name2, r.name2_len, to, sizeof to) || strlen(to) == root_len) { r.status = ST_NAME_INVALID; break; }
+		if (!mac_path(r.name2, r.name2_len, to, sizeof to) || strlen(to) == base_len || h->top) { r.status = ST_NAME_INVALID; break; }
 		if (!parent_inside(to)) { r.status = ST_PATH_NOT_FOUND; break; }
 		if (!(r.flags & 1) && !lstat(to, &st) && strcasecmp(to, h->path)) { r.status = ST_NAME_COLLISION; break; }
 		if (rename(h->path, to)) { r.status = from_errno(errno); break; }

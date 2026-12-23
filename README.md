@@ -38,6 +38,13 @@ system drive](docs/first-desktop.png)
 - The desktop runs in a Mac window, with the keyboard and mouse: a real logon
   with a user profile, wallpaper and theme. Programs such as Notepad and File
   Explorer run in it, or one by itself (`--window`). A typed key typically shows on screen within 10 ms.
+- The window behaves like a Mac app's: resize it or make it fill the screen, and Windows' screen
+  takes its exact size. It has a Dock icon and a menu bar, the Mac draws the pointer, and
+  closing it (or Cmd+Q) shuts Windows down properly. Restart starts Windows again.
+- Copy and paste text and pictures both ways, and files from the Finder into Windows
+  (`--no-clipboard` keeps the two apart). Drop files on the window to copy them into Windows or
+  open them in a program. Web addresses open in the Mac's browser until Windows has one of its own.
+- Windows' keyboard layout follows the Mac's, for about 60 layouts.
 - A Mac folder appears as a Windows drive (`--share DIR`, drive `M:`), read and
   written in place.
 - PowerShell 7 and .NET run (`--pwsh`), typed into in your terminal, line
@@ -52,7 +59,7 @@ system drive](docs/first-desktop.png)
   downloads have not been tried.
 - Sound: what Windows plays comes out of the Mac's current output, with
   Windows' own volume control. There is no microphone.
-- Windows' clock and time zone are the Mac's.
+- Windows' clock and time zone are the Mac's, also after the Mac has slept.
 - Of the 330 `kernel32_apitest` tests that report a result, 321 pass with no
   failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
   to how liberoxs is set up (programs run as SYSTEM, an unusual console).
@@ -73,7 +80,7 @@ system drive](docs/first-desktop.png)
 
 - **Fast and light.** Seconds to start. Windows' memory is a block of the
   process's memory, which macOS fills in only where it is used.
-- **Integrated at the edges.** The terminal, Mac folders and, later, the
+- **Integrated at the edges.** The terminal, Mac folders and the
   clipboard, while inside, Windows behaves like Windows.
 - **Open.** Everything is under the GPL. Nothing in it comes from Microsoft.
 - **An experiment.** Can an NT kernel live as an ordinary user-space process?
@@ -90,6 +97,7 @@ tools/liberoxs cmd /c dir C:\\   # one command; exits with its exit code
 tools/liberoxs --share ~/folder  # a Mac folder as drive M:
 tools/liberoxs --desktop         # the Windows desktop in a Mac window
 tools/liberoxs --window notepad.exe   # one program in a Mac window
+tools/liberoxs --no-clipboard --desktop  # the Mac's clipboard stays apart
 tools/liberoxs --screen full --desktop   # the whole Mac screen; or a size, such as 1600x900
 tools/liberoxs --pwsh            # PowerShell 7 (unpacked in build/pwsh)
 tools/liberoxs --update          # newer Windows files on your disk; the rest stays
@@ -97,8 +105,8 @@ tools/liberoxs --compact         # give the room of deleted files back to the Ma
 tools/liberoxs --fresh           # start again from the built disk image: erases your disk
 ```
 
-Close the window or choose Shut down to end the desktop. Ctrl+] stops a program in
-the terminal at any time; its last few seconds of changes may be lost. Windows' disk (`C:`, 64 GB)
+Close the window or choose Shut down to end the desktop; close it a second time to stop at once.
+Ctrl+] stops a program in the terminal at any time. Windows' disk (`C:`, 64 GB)
 keeps its changes in `build/disk.img`, which takes room on the Mac only for what is on it (about 1 GB when new).
 A disk made before 23 December 2026 stays as it was: `X:`, 3 or 4 GB. Only a new one (`--fresh`) is `C:`.
 
@@ -127,7 +135,8 @@ A disk made before 23 December 2026 stays as it was: `X:`, 3 or 4 GB. Only a new
   controller, the keyboard and mouse (by interrupt), the Mac-folder drive, the
   console (`lxcon`), the screen and the disk (an image file).
 - **lxview** is a separate small Mac app that shows the Windows screen and
-  sends it the keyboard and mouse.
+  sends it the keyboard and mouse. **lxagent** is a small program in Windows for
+  what needs one there: the clipboard, files, the size of the screen.
 
 Details: [docs/architecture.md](docs/architecture.md).
 

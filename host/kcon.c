@@ -25,8 +25,10 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "kagent.h"
 #include "kcon.h"
 #include "kmem.h"
+#include "kscreen.h"
 
 static struct termios saved;
 static int out_fd = 1;	/* the terminal, for the console's text */
@@ -38,26 +40,35 @@ static void restore(void)
 	raw = 0;
 }
 
+long kcon_reads, kcon_read_bytes;
+/* at a terminal, the host's own messages go to a file, not into the console */
+void kcon_log(int terminal)
+{
+	if (!isatty(terminal)) return;
+	const char *log = getenv("LIBEROXS_HOSTLOG") ? getenv("LIBEROXS_HOSTLOG") : "build/liberoxs.log";
+	int lf = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (lf < 0) return;
+	dprintf(terminal, "liberoxs: starting Windows; the host's messages go to %s\r\n", log);
+	dup2(lf, 2);
+	close(lf);
+}
+
+void kcon_say(const char *text)
+{
+	if (out_fd != 1 && isatty(out_fd)) dprintf(out_fd, "liberoxs: %s\r\n", text);
+	fprintf(stderr, "liberoxs: %s\n", text);
+}
+
 /* the terminal raw from the start, so that keys typed while Windows starts
  * reach it as typed (a cooked terminal would turn Enter into a line feed);
  * Ctrl+C still stops the host until the console is there (kcon_call 2).
  * Only when the input is a terminal: a pipe or file is passed as it is. */
-long kcon_reads, kcon_read_bytes;
 void kcon_init(void)
 {
 	int fd = dup(1);
 	if (fd < 0) return;
 	out_fd = fd;
-	/* at a terminal, the host's own messages go to a file, not into the console */
-	if (isatty(out_fd)) {
-		const char *log = getenv("LIBEROXS_HOSTLOG") ? getenv("LIBEROXS_HOSTLOG") : "build/liberoxs.log";
-		int lf = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		if (lf >= 0) {
-			dprintf(out_fd, "liberoxs: starting Windows (about 10 seconds); the host's messages go to %s\r\n", log);
-			dup2(lf, 2);
-			close(lf);
-		}
-	}
+	kcon_log(out_fd);
 	dup2(2, 1);
 	if (!isatty(0) || tcgetattr(0, &saved)) return;
 	struct termios t = saved;
@@ -97,6 +108,7 @@ int kcon_call(uint64_t *x)
 {
 	static char buf[65536];
 	uint64_t op = x[0], va = x[1], n = x[2];
+	if (op >= 16) return kagent_call(x);	/* lxagent, not lxcon */
 	switch (op) {
 	case 1: {	/* write */
 		if (n > sizeof buf) n = sizeof buf;
@@ -114,11 +126,15 @@ int kcon_call(uint64_t *x)
 		static int eof, quit;
 		kcon_reads++;
 		make_raw();
-		if (quit) {
-			restore();
-			dprintf(out_fd, "\r\nliberoxs: stopped with Ctrl+]\r\n");
-			kcon_exit_code = 130;
-			return 0;
+		if (quit) {	/* what Windows has in memory goes to its disk first */
+			if (quit++ == 1) {
+				restore();
+				dprintf(out_fd, "\r\nliberoxs: stopped with Ctrl+]\r\n");
+				kcon_exit_code = 130;
+				kscreen_quit("Ctrl+]", 130);
+			}
+			x[0] = 0;
+			return 1;
 		}
 		if (eof) { x[0] = (uint64_t)-1; return 1; }
 		if (n > sizeof buf) n = sizeof buf;

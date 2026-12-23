@@ -1,0 +1,335 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Thu, 24 Dec 2026 04:32:33 +1100
+Subject: [PATCH] liberoxs: the Windows side of a Mac window: its size, pointer
+ and helper
+
+The screen takes the window's size (softgpu's modes, one more in win32k's list),
+the Mac draws the pointer, userinit starts lxagent, and the end of Windows names
+the host call's operation.
+---
+ base/system/CMakeLists.txt              |   1 +
+ base/system/userinit/userinit.c         |   4 +
+ drivers/directx/softgpu/platform_root.c | 126 ++++++++++++++++++++++++
+ ntos/hal/armcommon/halarm64.c           |   3 +-
+ sdk/lib/drivers/softgpu/softgpu.h       |   3 +
+ sdk/lib/drivers/softgpu/vidpn.c         |   5 +
+ subsystems/win/win32k/gdi/eng/ldevobj.c |  57 +++++++++++
+ 7 files changed, 198 insertions(+), 1 deletion(-)
+
+diff --git a/base/system/CMakeLists.txt b/base/system/CMakeLists.txt
+index e7349b00..17e0bf9a 100644
+--- a/base/system/CMakeLists.txt
++++ b/base/system/CMakeLists.txt
+@@ -10,6 +10,7 @@ add_subdirectory(expand)
+ add_subdirectory(format)
+ add_subdirectory(logonui)
+ if(LIBEROXS)
++    add_subdirectory(lxagent)
+     add_subdirectory(lxcon)
+ endif()
+ add_subdirectory(lsass)
+diff --git a/base/system/userinit/userinit.c b/base/system/userinit/userinit.c
+index 073db888..4d837fc3 100644
+--- a/base/system/userinit/userinit.c
++++ b/base/system/userinit/userinit.c
+@@ -788,6 +788,10 @@ wWinMain(IN HINSTANCE hInst,
+     SignalUserDesktopReady();
+     if (Success)
+         NotifyLogon();
++#ifdef LIBEROXS
++    /* the Mac's clipboard and window (liberoxs) */
++    StartProcess(L"lxagent.exe", NULL);
++#endif
+ 
+     if (bIsLiveCD)
+         StartInstaller(L"libernt.exe");
+diff --git a/drivers/directx/softgpu/platform_root.c b/drivers/directx/softgpu/platform_root.c
+index 57334294..abc91497 100644
+--- a/drivers/directx/softgpu/platform_root.c
++++ b/drivers/directx/softgpu/platform_root.c
+@@ -1010,6 +1010,112 @@ SoftGpuRootLoaderShadowStart(
+     return STATUS_SUCCESS;
+ }
+ 
++#ifdef LIBEROXS
++/*
++ * The framebuffer is the host's, shown in a Mac window (liberoxs host/kscreen.c,
++ * `brk #0x5eca`), with memory for the largest size the window can have. The first
++ * two modes are for whatever size it has: the one not in use takes the next.
++ */
++#define LIBEROXS_SCREEN_SET     1
++#define LIBEROXS_SCREEN_WANTED  2
++#define LIBEROXS_SCREEN_MOST    3
++#define LIBEROXS_SCREEN_POINTER 4
++
++static LONG64
++SoftGpuLiberoxsHost(
++    _In_ ULONG64 Operation,
++    _In_ ULONG64 First,
++    _In_ ULONG64 Second)
++{
++    register ULONG64 X0 __asm__("x0") = Operation;
++    register ULONG64 X1 __asm__("x1") = First;
++    register ULONG64 X2 __asm__("x2") = Second;
++    __asm__ volatile("brk #0x5eca" : "+r"(X0) : "r"(X1), "r"(X2) : "memory");
++    return (LONG64)X0;
++}
++
++static NTSTATUS
++SoftGpuLiberoxsSetMode(
++    _Inout_ PSOFTGPU_DEVICE Device,
++    _In_ const SOFTGPU_DISPLAY_MODE *Mode)
++{
++    UNREFERENCED_PARAMETER(Device);
++    return SoftGpuLiberoxsHost(LIBEROXS_SCREEN_SET, Mode->Width, Mode->Height) == 1 ?
++               STATUS_SUCCESS : STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
++}
++
++static VOID
++SoftGpuLiberoxsFillMode(
++    _Out_ PSOFTGPU_DISPLAY_MODE Mode,
++    _In_ ULONG Width,
++    _In_ ULONG Height)
++{
++    Mode->Width = Width;
++    Mode->Height = Height;
++    Mode->Pitch = Width * SOFTGPU_DISPLAY_BYTES_PER_PIXEL;
++}
++
++static VOID
++SoftGpuLiberoxsRefreshModes(
++    _Inout_ PSOFTGPU_DEVICE Device)
++{
++    ULONG64 Wanted = (ULONG64)SoftGpuLiberoxsHost(LIBEROXS_SCREEN_WANTED, 0, 0);
++    ULONG Width = (ULONG)(Wanted >> 32), Height = (ULONG)Wanted;
++    ULONG Index;
++
++    if (Width == 0 || Height == 0 || Device->ModeCount < 2)
++        return;
++    for (Index = 0; Index < Device->ModeCount; Index++)
++    {
++        if (Device->Modes[Index].Width == Width && Device->Modes[Index].Height == Height)
++            return;
++    }
++    SoftGpuLiberoxsFillMode(&Device->Modes[Device->CurrentMode == 0 ? 1 : 0], Width, Height);
++}
++
++static VOID
++SoftGpuLiberoxsStart(
++    _Inout_ PSOFTGPU_DEVICE Device,
++    _Inout_ PSOFTGPU_PLATFORM_CONFIG Config)
++{
++    static const USHORT Usual[][2] =
++    {
++        { 800, 600 }, { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1440, 900 }, { 1600, 900 }, { 1680, 1050 },
++        { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 }, { 2560, 1600 }, { 2880, 1800 }, { 3840, 2160 },
++    };
++    ULONG64 Most = (ULONG64)SoftGpuLiberoxsHost(LIBEROXS_SCREEN_MOST, 0, 0);
++    ULONG Width = (ULONG)(Most >> 32), Height = (ULONG)Most;
++    ULONG Index;
++
++    if (Width < Config->Width || Height < Config->Height ||
++        Config->ScanoutPitch != Config->Width * SOFTGPU_DISPLAY_BYTES_PER_PIXEL)
++    {
++        return;
++    }
++    Config->ScanoutSize = (ULONGLONG)Width * Height * SOFTGPU_DISPLAY_BYTES_PER_PIXEL;
++    SoftGpuLiberoxsFillMode(&Config->Modes[0], Config->Width, Config->Height);
++    /* the largest first: the surfaces' memory is made for it, once */
++    if (Width == Config->Width && Height == Config->Height)
++        SoftGpuLiberoxsFillMode(&Config->Modes[1], Width - 8, Height);    /* no mode twice */
++    else
++        SoftGpuLiberoxsFillMode(&Config->Modes[1], Width, Height);
++    Config->ModeCount = 2;
++    for (Index = 0; Index < ARRAYSIZE(Usual); Index++)
++    {
++        if (Usual[Index][0] <= Width && Usual[Index][1] <= Height &&
++            (Usual[Index][0] != Config->Width || Usual[Index][1] != Config->Height) &&
++            (Usual[Index][0] != Width || Usual[Index][1] != Height))
++        {
++            SoftGpuLiberoxsFillMode(&Config->Modes[Config->ModeCount++], Usual[Index][0], Usual[Index][1]);
++        }
++    }
++    Config->SetMode = SoftGpuLiberoxsSetMode;
++    Device->PlatformRefreshModes = SoftGpuLiberoxsRefreshModes;
++    /* the Mac draws the pointer */
++    Device->PlatformHardwarePointer = SoftGpuLiberoxsHost(LIBEROXS_SCREEN_POINTER, 0, 0) == 1;
++}
++#endif
++
+ NTSTATUS
+ SoftGpuPlatformValidatePdo(
+     _In_ PDEVICE_OBJECT PhysicalDeviceObject)
+@@ -1139,6 +1245,10 @@ SoftGpuPlatformQueryStart(
+     {
+         Config->SystemDisplayDirect = TRUE;
+         SoftGpuVbeQueryModes(Config);
++#ifdef LIBEROXS
++        if (Device != NULL)
++            SoftGpuLiberoxsStart(Device, Config);
++#endif
+     }
+ 
+     for (Index = 0; Index < Config->ModeCount; Index++)
+@@ -1244,8 +1354,24 @@ NTSTATUS
+ SoftGpuPlatformUpdatePointer(
+     _Inout_ PSOFTGPU_DEVICE Device)
+ {
++#ifdef LIBEROXS
++    struct
++    {
++        ULONG Visible, Width, Height, HotX, HotY, Generation, Stride, Zero;
++        PVOID Pixels;
++    } Pointer =
++    {
++        Device->PointerVisible && Device->PointerShapeValid, Device->PointerWidth, Device->PointerHeight,
++        Device->PointerHotX, Device->PointerHotY, Device->PointerShapeGeneration,
++        SOFTGPU_POINTER_MAX_WIDTH * sizeof(ULONG), 0, Device->PointerPixels
++    };
++
++    SoftGpuLiberoxsHost(LIBEROXS_SCREEN_POINTER, (ULONG64)&Pointer, 0);
++    return STATUS_SUCCESS;
++#else
+     UNREFERENCED_PARAMETER(Device);
+     return STATUS_NOT_SUPPORTED;
++#endif
+ }
+ 
+ VOID
+diff --git a/ntos/hal/armcommon/halarm64.c b/ntos/hal/armcommon/halarm64.c
+index 9e2a98b7..5fae355e 100644
+--- a/ntos/hal/armcommon/halarm64.c
++++ b/ntos/hal/armcommon/halarm64.c
+@@ -7439,9 +7439,10 @@ HalReturnToFirmware(
+     /* The machine is a macOS process: it ends (host/kscreen.c, kscreen_stop) */
+     if (Action != HalHaltRoutine)
+     {
++        register ULONG64 X0 __asm__("x0") = 0;
+         register ULONG64 X1 __asm__("x1") = 0;
+         register ULONG64 X2 __asm__("x2") = (Action == HalPowerDownRoutine) ? 2 : 3;
+-        __asm__ volatile("brk #0x5eca" : : "r"(X1), "r"(X2) : "x0", "memory");
++        __asm__ volatile("brk #0x5eca" : "+r"(X0) : "r"(X1), "r"(X2) : "memory");
+     }
+ #endif
+ 
+diff --git a/sdk/lib/drivers/softgpu/softgpu.h b/sdk/lib/drivers/softgpu/softgpu.h
+index 50a8e502..a0d0acfb 100644
+--- a/sdk/lib/drivers/softgpu/softgpu.h
++++ b/sdk/lib/drivers/softgpu/softgpu.h
+@@ -392,6 +392,9 @@ typedef struct _SOFTGPU_DEVICE
+     ULONG               PreferredMode;
+     SOFTGPU_DISPLAY_MODE Modes[SOFTGPU_MAX_DISPLAY_MODES];
+     PSOFTGPU_PLATFORM_SET_MODE PlatformSetMode;
++#ifdef LIBEROXS
++    VOID (*PlatformRefreshModes)(struct _SOFTGPU_DEVICE *Device);    /* the window has another size */
++#endif
+     UCHAR               Edid[SOFTGPU_EDID_SIZE];
+     ULONG               EdidLength;
+     ULONG               ChildAcpiUid;
+diff --git a/sdk/lib/drivers/softgpu/vidpn.c b/sdk/lib/drivers/softgpu/vidpn.c
+index 93e16467..19086ce6 100644
+--- a/sdk/lib/drivers/softgpu/vidpn.c
++++ b/sdk/lib/drivers/softgpu/vidpn.c
+@@ -806,6 +806,11 @@ SoftGpuDdiEnumVidPnCofuncModality(
+         return STATUS_SUCCESS;
+     }
+ 
++#ifdef LIBEROXS
++    if (Device->PlatformRefreshModes != NULL)
++        Device->PlatformRefreshModes(Device);
++#endif
++
+     Status = Device->DxgkInterface.DxgkCbQueryVidPnInterface(
+                  EnumCofuncModality->hConstrainingVidPn,
+                  DXGK_VIDPN_INTERFACE_VERSION_V1,
+diff --git a/subsystems/win/win32k/gdi/eng/ldevobj.c b/subsystems/win/win32k/gdi/eng/ldevobj.c
+index 0b9c78a2..5a9ee100 100644
+--- a/subsystems/win/win32k/gdi/eng/ldevobj.c
++++ b/subsystems/win/win32k/gdi/eng/ldevobj.c
+@@ -714,7 +714,11 @@ LDEVOBJ_bBuildDevmodeList(
+     /* Allocate an index buffer */
+     pGraphicsDevice->cDevModes = cModes;
+     pGraphicsDevice->pDevModeList = ExAllocatePoolWithTag(PagedPool,
++#ifdef LIBEROXS
++                                                          (cModes + 1) * sizeof(DEVMODEENTRY),
++#else
+                                                           cModes * sizeof(DEVMODEENTRY),
++#endif
+                                                           GDITAG_GDEVICE);
+     if (!pGraphicsDevice->pDevModeList)
+     {
+@@ -852,6 +856,49 @@ LDEVOBJ_pdmFindExactMode(
+     return NULL;
+ }
+ 
++#ifdef LIBEROXS
++/*
++ * The Mac window has a new size, which the driver offers from now on, but this list
++ * was made before (liberoxs, host/kscreen.c: `brk #0x5eca`). One entry more takes it.
++ */
++static
++PDEVMODEW
++LDEVOBJ_pdmWindowMode(
++    _Inout_ PGRAPHICS_DEVICE pGraphicsDevice,
++    _In_ const DEVMODEW *pdmSearch)
++{
++    static DEVMODEW dmWindow;
++    register ULONG64 X0 __asm__("x0") = 2;
++    register ULONG64 X1 __asm__("x1") = 0;
++    register ULONG64 X2 __asm__("x2") = 0;
++    ULONG i;
++
++    __asm__ volatile("brk #0x5eca" : "+r"(X0) : "r"(X1), "r"(X2) : "memory");
++    if (pGraphicsDevice->cDevModes == 0 || pdmSearch->dmPelsWidth == 0 ||
++        (ULONG)(X0 >> 32) != pdmSearch->dmPelsWidth || (ULONG)X0 != pdmSearch->dmPelsHeight)
++    {
++        return NULL;
++    }
++    for (i = 0; i < pGraphicsDevice->cDevModes; i++)
++    {
++        if (pGraphicsDevice->pDevModeList[i].pdm == &dmWindow)
++            break;
++    }
++    if (i == pGraphicsDevice->cDevModes)
++    {
++        dmWindow = *pGraphicsDevice->pDevModeList[0].pdm;
++        dmWindow.dmSize = sizeof(dmWindow);
++        dmWindow.dmDriverExtra = 0;
++        pGraphicsDevice->pDevModeList[i].dwFlags = 0;
++        pGraphicsDevice->pDevModeList[i].pdm = &dmWindow;
++        pGraphicsDevice->cDevModes++;    /* LDEVOBJ_bBuildDevmodeList made room for it */
++    }
++    dmWindow.dmPelsWidth = pdmSearch->dmPelsWidth;
++    dmWindow.dmPelsHeight = pdmSearch->dmPelsHeight;
++    return &dmWindow;
++}
++#endif
++
+ static
+ PDEVMODEW
+ LDEVOBJ_pdmCopyMode(
+@@ -965,6 +1012,12 @@ LDEVOBJ_bProbeAndCaptureDevmode(
+         return FALSE;
+     }
+ 
++#ifdef LIBEROXS
++    /* The Mac window decides the size, not the last one stored: below, none means the present one */
++    dmSearch.dmPelsWidth = dmSearch.dmPelsHeight = 0;
++    dmSearch.dmPanningWidth = dmSearch.dmPanningHeight = 0;
++#endif
++
+     /* Override values with the new ones provided */
+ 
+     _SEH2_TRY
+@@ -1073,6 +1126,10 @@ LDEVOBJ_bProbeAndCaptureDevmode(
+     pdmSelected = LDEVOBJ_pdmFindExactMode(pGraphicsDevice, &dmSearch, TRUE);
+     if (!pdmSelected && !bOrientation)
+         pdmSelected = LDEVOBJ_pdmFindExactMode(pGraphicsDevice, &dmSearch, FALSE);
++#ifdef LIBEROXS
++    if (!pdmSelected)
++        pdmSelected = LDEVOBJ_pdmWindowMode(pGraphicsDevice, &dmSearch);
++#endif
+ 
+     if (!pdmSelected)
+     {

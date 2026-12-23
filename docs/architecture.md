@@ -11,7 +11,7 @@ way, is [plan.md](plan.md).
 | Program | What it is |
 |---|---|
 | `build/kstart` (`host/*.c`) | The kernel's machine: it loads the kernel and boot drivers, gives them memory, a timer, interrupts and devices, and runs Windows programs in the VM. One process holds all of Windows. |
-| `build/lxview` (`host/lxview.m`) | A small Mac app: the window that shows Windows' screen and sends it the keyboard and mouse. `kstart` starts it when there is a window. |
+| `build/liberoxs.app` (`host/lxview.m`, called `lxview` below) | A small Mac app: the window that shows Windows' screen and sends it the keyboard and mouse, with the Mac's side of the clipboard, dropped files and the pointer. `kstart` starts it when there is a window. |
 | `tools/liberoxs` | The command you run. It prepares the disk and starts `kstart`. |
 
 ## The kernel in a Mac process
@@ -227,6 +227,28 @@ current output (Audio Queue Services). The two clocks are never quite equal,
 so the thread runs up to 0.5% faster or slower to keep about 25 ms ready.
 `lxsound` is separate so that macOS's sound framework stays out of the process
 that is Windows' kernel; it starts with the first sound and ends with liberoxs.
+
+### The window and `lxagent`
+
+`lxagent.exe` (`overlay/libernt/base/system/lxagent`) runs in the user's session. It is what turns the
+Mac's wishes into ordinary Windows calls. A kernel event, `\LiberoxsHost`, wakes it, so it uses no
+processor time while nothing happens. Messages go through host calls (`host/kagent.c`) to `kstart`, and
+from there over the socket to `lxview`. `host/kagent.h` lists them.
+
+- **Size.** The frame buffer is reserved for the Mac's largest screen; macOS gives memory only to what is
+  used. The display driver's first two modes hold whatever size the window has: the one not in use takes
+  the next. `lxview` reports the window's size 0.2 s after it last changed, `lxagent` asks Windows
+  for it, and the driver tells the host once it is set. Windows does not store the size: it starts with the window's.
+- **Pointer.** The driver says that the hardware draws the pointer and passes its picture to the
+  host; `lxview` makes it the Mac's own pointer over the window.
+- **Clipboard.** Text and pictures both ways, files only to Windows. `lxview` looks at the Mac's clipboard only while its window is in front.
+- **Files** dropped or pasted appear at `M:\Dropped\<folder>\`, where they are on the Mac, not copies (`host/kshare.c`).
+  Windows then reaches the folder of the file; when that is the home folder, Desktop, Documents, Downloads or a folder of the system, only the file itself.
+- **Clock.** Windows counts time with a counter that stops while the Mac sleeps. The host compares
+  its clocks each second and has the input driver set Windows' when they drift apart.
+- **Ends.** Closing the window asks Windows to shut down. A restart ends the process, and `tools/liberoxs`
+  starts another: a process with a virtual machine never replaces itself (`upstream-bugs.md`, entry 2).
+- **One Windows for a disk.** `kstart` locks the disk image; a second one is refused.
 
 ## The fork
 

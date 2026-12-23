@@ -532,8 +532,9 @@ int ktrap_brk(void *ctx, uint32_t imm)
 
 static int device(ucontext_t *uc, uint32_t imm)
 {
-	if (imm == 0x5eca) {	/* the input driver: up to x2 window events into x1 (kscreen.c) */
-		uc->uc_mcontext->__ss.__x[0] = (uint64_t)(int64_t)kscreen_input(uc->uc_mcontext->__ss.__x[1], (uint32_t)uc->uc_mcontext->__ss.__x[2]);
+	if (imm == 0x5eca) {	/* the input driver (x0 = 0) and the display driver (kscreen.c) */
+		__uint64_t *x = uc->uc_mcontext->__ss.__x;
+		x[0] = (uint64_t)kscreen_call(x[0], x[1], x[2]);
 		uc->uc_mcontext->__ss.__pc += 4;
 		return 1;
 	}

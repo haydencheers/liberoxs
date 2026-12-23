@@ -44,6 +44,32 @@ process maps executable and also gives to a Hypervisor.framework VM.
 
 ---
 
+## 2. A program with a virtual machine that restarts itself can stop the Mac
+
+**Project:** macOS (its kernel; version 26, build 25G342, Darwin 25.6.0). **Found:** 23 Dec
+2026, 21:32, while liberoxs ran tests. **Confirmed upstream:** seen once. The
+cause below fits the panic report but is not proven, and will not be tried
+again to find out.
+
+**What goes wrong.** The Mac stopped with "Kernel data abort": macOS's own
+kernel used a bad pointer (address 8). It is another fault than entry 1.
+
+**The likely cause.** A program can replace itself with a fresh copy (`execv`).
+liberoxs had just got code that did this when Windows asks to restart, while the
+process still had its virtual machine and processors. The panic came in the
+kernel's `daemon.deferred-deallocation` thread, which cleans up after ended
+threads. The report shows one of four `kstart` processes with a single thread
+and 80 KB of memory left, though it had run for some seconds: what a program
+looks like in the middle of replacing itself. That one ran `shutdown /r`.
+
+**What we do.** `kstart` never replaces itself once it has a virtual machine. It ends
+the ordinary way, as in all runs before, and the script `tools/liberoxs` starts a new
+process. (The `execv` in `reserve_images` runs before there is a virtual machine.)
+
+**How to see it.** Not recommended: it stops the Mac.
+
+---
+
 ## LiberNT: a program that fails to start can crash the kernel later
 
 **Project:** LiberNT (`ntos/ps/psprocess.c`, at the pinned commit). **Found:**

@@ -6,13 +6,16 @@
  * draws Windows into it: 32-bit pixels, blue, green, red, unused, rows top
  * to bottom. About 60 times a second the host copies the rows that changed into
  * memory shared with lxview (lxview.m), which shows it in a Mac window; closing the window
- * ends the run. LIBEROXS_GUI=headless: no window. At the end of a run the
+ * ends the run. The size follows the window's: lxview says what it is now, lxagent in Windows
+ * asks for that mode, and the display driver, for which the memory is large enough from the
+ * start, sets it (kscreen_call). LIBEROXS_GUI=headless: no window. At the end of a run the
  * host also saves it as a picture.
  */
 #include "kirq.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <dispatch/dispatch.h>
 #include <mach-o/dyld.h>
@@ -23,15 +26,23 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "kagent.h"
 #include "kmem.h"
 #include "kuser.h"
 #include <sys/time.h>
 #include "kscreen.h"
+#include "kshare.h"
 
 static const uint8_t *screen;
 static uint32_t screen_w, screen_h;
 
-static uint8_t *shared;		/* the pixels, then a count of the changes (32 bits) */
+static size_t screen_bytes;	/* of that memory: for the largest size */
+static uint32_t most_w, most_h;	/* the largest screen of this run */
+static uint32_t want_w, want_h;	/* what lxagent asks the driver for */
+static pthread_mutex_t size_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#define HEADER 4096
+static uint8_t *shared;		/* 32 bits each: a count of the changes, the width, the height; at HEADER the pixels */
 static int sock = -1;
 static uint32_t density = 1;	/* pixels of Windows for each point of the Mac, across */
 static int full;		/* LIBEROXS_SCREEN=full: the window starts in full screen */
@@ -39,12 +50,18 @@ static int full;		/* LIBEROXS_SCREEN=full: the window starts in full screen */
 static void *copier(void *arg)
 {
 	(void)arg;
+	uint32_t *head = (uint32_t *)(void *)shared;
 	for (;;) {
+		pthread_mutex_lock(&size_lock);
 		size_t row = (size_t)screen_w * 4;
-		int changed = 0;
+		int changed = head[1] != screen_w || head[2] != screen_h;
+		head[1] = screen_w;
+		head[2] = screen_h;
+		uint8_t *to = shared + HEADER;
 		for (size_t at = 0; at < row * screen_h; at += row)
-			if (memcmp(shared + at, screen + at, row)) { memcpy(shared + at, screen + at, row); changed = 1; }
-		if (changed) __atomic_fetch_add((uint32_t *)(void *)(shared + row * screen_h), 1, __ATOMIC_RELEASE);
+			if (memcmp(to + at, screen + at, row)) { memcpy(to + at, screen + at, row); changed = 1; }
+		pthread_mutex_unlock(&size_lock);
+		if (changed) __atomic_fetch_add(head, 1, __ATOMIC_RELEASE);
 		usleep(16000);
 	}
 	return NULL;
@@ -59,12 +76,15 @@ static unsigned head, count;
 static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void queue_event(input_event e);
+extern void kstart_again(void);	/* kstart.c: Windows is to start anew after this process */
+static long clock_ahead;	/* seconds, for a test of the clock */
 static int typing;
 static volatile int asked;	/* the kernel has asked for events: its driver is there */
 
 /* The end. The window was closed, or Ctrl-C: Windows writes its settings and files to
  * the disk first (lxinput.c, LxiClose) and then calls kscreen_stop(1). If it does not
  * within 5 s, it ends all the same. */
+static int end_code;
 static void close_down(const char *why)
 {
 	static int once;
@@ -75,22 +95,28 @@ static void close_down(const char *why)
 		sleep(5);
 		fprintf(stderr, "kstart: Windows did not finish writing to its disk; the last changes may be lost\n");
 	}
-	exit(0);
+	exit(end_code);
+}
+
+void kscreen_quit(const char *why, int code)
+{
+	end_code = code;
+	dispatch_async(dispatch_get_global_queue(0, 0), ^{ close_down(why); });
 }
 
 /* the kernel: 1 = all is on the disk, 2 = Windows has shut down, 3 = it wants to restart */
 static void stop(uint32_t how)
 {
-	fprintf(stderr, "kstart: %s\n", how == 1 ? "Windows' disk is up to date" : how == 2 ? "Windows has shut down"
-		: "Windows has shut down to restart: start liberoxs again");
-	exit(0);
+	fprintf(stderr, "kstart: %s\n", how == 1 ? "Windows' disk is up to date" : how == 2 ? "Windows has shut down" : "Windows restarts");
+	if (how == 3) kstart_again();
+	exit(how == 1 ? end_code : 0);
 }
 
-int kscreen_input(uint64_t buffer, uint32_t room)
+static int take_events(uint64_t buffer, uint32_t room)
 {
 	if (!buffer && room) stop(room);
-	if (sock < 0 && !typing) return -1;
 	asked = 1;
+	if (!buffer) return sock < 0 && !typing ? -1 : 0;	/* is there a window? */
 	int n = 0;
 	pthread_mutex_lock(&queue_lock);
 	while (count && (uint32_t)n < room) {
@@ -103,6 +129,70 @@ int kscreen_input(uint64_t buffer, uint32_t room)
 	return n;
 }
 
+static void to_view(uint32_t type, const void *data, size_t bytes);
+
+/* SOFTGPU's pointer, as platform_root.c passes it */
+struct pointer { uint32_t visible, width, height, hot_x, hot_y, generation, stride, zero; uint64_t pixels; };
+
+static int64_t set_pointer(uint64_t at)
+{
+	static uint32_t was_visible = 2, was_generation;
+	struct pointer p;
+	if (!km_rw(at, &p, sizeof p, 0) || p.width > 256 || p.height > 256) return 0;
+	if (p.visible == was_visible && p.generation == was_generation) return 1;	/* only moved: the Mac's own pointer did */
+	size_t bytes = 20 + (size_t)p.width * p.height * 4;
+	uint8_t *m = malloc(bytes);
+	if (!m) return 0;
+	memcpy(m, &p, 20);
+	for (uint32_t y = 0; y < p.height; y++)
+		if (!km_rw(p.pixels + (uint64_t)y * p.stride, m + 20 + (size_t)y * p.width * 4, p.width * 4, 0)) { free(m); return 0; }
+	to_view(VIEW_POINTER, m, bytes);
+	free(m);
+	was_visible = p.visible;
+	was_generation = p.generation;
+	return 1;
+}
+
+/* brk #0x5eca from the kernel, one processor at a time:
+ *   x0 = 0  the input driver: up to x2 events into x1; x0 = how many. x1 = 0: x2 = 0 asks if there is
+ *           a window (-1: none), else how Windows ended (stop)
+ *   x0 = 1  the display driver: the screen is x1 by x2 pixels from now on
+ *   x0 = 2  the size it should offer next to its fixed ones: the width in the high 32 bits
+ *   x0 = 3  the largest size its memory is for
+ *   x0 = 4  the pointer, a struct at x1; x1 = 0: does the window draw it?
+ *   x0 = 5  the time now, UTC, as Windows counts it */
+int64_t kscreen_call(uint64_t op, uint64_t a, uint64_t b)
+{
+	switch (op) {
+	case 0: return take_events(a, (uint32_t)b);
+	case 1:
+		if (!a || !b || a * b * 4 > screen_bytes) return 0;
+		pthread_mutex_lock(&size_lock);
+		screen_w = (uint32_t)a;
+		screen_h = (uint32_t)b;
+		pthread_mutex_unlock(&size_lock);
+		fprintf(stderr, "screen: now %ux%u\n", screen_w, screen_h);
+		return 1;
+	case 2: return (int64_t)((uint64_t)want_w << 32 | want_h);
+	case 3: return (int64_t)((uint64_t)most_w << 32 | most_h);
+	case 4: return a ? set_pointer(a) : sock >= 0;
+	case 5: {
+		struct timespec t;
+		clock_gettime(CLOCK_REALTIME, &t);
+		return (int64_t)(((uint64_t)t.tv_sec + 11644473600ULL + (uint64_t)clock_ahead) * 10000000ULL + (uint64_t)t.tv_nsec / 100);
+	}
+	}
+	return -1;
+}
+
+int kscreen_want(uint32_t w, uint32_t h)
+{
+	if (w < 320 || h < 200 || w > most_w || h > most_h) return 0;
+	want_w = w;
+	want_h = h;
+	return 1;
+}
+
 static int input_waiting(void) { return __atomic_load_n(&count, __ATOMIC_RELAXED) != 0; }
 
 static void queue_event(input_event e)
@@ -112,6 +202,135 @@ static void queue_event(input_event e)
 	queue[(head + count++) % QUEUE] = e;
 	pthread_mutex_unlock(&queue_lock);
 	kirq_raise(KIRQ_INPUT_LINE);
+}
+
+/* ---- messages for lxagent, Windows' helper (kagent.c), and from it ----
+ * On the socket to lxview, both ways: a record of kind 4, code = the message's kind, x = its bytes, then those. */
+void kscreen_wake_agent(void) { queue_event((input_event){ .kind = 4 }); }
+
+static int send_all(const void *p, size_t n)
+{
+	const char *at = p;
+	while (n) {
+		ssize_t w = write(sock, at, n);
+		if (w < 0 && errno == EINTR) continue;
+		if (w <= 0) return 0;
+		at += w;
+		n -= (size_t)w;
+	}
+	return 1;
+}
+
+/* what an lxagent that starts later still needs: the Mac's clipboard, the window's size, the keyboard's layout */
+static struct { uint32_t type; uint8_t *data; size_t bytes; } later[3];
+static pthread_mutex_t later_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void to_windows(uint32_t type, const void *data, size_t bytes)
+{
+	int slot = type == AGENT_SCREEN ? 1 : type == AGENT_LAYOUT ? 2 : type == AGENT_TEXT || type == AGENT_PICTURE || type == AGENT_FILES ? 0 : -1;
+	pthread_mutex_lock(&later_lock);
+	if (slot > 0 || (slot == 0 && !kagent_here())) {
+		free(later[slot].data);
+		later[slot].type = type;
+		later[slot].bytes = bytes;
+		if ((later[slot].data = malloc(bytes + 1))) memcpy(later[slot].data, data, bytes);
+	}
+	if (kagent_here()) kagent_send(type, data, bytes);
+	pthread_mutex_unlock(&later_lock);
+}
+
+static void ask_size(uint32_t w, uint32_t h)
+{
+	if (w > most_w) w = most_w;
+	if (h > most_h) h = most_h;
+	uint32_t size[2] = { w & ~7u, h };
+	to_windows(AGENT_SCREEN, size, sizeof size);
+}
+
+/* files of the Mac, for Windows: kshare.c gives each a path there */
+static void paths_to_windows(uint32_t type, const char *p, size_t bytes)
+{
+	size_t room = 8192, have = 0;
+	uint16_t *w = malloc(room * 2);
+	for (const char *end = p + bytes; w && p < end; p += strlen(p) + 1) {
+		if (have + 2048 > room) { uint16_t *more = realloc(w, (room *= 2) * 2); if (!more) break; w = more; }
+		size_t n = kshare_path(p, w + have, 2047);
+		if (!n) continue;
+		w[have + n] = 0;
+		if (type == AGENT_OPEN) to_windows(type, w + have, n * 2);
+		else have += n + 1;
+	}
+	if (w && have) to_windows(type, w, have * 2);
+	free(w);
+}
+
+/* on a processor of Windows: never wait for the window here */
+static void to_view(uint32_t type, const void *data, size_t bytes)
+{
+	static dispatch_queue_t q;
+	if (!q) q = dispatch_queue_create("lxview", DISPATCH_QUEUE_SERIAL);
+	uint8_t *copy = sock < 0 ? NULL : malloc(bytes + 1);
+	if (!copy) return;
+	memcpy(copy, data, bytes);
+	dispatch_async(q, ^{
+		input_event e = { .kind = 4, .code = (uint16_t)type, .x = (int32_t)bytes };
+		if (send_all(&e, sizeof e)) send_all(copy, bytes);
+		free(copy);
+	});
+}
+
+void kscreen_from_agent(uint32_t type, const void *data, size_t bytes)
+{
+	if (type == AGENT_HELLO) {
+		fprintf(stderr, "lxagent: started\n");
+		pthread_mutex_lock(&later_lock);
+		for (int i = 0; i < 3; i++) {
+			if (later[i].data) kagent_send(later[i].type, later[i].data, later[i].bytes);
+			if (!i) { free(later[i].data); later[i].data = NULL; }
+		}
+		pthread_mutex_unlock(&later_lock);
+	}
+	if (sock >= 0) { to_view(type, data, bytes); return; }
+	/* no window: what a test looks for */
+	if (type == AGENT_TEXT) {
+		fprintf(stderr, "clipboard: Windows has %zu characters:", bytes / 2);
+		const uint16_t *w = data;
+		for (size_t i = 0; i < bytes / 2 && i < 200; i++) fprintf(stderr, w[i] >= 32 && w[i] < 127 ? "%c" : "<%x>", w[i]);
+		fprintf(stderr, "\n");
+	} else if (type == AGENT_LINK) fprintf(stderr, "lxagent: a link: %.*s\n", (int)bytes, (const char *)data);
+	else if (type == AGENT_PICTURE) {
+		FILE *f = fopen("build/clipboard.bmp", "wb");
+		if (f) { fwrite(data, 1, bytes, f); fclose(f); }
+		fprintf(stderr, "clipboard: Windows has a picture, %zu bytes, now build/clipboard.bmp\n", bytes);
+	}
+}
+
+/* Windows' clock counts with the processor's counter, which stands still while the Mac sleeps, and is
+ * not corrected as the Mac's is: when the two have drifted apart, the input driver sets it */
+static void *clock_watch(void *arg)
+{
+	(void)arg;
+	double was = 0;
+	for (;; sleep(1)) {
+		struct timespec wall, up;
+		clock_gettime(CLOCK_REALTIME, &wall);
+		clock_gettime(CLOCK_UPTIME_RAW, &up);
+		double now = (double)(wall.tv_sec - up.tv_sec) + (wall.tv_nsec - up.tv_nsec) / 1e9 + clock_ahead;
+		if (!was) was = now;
+		if (asked && (now - was > 0.25 || was - now > 0.25)) {
+			fprintf(stderr, "clock: Windows' is set %+.1f s\n", now - was);
+			was = now;
+			queue_event((input_event){ .kind = 5 });
+		}
+	}
+	return NULL;
+}
+
+void kscreen_events(void)
+{
+	pthread_t t;
+	kirq_level(KIRQ_INPUT_LINE, input_waiting);
+	pthread_create(&t, NULL, clock_watch, NULL);
 }
 
 /* LIBEROXS_TYPE=text: typed into Windows LIBEROXS_TYPE_AFTER seconds (default 40)
@@ -244,6 +463,25 @@ static void *watcher(void *arg)
 	while ((got = read(sock, (char *)&e + have, sizeof e - have)) > 0) {
 		if ((have += got) < sizeof e) continue;
 		have = 0;
+		if (e.kind == 4) {	/* a message for lxagent follows */
+			size_t bytes = (uint32_t)e.x, in = 0;
+			uint8_t *m = bytes <= AGENT_MOST ? malloc(bytes + 1) : NULL;
+			while (m && in < bytes && (got = read(sock, m + in, bytes - in)) > 0) in += got;
+			if (m && in == bytes) {
+				m[bytes] = 0;
+				if (e.code == VIEW_PATHS && bytes) paths_to_windows(m[0], (char *)m + 1, bytes - 1);
+				else to_windows(e.code, m, bytes);
+			}
+			free(m);
+			if (!m || in < bytes) break;
+			continue;
+		}
+		if (e.kind == 5) { ask_size((uint32_t)e.x, (uint32_t)e.y); continue; }	/* the window's size, in pixels */
+		if (e.kind == 3) {	/* its close button: Windows shuts down, if there is a desktop to do it */
+			if (kagent_here() && !getenv("LIBEROXS_RUN")) to_windows(AGENT_SHUTDOWN, "", 0);
+			else kscreen_quit("the window was closed", 0);
+			continue;
+		}
 		queue_event(e);
 	}
 	close_down("the window was closed");
@@ -260,12 +498,14 @@ static int viewer_path(char *viewer, size_t room)
 	if (_NSGetExecutablePath(self, &n)) { fprintf(stderr, "kstart: cannot find lxview\n"); return 0; }
 	char *slash = strrchr(self, '/');
 	if (slash) *slash = 0;
-	snprintf(viewer, room, "%s/lxview", self);
+	/* in an app of its own, for the Dock's name and icon (tools/viewer.sh) */
+	snprintf(viewer, room, "%s/liberoxs.app/Contents/MacOS/liberoxs", self);
+	if (access(viewer, X_OK)) snprintf(viewer, room, "%s/lxview", self);
 	return 1;
 }
 
-/* "lxview size" (or "size full"): the room on the Mac's screen, in points, and its pixels in a point */
-static int mac_room(uint32_t *w, uint32_t *h, uint32_t *d)
+/* "lxview size" (or "size full"): the room on the Mac's screen, in points, , its pixels in a point, and the largest screen's size in points */
+static int mac_room(uint32_t *w, uint32_t *h, uint32_t *d, uint32_t *mw, uint32_t *mh)
 {
 	char viewer[1100], line[64] = "";
 	int p[2];
@@ -285,7 +525,7 @@ static int mac_room(uint32_t *w, uint32_t *h, uint32_t *d)
 	while (!bad && have < sizeof line - 1 && (got = read(p[0], line + have, sizeof line - 1 - have)) > 0) have += got;
 	close(p[0]);
 	if (!bad) waitpid(pid, NULL, 0);
-	return sscanf(line, "%u %u %u", w, h, d) == 3;
+	return sscanf(line, "%u %u %u %u %u", w, h, d, mw, mh) == 5;
 }
 
 static uint32_t number(const char *name, uint32_t least, uint32_t most, uint32_t usual)
@@ -313,10 +553,10 @@ void kscreen_size(uint32_t *width, uint32_t *height, uint32_t *dpi)
 	static const uint16_t usual[][2] = { { 1920, 1200 }, { 1920, 1080 }, { 1680, 1050 }, { 1600, 900 }, { 1440, 900 },
 		{ 1360, 768 }, { 1280, 800 }, { 1280, 720 }, { 1024, 768 } };
 	const char *s = getenv("LIBEROXS_SCREEN"), *g = getenv("LIBEROXS_GUI");
-	uint32_t w = 1024, h = 768, rw = 0, rh = 0, d = 1;
+	uint32_t w = 1024, h = 768, rw = 0, rh = 0, d = 1, mw = 0, mh = 0;
 	char end;
 	full = s && !strcmp(s, "full");
-	int room = !(g && !strcmp(g, "headless")) && mac_room(&rw, &rh, &d);
+	int room = !(g && !strcmp(g, "headless")) && mac_room(&rw, &rh, &d, &mw, &mh);
 	if (s && *s && !full) {
 		if (sscanf(s, "%ux%u%c", &w, &h, &end) != 2 || w < 800 || h < 600 || w > MOST_W || h > MOST_H) {
 			fprintf(stderr, "liberoxs: LIBEROXS_SCREEN is WIDTHxHEIGHT, from 800x600 to %dx%d, or full; not \"%s\"\n", MOST_W, MOST_H, s);
@@ -332,14 +572,23 @@ void kscreen_size(uint32_t *width, uint32_t *height, uint32_t *dpi)
 	while (density > 1 && (w * density > MOST_W || h * density > MOST_H)) density--;
 	*width = w * density & ~7u;	/* rows of whole 32 bytes */
 	*height = h * density;
+	/* the largest size it can become: the whole of the Mac's largest screen; for a test LIBEROXS_SCREEN_MOST=WxH */
+	const char *most = getenv("LIBEROXS_SCREEN_MOST");
+	if (most && sscanf(most, "%ux%u%c", &mw, &mh, &end) != 2) mw = mh = 0;
+	most_w = mw * density > MOST_W ? MOST_W : mw * density & ~7u;
+	most_h = mh * density > MOST_H ? MOST_H : mh * density;
+	if (most_w < *width) most_w = *width;
+	if (most_h < *height) most_h = *height;
 	*dpi = number("LIBEROXS_SCALE", 100, 500, 100 * density) * 96 / 100;
 	fprintf(stderr, "screen: %ux%u pixels, %u for each point of the Mac; Windows draws at %u%%\n", *width, *height, density, *dpi * 100 / 96);
 }
 
+size_t kscreen_bytes(void) { return (size_t)most_w * most_h * 4; }
+
 static void start_window(void)
 {
-	size_t bytes = (size_t)screen_w * screen_h * 4 + 4;
-	char name[64], viewer[1100], a1[16], a2[16], a3[16], a4[16], a5[16];
+	size_t bytes = screen_bytes + HEADER;
+	char name[64], viewer[1100], a1[16], a2[24], a3[16], a4[16];
 	snprintf(name, sizeof name, "/liberoxs-screen-%d", (int)getpid());
 	int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
 	if (fd < 0) { perror("kstart: screen memory"); return; }
@@ -354,14 +603,15 @@ static void start_window(void)
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) { perror("kstart: socketpair"); return; }
 	if (!viewer_path(viewer, sizeof viewer)) return;
 	snprintf(a1, sizeof a1, "%d", fd);
-	snprintf(a2, sizeof a2, "%u", screen_w);
-	snprintf(a3, sizeof a3, "%u", screen_h);
-	snprintf(a4, sizeof a4, "%d", sv[1]);
-	snprintf(a5, sizeof a5, "%u", density);
+	snprintf(a2, sizeof a2, "%zu", bytes);
+	snprintf(a3, sizeof a3, "%d", sv[1]);
+	snprintf(a4, sizeof a4, "%u", density);
+	((uint32_t *)(void *)shared)[1] = screen_w;
+	((uint32_t *)(void *)shared)[2] = screen_h;
 	fcntl(fd, F_SETFD, 0);	/* both kept across the launch (shm_open sets close-on-exec) */
 	fcntl(sv[1], F_SETFD, 0);
 	fcntl(sv[0], F_SETFD, FD_CLOEXEC);
-	char *argv[] = { viewer, a1, a2, a3, a4, a5, full ? "full" : NULL, NULL };
+	char *argv[] = { viewer, a1, a2, a3, a4, full ? "full" : NULL, NULL };
 	pid_t pid;
 	if (posix_spawn(&pid, viewer, NULL, NULL, argv, environ)) { perror(viewer); return; }
 	close(sv[1]);
@@ -375,8 +625,10 @@ static void start_window(void)
 /*
  * LIBEROXS_SCRIPT: input for tests without a person, commands split by ';':
  *   wait SECONDS | move X Y | drag X Y X2 Y2 | click X Y | dclick X Y | rclick X Y | key CODE
- *   (a set-1 scan code, 0xE0xx extended) | type TEXT | shot NAME (the screen
- *   into build/NAME.bmp) | close (as if the window were). X and Y in screen pixels from the top left.
+ *   (a set-1 scan code, 0xE0xx extended) | ctrl LETTER | type TEXT | shot NAME (the screen
+ *   into build/NAME.bmp) | clip TEXT, clipfile BMP, copy PATH (the Mac's clipboard) |
+ *   drop PATH, open PATH (a Mac file) | size W H (the window's, in pixels) | layout KLID | ahead SECONDS (the clock) |
+ *   shutdown | close (as if the window were). X and Y in screen pixels from the top left.
  */
 static void mouse_at(int x, int y, uint16_t buttons)
 {
@@ -414,7 +666,39 @@ static void *scripter(void *arg)
 			uint16_t f = (code >> 8) == 0xE0 ? 2 : 0;
 			queue_event((input_event){ .kind = 1, .code = code & 0xFF, .flags = f });
 			queue_event((input_event){ .kind = 1, .code = code & 0xFF, .flags = f | 1 });
+		} else if (!strncmp(c, "ctrl ", 5) && c[5]) {	/* Ctrl and a key */
+			int shift;
+			uint16_t k = key_for(c[5], &shift);
+			queue_event((input_event){ .kind = 1, .code = 0x1D }); usleep(20000);
+			queue_event((input_event){ .kind = 1, .code = k }); usleep(20000);
+			queue_event((input_event){ .kind = 1, .code = k, .flags = 1 }); usleep(20000);
+			queue_event((input_event){ .kind = 1, .code = 0x1D, .flags = 1 });
 		} else if (!strncmp(c, "type ", 5)) type_text(c + 5);
+		else if (!strncmp(c, "clip ", 5)) {	/* as if TEXT were copied on the Mac; \\n: a new line */
+			uint16_t w[512];
+			size_t n = 0;
+			for (char *p = c + 5; *p && n < 512; p++) {
+				if (p[0] == '\\' && p[1] == 'n') { w[n++] = '\n'; p++; } else w[n++] = (uint8_t)*p;
+			}
+			to_windows(AGENT_TEXT, w, n * 2);
+		} else if (!strncmp(c, "clipfile ", 9)) {	/* a BMP file, as if copied on the Mac */
+			FILE *f = fopen(c + 9, "rb");
+			if (f) {
+				fseek(f, 0, SEEK_END);
+				size_t n = (size_t)ftell(f);
+				uint8_t *m = malloc(n + 1);
+				rewind(f);
+				if (m && fread(m, 1, n, f) == n) to_windows(AGENT_PICTURE, m, n);
+				free(m);
+				fclose(f);
+			} else perror(c + 9);
+		}
+		else if (sscanf(c, "size %d %d", &x, &y) == 2) ask_size((uint32_t)x, (uint32_t)y);
+		else if (sscanf(c, "layout %x", &code) == 1) { uint32_t k = code; to_windows(AGENT_LAYOUT, &k, 4); }
+		else if (sscanf(c, "ahead %d", &x) == 1) clock_ahead = x;
+		else if (!strncmp(c, "drop ", 5) || !strncmp(c, "open ", 5) || !strncmp(c, "copy ", 5))
+			paths_to_windows(c[0] == 'd' ? AGENT_DROP : c[0] == 'o' ? AGENT_OPEN : AGENT_FILES, c + 5, strlen(c + 5) + 1);
+		else if (!strncmp(c, "shutdown", 8)) to_windows(AGENT_SHUTDOWN, "", 0);
 		else if (!strncmp(c, "close", 5)) close_down("the script closes the window");
 		else if (sscanf(c, "shot %199s", name) == 1) {
 			char path[260];
@@ -428,9 +712,9 @@ static void *scripter(void *arg)
 	return NULL;
 }
 
-void kscreen_init(void *pixels, uint32_t width, uint32_t height)
+void kscreen_init(void *pixels, uint32_t width, uint32_t height, size_t bytes)
 {
-	kirq_level(KIRQ_INPUT_LINE, input_waiting);
+	screen_bytes = bytes;
 	const char *g = getenv("LIBEROXS_GUI");
 	screen = pixels;
 	screen_w = width;

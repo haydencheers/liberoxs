@@ -28,7 +28,7 @@
 
 typedef struct _LXINPUT_EVENT
 {
-    USHORT Kind;        /* 1 key, 2 mouse, 3 the window was closed */
+    USHORT Kind;        /* 1 key, 2 mouse, 3 the window was closed, 4 a message for lxagent, 5 the clock is wrong */
     USHORT Flags;       /* key: KEY_BREAK, KEY_E0; mouse: MOUSE_MOVE_ABSOLUTE */
     USHORT Code;        /* key: the scan code */
     USHORT Buttons;     /* mouse: the ButtonFlags */
@@ -55,16 +55,44 @@ typedef struct _LXI_DEVICE
 static const GUID LxiKeyboardInterface = { 0x884b96c3, 0x56ef, 0x11d1, { 0xbc, 0x8c, 0x00, 0xa0, 0xc9, 0x14, 0x05, 0xdd } };
 static const GUID LxiMouseInterface = { 0x378de44c, 0x56ef, 0x11d1, { 0xbc, 0x8c, 0x00, 0xa0, 0xc9, 0x14, 0x05, 0xdd } };
 static PLXI_DEVICE LxiKeyboard, LxiMouse;
+static BOOLEAN LxiWindow;
+
+static
+LONG64
+LxiCall(ULONG64 Operation, PLXINPUT_EVENT Events, ULONG Room)
+{
+    register ULONG64 X0 __asm__("x0") = Operation;
+    register ULONG64 X1 __asm__("x1") = (ULONG64)Events;
+    register ULONG64 X2 __asm__("x2") = Room;
+    __asm__ volatile("brk #0x5eca" : "+r"(X0) : "r"(X1), "r"(X2) : "memory");
+    return (LONG64)X0;
+}
 
 static
 LONG
 LxiHost(PLXINPUT_EVENT Events, ULONG Room)
 {
-    register ULONG64 X0 __asm__("x0") = 0;
-    register ULONG64 X1 __asm__("x1") = (ULONG64)Events;
-    register ULONG64 X2 __asm__("x2") = Room;
-    __asm__ volatile("brk #0x5eca" : "+r"(X0) : "r"(X1), "r"(X2) : "memory");
-    return (LONG)X0;
+    return (LONG)LxiCall(0, Events, Room);
+}
+
+/* the Mac slept, or its clock was corrected: x0 = 5 is the time now, UTC */
+static WORK_QUEUE_ITEM LxiClockItem;
+static volatile LONG LxiClockQueued;
+
+static
+VOID
+NTAPI
+LxiSetClock(PVOID Context)
+{
+    LARGE_INTEGER Now;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(Context);
+    InterlockedExchange(&LxiClockQueued, 0);
+    Now.QuadPart = LxiCall(5, NULL, 0);
+    if (Now.QuadPart <= 0) return;
+    Status = ZwSetSystemTime(&Now, NULL);
+    if (!NT_SUCCESS(Status)) DPRINT1("liberoxs: the clock was not set (%lx)\n", Status);
 }
 
 /* moves queued records into the pending read; under the lock */
@@ -183,6 +211,35 @@ LxiClose(PVOID Context)
     LxiHost(NULL, 1);
 }
 
+/*
+ * lxagent.exe, liberoxs' helper program in Windows, waits for this event and then takes
+ * the host's messages itself (host/kagent.c). Any program may wait for it: a program
+ * of the user, whoever that is, has to.
+ */
+static PKEVENT LxiAgentEvent;
+
+static
+VOID
+LxiCreateAgentEvent(VOID)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\LiberoxsHost");
+    OBJECT_ATTRIBUTES Attributes;
+    SECURITY_DESCRIPTOR Security;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    RtlCreateSecurityDescriptor(&Security, SECURITY_DESCRIPTOR_REVISION);
+    RtlSetDaclSecurityDescriptor(&Security, TRUE, NULL, FALSE);
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE | OBJ_PERMANENT, NULL, &Security);
+    Status = ZwCreateEvent(&Handle, EVENT_ALL_ACCESS, &Attributes, SynchronizationEvent, FALSE);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ObReferenceObjectByHandle(Handle, EVENT_ALL_ACCESS, ExEventObjectType, KernelMode, (PVOID *)&LxiAgentEvent, NULL);
+        ZwClose(Handle);
+    }
+    if (!NT_SUCCESS(Status)) DPRINT1("liberoxs: no event for lxagent (%lx)\n", Status);
+}
+
 /* take what the host has queued (at or below DISPATCH_LEVEL) */
 static LXINPUT_EVENT LxiEvents[64];
 static
@@ -198,6 +255,12 @@ LxiDrain(VOID)
         {
             if (LxiEvents[Index].Kind == 1 && LxiKeyboard) LxiPush(LxiKeyboard, &LxiEvents[Index]);
             if (LxiEvents[Index].Kind == 2 && LxiMouse) LxiPush(LxiMouse, &LxiEvents[Index]);
+            if (LxiEvents[Index].Kind == 4 && LxiAgentEvent) KeSetEvent(LxiAgentEvent, IO_NO_INCREMENT, FALSE);
+            if (LxiEvents[Index].Kind == 5 && InterlockedExchange(&LxiClockQueued, 1) == 0)
+            {
+                ExInitializeWorkItem(&LxiClockItem, LxiSetClock, NULL);
+                ExQueueWorkItem(&LxiClockItem, DelayedWorkQueue);
+            }
             if (LxiEvents[Index].Kind == 3 && !LxiClosing)
             {
                 LxiClosing = TRUE;
@@ -480,8 +543,12 @@ LxiDriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     UNREFERENCED_PARAMETER(RegistryPath);
     for (Index = 0; Index <= IRP_MJ_MAXIMUM_FUNCTION; Index++)
         DriverObject->MajorFunction[Index] = LxiDispatch;
-    LxiKeyboard = LxiCreate(DriverObject, TRUE);
-    LxiMouse = LxiCreate(DriverObject, FALSE);
+    LxiCreateAgentEvent();
+    if (LxiWindow)
+    {
+        LxiKeyboard = LxiCreate(DriverObject, TRUE);
+        LxiMouse = LxiCreate(DriverObject, FALSE);
+    }
     if (!LxiConnect() &&
         NT_SUCCESS(PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, LxiPoll, NULL)))
         ZwClose(Thread);
@@ -495,7 +562,7 @@ LiberoxsInputInit(VOID)
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\Driver\\LiberoxsInput");
     NTSTATUS Status;
 
-    if (LxiHost(NULL, 0) < 0) return;      /* no window */
+    LxiWindow = LxiHost(NULL, 0) >= 0;     /* without one: only the clock, and a clean end (Ctrl+]) */
     Status = IoCreateDriver(&Name, LxiDriverEntry);
     if (!NT_SUCCESS(Status)) DPRINT1("liberoxs: the input driver did not start (%lx)\n", Status);
 }

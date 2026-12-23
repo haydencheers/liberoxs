@@ -501,8 +501,8 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    is written to disk some seconds late, and liberoxs stopped before that; closing the
    window lost files too. Now the end of a command (`lxcon`), closing the window and
    Ctrl-C with a window write everything first (`lxinput.c`, `LxiClose`), and Shut down
-   and Restart end liberoxs instead of waiting for ever (patch 0041; Restart does not
-   start it again). Ctrl+] and `kill -9` can still lose the last seconds.
+   and Restart end liberoxs instead of waiting for ever (patch 0041; since 24 Dec Restart
+   starts it again and Ctrl+] writes first). `kill -9` can still lose the last seconds.
    `--window PROGRAM` as the first start of a new disk showed the desktop's setup when the command was too long for
    its place in the registry; fixed the same day (`lxcon` then asks the host for it).
    Test programs are not in the optimised image: the kernel32 run copied them
@@ -715,7 +715,7 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    drivers at one address (code is mapped once for all; today both have the same ones); more than 4.
    **Risk of B: it maps the same RAM into several VMs, executable in each. An odd mapping has
    stopped the whole Mac before (`upstream-bugs.md`, 1). Ask Hayden before running it.**
-0. The screen size following the window; the clipboard. Speed still to
+0. Speed still to
    gain: windows (3.8 times QEMU), writing to disk (2.9 times), and TLB
    invalidations and address-space switches (about 1.2 and 0.7 million traps in
    20 s of thread starts).
@@ -738,6 +738,36 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
 
 Long test runs: one group at a time, each with a time limit; a test that
 hangs holds its group until the limit.
+
+### 24 Dec 2026: a window that behaves like a Mac's
+
+Hayden asked for the conveniences linoxs has. Done; how in `architecture.md`, "The window and `lxagent`".
+
+| What | Checked |
+|---|---|
+| Text both ways | [V] headless, and through the real window with a pasteboard of its own |
+| Pictures both ways | [V] headless with Paint. Paint does not copy a picture right after pasting it, until it is selected again: Paint's own |
+| Files pasted, dropped on the desktop or on Notepad, opened | [V] headless; dragging by hand from the Finder not tried |
+| Size follows the window, full screen (5120x2880 on Hayden's screen) and back | [V] real window |
+| Pointer drawn by the Mac | [V] its picture arrives; not judged by eye |
+| Keyboard layout | [V] German, headless; the change with the Mac's own setting not tried |
+| Web addresses to the Mac's browser | [V] that the address arrives at the host; opening the browser itself not tried |
+| Close = shut down; Restart starts again; Ctrl+] writes to the disk first | [V] |
+| `--window` ends with its program, with its exit code (it stayed for ever before) | [V] |
+| The clock after sleep | [V] with a clock set two hours ahead; a real sleep not tried |
+| Two Windows on one disk refused | [V] |
+
+Checked as a whole: 96 starts of 96, Intel programs 0 failures, `kernel32_apitest` 320 of 330 clean on updated files,
+four minutes of terminal and Firefox at once with no error, an old disk updated.
+
+**The Mac stopped once** (23 Dec, 21:32), most likely through the first version of Restart: `upstream-bugs.md`, entry 2.
+
+Left: the microphone (needs macOS's permission), ports open to the Mac (`-p`), files from Windows to the Mac's
+clipboard, more terminals in a running Windows.
+
+**Where this goes (Hayden, 23 Dec 2026):** separate environments, each its own Windows with its own disk and process.
+Each has one graphical session and may have several terminals. `lxagent`'s channel belongs to one running
+Windows, so terminals can join it later. A Mac app to manage environments comes after that.
 
 ## R1: the kernel starts in a macOS process
 
@@ -849,8 +879,8 @@ runs through FEX in the VM.
 |---|---|---|---|---|
 | 7.1 | Network through the host (as linoxs) | Claude | R4 | done [V]: lxnet + libslirp; faster downloads (one-by-one accesses) and port forwarding to do |
 | 7.2 | Sound to Core Audio (as linoxs) | Claude | R6 | done [V] 23 Dec 2026: `lxaudio` + `ksound.c` + `lxsound`; the microphone to do |
-| 7.3 | Clipboard with macOS | Claude | R6 | to do |
-| 7.4 | Dock and menu bar for Windows programs | Claude | R6 | to do |
+| 7.3 | Clipboard with macOS | Claude | R6 | done [V] 24 Dec 2026: text and pictures both ways, files from the Finder; files from Windows to the Mac to do |
+| 7.4 | Dock and menu bar for Windows programs | Claude | R6 | the desktop's window has them (24 Dec 2026); each program its own: with 6.3 |
 | 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | done [V] 23 Dec 2026: `tools/bench.sh`, `performance.md` |
 | 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | under way (23 Dec 2026, see above): taking turns in the kernel gains too little; design C works: 2 and 4 processors (`LIBEROXS_CPUS`), 2 are the default |
 

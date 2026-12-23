@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* liberoxs: messages between the Mac and Windows' own helper program, lxagent (kagent.c) */
+#ifndef KAGENT_H
+#define KAGENT_H
+#include <stdint.h>
+#include <stddef.h>
+
+/* the kinds of message; the same in lxagent.c (overlay) and lxview.m */
+enum {
+	AGENT_TEXT = 1,		/* both ways: the clipboard's text, UTF-16, no 0 at the end; lines end in LF */
+	AGENT_PICTURE = 2,	/* both ways: the clipboard's picture, a BMP file */
+	AGENT_SCREEN = 3,	/* to Windows: the screen's new size: two 32-bit numbers, pixels */
+	AGENT_OPEN = 4,		/* to Windows: open this: a path or an address, UTF-16 */
+	AGENT_LINK = 5,		/* to the Mac: open this web address, UTF-8 */
+	AGENT_HELLO = 6,	/* to the Mac: lxagent has started */
+	AGENT_LAYOUT = 7,	/* to Windows: the keyboard's layout, a Windows layout number (KLID), 32 bits */
+	AGENT_DROP = 8,		/* to Windows: files dropped where the pointer is: their paths, UTF-16, each with a 0 */
+	AGENT_FILES = 9,	/* to Windows: files copied in the Finder, for the clipboard: as above */
+	AGENT_SHUTDOWN = 10,	/* to Windows: shut down, as from the Start menu */
+	/* between kstart and lxview only */
+	VIEW_POINTER = 20,	/* the pointer: five 32-bit numbers (visible, width, height, the point's x, y), then its pixels, B G R A */
+	VIEW_PATHS = 21,	/* from lxview: files: a byte (AGENT_OPEN, AGENT_DROP or AGENT_FILES), then Mac paths, UTF-8, each with a 0 */
+};
+#define AGENT_MOST (256u << 20)	/* bytes in a message */
+
+/* a message for Windows; one of the same kind that Windows has not taken yet is replaced,
+ * but for AGENT_OPEN and AGENT_DROP, which all arrive; the clipboard's kinds count as one */
+void kagent_send(uint32_t type, const void *data, size_t bytes);
+/* operations 16 and up of brk #0x5ec8, from lxagent: x is the program's x0-x30 */
+int kagent_call(uint64_t *x);
+int kagent_here(void);	/* lxagent has started */
+#endif
