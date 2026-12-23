@@ -203,6 +203,43 @@ static int simd_multiple(ucontext_t *uc, uint32_t insn, uint64_t base)
 	return 1;
 }
 
+/* LD1-LD4 / ST1-ST4 of one element of each register, and LD1R-LD4R (one element
+ * of each into every place of its register); no offset or post-index */
+static int simd_single(ucontext_t *uc, uint32_t insn, uint64_t base)
+{
+	unsigned scale = (insn >> 14) & 3, S = (insn >> 12) & 1, size = (insn >> 10) & 3, Q = (insn >> 30) & 1, L = (insn >> 22) & 1;
+	unsigned n = ((insn >> 13 & 1) << 1 | (insn >> 21 & 1)) + 1, index = 0, all = 0;
+	int rt = insn & 31, rn = (insn >> 5) & 31;
+	switch (scale) {
+	case 0: index = Q << 3 | S << 2 | size; break;
+	case 1: if (size & 1) return -1; index = Q << 2 | S << 1 | size >> 1; break;
+	case 2:
+		if (size & 2) return -1;
+		if (!(size & 1)) index = Q << 1 | S;
+		else { if (S) return -1; index = Q; scale = 3; }
+		break;
+	default: if (!L || S) return -1; all = 1; scale = size;
+	}
+	unsigned ebytes = 1u << scale;
+	uint8_t el[4][8];
+	for (unsigned i = 0; i < n; i++) {
+		if (!L) memcpy(el[i], vr(uc, (rt + i) & 31) + index * ebytes, ebytes);
+		if (!mem(base + i * ebytes, el[i], ebytes, !L)) return 0;
+	}
+	if (L)
+		for (unsigned i = 0; i < n; i++) {
+			uint8_t *v = vr(uc, (rt + i) & 31);
+			if (!all) { memcpy(v + index * ebytes, el[i], ebytes); continue; }
+			memset(v, 0, 16);
+			for (unsigned b = 0; b < (Q ? 16 : 8); b += ebytes) memcpy(v + b, el[i], ebytes);
+		}
+	if (insn & (1u << 23)) {	/* post-index: by the size, or by Xm */
+		int rm = (insn >> 16) & 31;
+		*xr(uc, rn, 1) = base + (rm == 31 ? n * ebytes : *xr(uc, rm, 0));
+	}
+	return 1;
+}
+
 int kemul_access(void *ctx, kemul_xlate_fn fn)
 {
 	ucontext_t *uc = ctx;
@@ -260,6 +297,8 @@ int kemul_access(void *ctx, kemul_xlate_fn fn)
 		r = atomic_op(uc, insn, base);
 	} else if ((insn & 0xBFBF0000) == 0x0C000000 || (insn & 0xBFA00000) == 0x0C800000) {	/* LD1-4/ST1-4, multiple */
 		r = simd_multiple(uc, insn, base);
+	} else if ((insn & 0xBF9F0000) == 0x0D000000 || (insn & 0xBF800000) == 0x0D800000) {	/* LD1-4/ST1-4 single, LD1R-LD4R */
+		r = simd_single(uc, insn, base);
 	} else if ((insn & 0x3F200C00) == 0x19000000) {	/* STLUR / LDAPUR */
 		unsigned size = 1u << (insn >> 30), opc = (insn >> 22) & 3;
 		uint64_t va = base + sext((insn >> 12) & 0x1FF, 9);

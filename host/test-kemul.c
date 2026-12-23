@@ -83,12 +83,20 @@ static void t_casp(uint8_t *p, out_t *o)
 CASE(t_zva, "mov %0, #-1\n stp %0, %0, [%4, #128]\n stp %0, %0, [%4, #144]\n add %1, %4, #128\n dc zva, %1\n ldr %2, [%4, #128]\n ldr %3, [%4, #136]\n sub %1, %1, %4")
 CASE(t_xzr, "str xzr, [%4]\n strb wzr, [%4], #1\n add %4, %4, #7\n stp xzr, xzr, [%4]\n sub %4, %4, #7\n sub %4, %4, #1\n ldr %0, [%4]")
 
+CASE(t_rep, "movi v0.16b, #1\n movi v1.16b, #2\n movi v2.16b, #3\n movi v3.16b, #4\n mov x9, #24\n" " ld1r {v0.2s}, [%4]\n" " ld1r {v1.16b}, [%4], #1\n" " ld2r {v0.4h, v1.4h}, [%4], #4\n" " ld3r {v0.2d, v1.2d, v2.2d}, [%4], x9\n" " ld4r {v0.8b, v1.8b, v2.8b, v3.8b}, [%4]\n"
+	" sub %0, %4, #0\n and %4, %4, #~0x3fff\n add %4, %4, #1024\n st1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%4]\n mov %0, #0", , "v0", "v1", "v2", "v3", "x9")
+CASE(t_lane_ld, "movi v0.16b, #1\n movi v1.16b, #2\n movi v2.16b, #3\n movi v3.16b, #4\n mov x9, #24\n" " ld1 {v0.b}[13], [%4], #1\n" " ld1 {v0.h}[5], [%4]\n" " ld1 {v0.s}[1], [%4], x9\n" " ld1 {v0.d}[1], [%4], #8\n" " ld2 {v0.b, v1.b}[3], [%4], #2\n" " ld3 {v0.h, v1.h, v2.h}[6], [%4]\n" " ld4 {v0.s, v1.s, v2.s, v3.s}[2], [%4], #16\n" " ld2 {v2.d, v3.d}[0], [%4], x9\n"
+	" sub %0, %4, #0\n and %4, %4, #~0x3fff\n add %4, %4, #1024\n st1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%4]\n mov %0, #0", , "v0", "v1", "v2", "v3", "x9")
+CASE(t_lane_st, "movi v0.16b, #1\n movi v1.16b, #2\n movi v2.16b, #3\n movi v3.16b, #4\n mov x9, #24\n" " st1 {v0.b}[13], [%4], #1\n" " st1 {v0.h}[5], [%4]\n" " st1 {v0.s}[1], [%4], x9\n" " st1 {v0.d}[1], [%4], #8\n" " st2 {v0.b, v1.b}[3], [%4], #2\n" " st3 {v0.h, v1.h, v2.h}[6], [%4]\n" " st4 {v0.s, v1.s, v2.s, v3.s}[2], [%4], #16\n" " st2 {v2.d, v3.d}[0], [%4], x9\n"
+	" sub %0, %4, #0\n and %4, %4, #~0x3fff\n add %4, %4, #1024\n st1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%4]\n mov %0, #0", , "v0", "v1", "v2", "v3", "x9")
+
 static struct { const char *name; case_fn *fn; } cases[] = {
 	{ "str/ldr x", t_str_x }, { "str/ldr w", t_str_w }, { "strh/strb", t_strh_b }, { "signed loads", t_signed },
 	{ "pre/post index", t_pre_post }, { "unscaled", t_unscaled }, { "register offset", t_regoff },
 	{ "sxtw offset", t_sxtw }, { "pairs", t_pair }, { "ldpsw", t_ldpsw }, { "simd", t_simd },
 	{ "simd pre/post", t_simd_pre }, { "exclusives", t_excl }, { "lse atomics", t_lse }, { "cas", t_cas },
 	{ "cas w", t_cas_w }, { "casp", t_casp }, { "dc zva", t_zva }, { "ld1-4/st1-4", t_simd_multi }, { "zero register", t_xzr },
+	{ "ld1r-ld4r", t_rep }, { "ld1-4 one lane", t_lane_ld }, { "st1-4 one lane", t_lane_st },
 };
 
 int main(void)
