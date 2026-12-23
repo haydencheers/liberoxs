@@ -531,13 +531,31 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    Where the one processor's time goes: 1080p30: programs 20-22%, idle about half.
    1080p60: programs 33%, idle about 40%. Firefox starting: programs 37%, nearly all the
    rest the kernel and the host.
-   **Decision: no second processor for now.** Only programs could run side by side (7.6),
+   **Decision then: no second processor for now** (changed the same day, next entry). Only programs could run side by side (7.6),
    video does not need it, and Firefox's start could at the very best be 1.6 times
    faster. Making the kernel's share cheaper helps start-up more, at less risk. Look
    again if a load turns up that is mostly programs' own work. LiberNT is no
    obstacle: its kernel is built for several processors (`CONFIG_SMP`).
    Found on the way and fixed: an idle Windows polled for 0.1 ms before each sleep
    (patch 0043). While a 1080p video plays, `kstart` went from 49% to 28% of a core.
+0. **Several processors: Hayden's priority (23 Dec 2026).** Under way.
+   What helps: LiberNT is built for several (`CONFIG_SMP`), and finds the current one
+   through one global (`KeArm64CurrentPcr`).
+   Design A, tried outside liberoxs (`spikes/many-cpus`): one VM with a virtual CPU per
+   processor, the kernel entered by one at a time. Programs do run side by side with their
+   own memory [V]: 4.05 times the work with 4, when they rarely call the kernel; 3.35
+   times at a call every 100 us; 2.2 at every 30 us; **about 1.1 at every 10 us**, with 2,
+   4 or 6 (the Mac was busy, and 4 `mmap` calls a turn stand in for changing the
+   kernel's view of memory). Firefox calls about that often, so A is not enough.
+   Its third test, whether a page table changed for one processor reaches another by a
+   broadcast TLBI, failed in the second round; not looked into.
+   Design B, not tried: one Mac process per Windows processor, all sharing the RAM, each
+   with its own VM and its own view of the kernel's memory. The kernel then runs on
+   several at once and the 1.6 times above is no limit. To solve: telling the other
+   processes when a mapping goes (Firefox: thousands of TLBIs a second), interrupts
+   between processors, a private `KeArm64CurrentPcr`, host devices in one process.
+   **Risk: it maps the same RAM into several VMs, executable in each. An odd mapping has
+   stopped the whole Mac before (`upstream-bugs.md`, 1). Ask Hayden before running it.**
 0. The screen size following the window; the clipboard. Speed still to
    gain: windows (3.8 times QEMU), writing to disk (2.9 times), and TLB
    invalidations and address-space switches (about 1.2 and 0.7 million traps in
@@ -675,7 +693,7 @@ runs through FEX in the VM.
 | 7.3 | Clipboard with macOS | Claude | R6 | to do |
 | 7.4 | Dock and menu bar for Windows programs | Claude | R6 | to do |
 | 7.5 | Performance suite: system calls, process switch, file I/O, start-up time; against LiberNT in QEMU | Claude | R4 | done [V] 23 Dec 2026: `tools/bench.sh`, `performance.md` |
-| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | not now (measured 23 Dec 2026, see above): programs in parallel in the VM, the kernel one at a time |
+| 7.6 | More than one CPU (one macOS process per Windows process, or serialised mirror) | Claude, owner decides | 7.5 | under way (23 Dec 2026, see above): taking turns in the kernel gains too little; next, one Mac process per processor |
 
 ## F: keeping the fork
 
