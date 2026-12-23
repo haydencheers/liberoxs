@@ -1025,6 +1025,9 @@ static NSString *make_app(NSData *d)
 @property (strong) NSData *list, *pointer;	/* the last of each */
 @property uint32_t front;			/* the window in front in Windows */
 @property (strong) Program *active;		/* the one in front on the Mac */
+@property (strong) Program *turned;		/* whose window that is */
+@property (strong) Program *raised;		/* it comes to the front because Windows turned to it, not the user */
+@property double raised_at;
 @property (strong) Program *wanted;		/* it should be in front, once it has a window */
 @end
 @implementation Hub
@@ -1094,6 +1097,7 @@ static NSString *make_app(NSData *d)
 	}
 	if (front != self.front) {
 		self.front = front;
+		self.turned = first;
 		if (first) [self raise:first];
 	}
 }
@@ -1101,6 +1105,7 @@ static NSString *make_app(NSData *d)
 /* Windows has turned to this program. The Mac does too, if it was at another of Windows' programs: never away from the user's other apps */
 - (void)raise:(Program *)p
 {
+	if (getenv("LIBEROXS_VIEW_SCRIPT")) fprintf(stderr, "lxview: Windows turned to %x of program %u; the Mac is at %d\n", self.front, p.number, self.active ? (int)self.active.number : -1);
 	self.wanted = nil;
 	if (p == self.active) return;
 	if (p.fd < 0 || !p.numbers.count) { self.wanted = p; return; }
@@ -1110,8 +1115,15 @@ static NSString *make_app(NSData *d)
 	else if (NSApp.active) {
 		NSRunningApplication *other = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
 		if (other) [NSApp yieldActivationToApplication:other];
-		[p send:VIEW_RAISE data:NSData.data];
+		[self come:p];
 	}
+}
+
+- (void)come:(Program *)p
+{
+	self.raised = p;
+	self.raised_at = CACurrentMediaTime();
+	[p send:VIEW_RAISE data:NSData.data];
 }
 
 - (void)start:(Program *)p
@@ -1189,7 +1201,12 @@ static NSString *make_app(NSData *d)
 	if (e.kind != 4) send_event(e);
 	else if (e.code == VIEW_LOOK) look_at_board();
 	else if (e.code == VIEW_ACTIVE && d.length == 4) {
-		if (v[0]) self.active = p;
+		if (v[0]) {
+			self.active = p;
+			/* Windows may have turned to yet another one while this came */
+			if (self.raised == p && self.turned && self.turned != p) [self raise:self.turned];
+			if (self.raised != p) self.raised = nil;
+		}
 		else {
 			if (self.active == p) self.active = nil;
 			if (awaited) send_message(AGENT_WANT, NSData.data);
@@ -1199,10 +1216,11 @@ static NSString *make_app(NSData *d)
 		if (self.wanted == p) [self raise:p];
 	} else if (e.code == VIEW_FRONT && d.length == 4) {
 		uint32_t n = v[0];
+		if (self.raised == p && CACurrentMediaTime() - self.raised_at < 0.7) return;	/* our own doing: Windows knows better */
 		/* once the Mac has the windows in their new order */
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self order:n]; });
 	} else if (e.code == VIEW_YIELD && d.length == 4) {
-		for (Program *o in self.programs.objectEnumerator) if (o.fd >= 0 && (uint32_t)o.pid == v[0]) [o send:VIEW_RAISE data:NSData.data];
+		for (Program *o in self.programs.objectEnumerator) if (o.fd >= 0 && (uint32_t)o.pid == v[0]) [self come:o];
 	} else send_message(e.code, d);
 }
 
@@ -1220,6 +1238,7 @@ static NSString *make_app(NSData *d)
 		NSNumber *of = whose[w[(__bridge id)kCGWindowNumber]];
 		if (of && [now containsObject:of] && ![want containsObject:of]) [want addObject:of];
 	}
+	if (getenv("LIBEROXS_VIEW_SCRIPT")) fprintf(stderr, "lxview: the Mac turned to %x; Windows is at %x%s\n", number, self.front, [want isEqual:now] ? ", in the same order" : "");
 	if (self.front == number && [want isEqual:now]) return;
 	NSMutableData *d = [NSMutableData new];
 	for (NSNumber *one in want) { uint32_t v = one.unsignedIntValue; [d appendBytes:&v length:4]; }
