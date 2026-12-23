@@ -21,9 +21,17 @@ enum {
 	AGENT_TERMINAL = 11,	/* to Windows: start lxcon for this terminal, a 32-bit number (kterm.c) */
 	AGENT_RUN = 12,		/* to Windows: a program to start on the desktop: its command line, UTF-16 */
 	AGENT_WANT = 13,	/* to Windows: the user turns to the Mac: files of the clipboard are needed now */
+	AGENT_WINDOWS = 14,	/* to Windows: tell of each window from now on (a 32-bit 1); to the Mac: all of them, the top one first: struct agent_window */
+	AGENT_FRONT = 15,	/* to Windows: the user turned to this window on the Mac: its number, 32 bits */
 	/* between kstart and lxview only */
 	VIEW_POINTER = 20,	/* the pointer: five 32-bit numbers (visible, width, height, the point's x, y), then its pixels, B G R A */
 	VIEW_PATHS = 21,	/* from lxview: files: a byte (AGENT_OPEN, AGENT_DROP or AGENT_FILES), then Mac paths, UTF-8, each with a 0 */
+};
+struct agent_window {
+	uint32_t number;	/* its HWND */
+	int32_t x, y, w, h;	/* pixels of Windows' screen */
+	uint32_t is;		/* 1: in front, 2: a menu, a tip or the like: never takes the keyboard, 4: minimised */
+	uint16_t title[64];	/* UTF-16, ends with a 0 */
 };
 #define AGENT_MOST (256u << 20)	/* bytes in a message */
 

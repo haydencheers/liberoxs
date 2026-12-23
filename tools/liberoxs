@@ -17,6 +17,7 @@
 #                                   logon or disk check (docs/performance.md)
 #   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
 #                                   --window [program] for one program in it.
+#   tools/liberoxs --app notepad    a trial: no Windows screen, each window of the program is one of the Mac's
 #                                   Closing the window shuts Windows down.
 #   tools/liberoxs --no-clipboard --desktop   the Mac's clipboard and Windows' stay apart
 #   tools/liberoxs --screen 1600x900 --desktop   the size of Windows' screen, or full: all of the
@@ -71,6 +72,7 @@ while :; do
 	--core) shift; LIBEROXS_CORE=1; export LIBEROXS_CORE ;;
 	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; desktop=1 ;;
 	--window) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI ;;
+	--app) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; LIBEROXS_WINDOWS=1; export LIBEROXS_GUI LIBEROXS_WINDOWS ;;
 	--screen) [ -n "$2" ] || { echo "liberoxs: --screen needs a size, such as 1600x900, or full" >&2; exit 2; }
 		LIBEROXS_SCREEN=$2; export LIBEROXS_SCREEN; shift 2 ;;
 	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }

@@ -282,6 +282,19 @@ from there over the socket to `lxview`. `host/kagent.h` lists them.
   starts another: a process with a virtual machine never replaces itself (`upstream-bugs.md`, entry 2).
 - **One Windows for a disk.** `kstart` locks the disk image; a second one is refused.
 
+### A Mac window for each of Windows' (a trial)
+
+`tools/liberoxs --app PROGRAM` (`LIBEROXS_WINDOWS=1`). Windows' screen is as large as the Mac's room beside the menu bar and the
+Dock, and is not shown. `lxagent` listens to Windows' own announcements (`SetWinEventHook`) and after each change
+sends the list of visible windows, the top one first: place, title, in front, minimised, a menu or tip (`struct agent_window`). `lxview`
+keeps a borderless Mac window for each, at the same place, that shows its part of the one picture. Windows still draws
+the frames, moves and sizes the windows; a Mac window that gets the keyboard by other ways than a click (the Dock, the Window menu) tells
+Windows to bring it to the front. Test: `tests/windows.c`, with `LIBEROXS_VIEW_SCRIPT="SECONDS windows FOLDER"`.
+
+What covers a window in Windows covers it on the Mac too, so its part of the picture is right wherever it is seen. Not in
+Mission Control, nor in the Dock's small picture. For that each window needs a picture of its own, from Windows' compositor (`dwm`).
+One Mac screen only; all windows belong to the one app, liberoxs.
+
 ## The fork
 
 liberoxs pins one LiberNT commit (`UPSTREAM`). Changes to LiberNT's own files

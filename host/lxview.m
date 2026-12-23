@@ -14,8 +14,9 @@
  * What else goes over the socket (records of kind 4, kagent.h): the clipboard both ways,
  * Windows' pointer, files dropped here, web addresses Windows opens, the keyboard's layout.
  *
- *   lxview <memory fd> <its bytes> <socket fd> <pixels in a point> [full]
- *   lxview size [full]    prints the room for a window's content, or the whole screen, in points, its
+ *   lxview <memory fd> <its bytes> <socket fd> <pixels in a point> [full | windows]
+ *                         windows: the screen itself is not shown; each window in it is one of the Mac's (Pieces, below)
+ *   lxview size [full | windows]    prints the room for a window's content, or the whole screen, in points, its
  *                         pixels in a point, and the size of the largest screen in points
  *   lxview icon <folder>  draws the app's icon into it (tools/viewer.sh)
  *
@@ -39,6 +40,8 @@ static size_t memory;
 static size_t width, height;	/* of the picture shown now */
 static double density = 1;	/* Windows' pixels for each point */
 static int sock = -1;
+static int apart;		/* a window of the Mac's for each of Windows' */
+static NSRect area;		/* where Windows' screen is on the Mac's then */
 
 typedef struct { uint16_t kind, flags, code, buttons; int32_t x, y; int16_t wheel; uint16_t reserved; } input_event;
 
@@ -238,8 +241,23 @@ static void release_keys(void)
 	}
 }
 
+static CGImageRef picture_now(void)
+{
+	static CGColorSpaceRef space;
+	if (!space) space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CFDataRef data = CFDataCreate(NULL, pixels, width * height * 4);	/* a copy: the screen keeps changing */
+	CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+	CGImageRef image = CGImageCreate(width, height, 8, 32, width * 4, space,
+		kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, provider, NULL, false, kCGRenderingIntentDefault);
+	CGDataProviderRelease(provider);
+	CFRelease(data);
+	return image;
+}
+
 @interface ScreenView : NSView
 @property (strong) NSCursor *pointer;
+@property NSRect piece;		/* apart: the part of the screen it shows, in Windows' pixels */
+@property uint32_t number;	/* and whose that is */
 - (void)sharpness;
 @end
 
@@ -283,6 +301,7 @@ static void release_keys(void)
 - (NSRect)picture
 {
 	NSSize v = self.bounds.size;
+	if (apart) return self.bounds;
 	double s = MIN(v.width / width, v.height / height), w = width * s, h = height * s;
 	return NSMakeRect((v.width - w) / 2, (v.height - h) / 2, w, h);
 }
@@ -290,10 +309,20 @@ static void release_keys(void)
 {
 	NSRect r = self.picture;
 	double fx = (p.x - r.origin.x) / r.size.width, fy = (p.y - r.origin.y) / r.size.height;
+	if (apart) { fx = (self.piece.origin.x + p.x * density) / width; fy = (self.piece.origin.y + p.y * density) / height; }
 	e->x = (int32_t)(MAX(0, MIN(1, fx)) * 65535);
 	e->y = (int32_t)(MAX(0, MIN(1, fy)) * 65535);
 }
-- (void)place:(NSEvent *)event into:(input_event *)e { [self put:[self convertPoint:event.locationInWindow fromView:nil] into:e]; }
+- (void)place:(NSEvent *)event into:(input_event *)e
+{
+	if (apart && event.window) {	/* the window may be moving with the pointer: only the place on the screen counts */
+		NSPoint p = NSEvent.mouseLocation;
+		e->x = (int32_t)(MAX(0, MIN(1, (p.x - area.origin.x) * density / width)) * 65535);
+		e->y = (int32_t)(MAX(0, MIN(1, (NSMaxY(area) - p.y) * density / height)) * 65535);
+		return;
+	}
+	[self put:[self convertPoint:event.locationInWindow fromView:nil] into:e];
+}
 - (void)move:(NSPoint)p buttons:(uint16_t)buttons
 {
 	input_event e = { .kind = 2, .flags = 1, .buttons = buttons };
@@ -303,7 +332,7 @@ static void release_keys(void)
 /* a whole number of the Mac's pixels for each of Windows': sharp; anything else is smoothed */
 - (void)sharpness
 {
-	double s = self.picture.size.width * self.window.backingScaleFactor / width;
+	double s = apart ? self.window.backingScaleFactor / density : self.picture.size.width * self.window.backingScaleFactor / width;
 	self.layer.magnificationFilter = fabs(s - round(s)) < 0.001 ? kCAFilterNearest : kCAFilterLinear;
 }
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self sharpness]; [self.window invalidateCursorRectsForView:self]; }
@@ -333,6 +362,16 @@ static void release_keys(void)
 	[self place:event into:&e];
 	send_event(e);
 }
+/* the Mac tells only the window with the keyboard where the pointer goes: menus need it too */
+- (void)updateTrackingAreas
+{
+	[super updateTrackingAreas];
+	if (!apart || self.trackingAreas.count) return;
+	[self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+		NSTrackingActiveAlways | NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent *)e { [self mouse:e buttons:0]; }
+- (void)mouseExited:(NSEvent *)e { [self mouse:e buttons:0]; }
 - (void)mouseMoved:(NSEvent *)e { [self mouse:e buttons:0]; }
 - (void)mouseDragged:(NSEvent *)e { [self mouse:e buttons:0]; }
 - (void)rightMouseDragged:(NSEvent *)e { [self mouse:e buttons:0]; }
@@ -356,8 +395,7 @@ static void release_keys(void)
 }
 - (void)updateLayer
 {
-	static CGColorSpaceRef space;
-	if (!space) space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	if (apart) return;	/* Pieces */
 	size_t w = head[1], h = head[2];
 	if (!w || !h || HEADER + w * h * 4 > memory) return;
 	if (w != width || h != height) {
@@ -367,14 +405,120 @@ static void release_keys(void)
 		[self.window invalidateCursorRectsForView:self];
 		[(id)self.window.delegate performSelector:@selector(screenChanged)];
 	}
-	CFDataRef data = CFDataCreate(NULL, pixels, width * height * 4);	/* a copy: the screen keeps changing */
-	CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
-	CGImageRef image = CGImageCreate(width, height, 8, 32, width * 4, space,
-		kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, provider, NULL, false, kCGRenderingIntentDefault);
+	CGImageRef image = picture_now();
 	self.layer.contents = (__bridge id)image;
 	CGImageRelease(image);
-	CGDataProviderRelease(provider);
-	CFRelease(data);
+}
+@end
+
+static NSUInteger wcslen16(const uint16_t *s, NSUInteger most) { NSUInteger n = 0; while (n < most && s[n]) n++; return n; }
+
+/* ---- a window of the Mac's for each of Windows' ----
+ * Windows' screen is as large as the Mac's room beside the menu bar and the Dock, and nobody sees it. lxagent
+ * tells where the windows are in it (AGENT_WINDOWS); each is a borderless window here, at the same place, that shows
+ * that part of the screen. What covers it there covers it here as well, so the part is right wherever it can be seen. */
+@interface Piece : NSWindow
+@property BOOL tip;	/* a menu or the like */
+@end
+@implementation Piece
+- (BOOL)canBecomeKeyWindow { return !self.tip; }
+- (BOOL)canBecomeMainWindow { return !self.tip; }
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s { (void)s; return r; }
+@end
+
+@interface Pieces : NSObject <NSWindowDelegate>
+@property (strong) NSMutableDictionary<NSNumber *, Piece *> *all;
+@property (strong) NSArray<NSNumber *> *order;	/* the top one first */
+@property (strong) NSCursor *pointer;
+@property uint32_t front;	/* Windows' */
+@end
+@implementation Pieces
+- (void)show	/* the screen changed, or the windows did */
+{
+	if (head[1] != width || head[2] != height || !self.all.count) return;
+	CGImageRef image = picture_now();
+	[CATransaction begin];
+	CATransaction.disableActions = YES;
+	for (Piece *w in self.all.objectEnumerator) {
+		ScreenView *v = (ScreenView *)w.contentView;
+		if (w.miniaturized) continue;
+		v.layer.contents = (__bridge id)image;
+		v.layer.contentsRect = CGRectMake(v.piece.origin.x / width, v.piece.origin.y / height, v.piece.size.width / width, v.piece.size.height / height);
+	}
+	[CATransaction commit];
+	CGImageRelease(image);
+}
+- (void)take:(NSData *)d
+{
+	const struct agent_window *list = d.bytes;
+	NSUInteger n = d.length / sizeof *list;
+	NSMutableArray<NSNumber *> *order = [NSMutableArray new];
+	uint32_t was = self.front;
+	self.front = 0;
+	for (NSUInteger i = 0; i < n; i++) if (list[i].is & 1) self.front = list[i].number;
+	for (NSUInteger i = 0; i < n; i++) {
+		const struct agent_window *a = &list[i];
+		NSNumber *key = @(a->number);
+		Piece *w = self.all[key];
+		[order addObject:key];
+		if ((a->is & 4) && w) { if (!w.miniaturized) [w miniaturize:nil]; continue; }
+		NSRect at = NSMakeRect(area.origin.x + a->x / density, NSMaxY(area) - (a->y + a->h) / density, a->w / density, a->h / density);
+		if (!w) {
+			w = [[Piece alloc] initWithContentRect:at styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
+			w.releasedWhenClosed = NO;
+			w.animationBehavior = NSWindowAnimationBehaviorNone;
+			w.tip = (a->is & 2) != 0;
+			w.hasShadow = YES;
+			w.delegate = self;
+			ScreenView *v = [[ScreenView alloc] initWithFrame:NSMakeRect(0, 0, at.size.width, at.size.height)];
+			v.wantsLayer = YES;
+			v.layer.contentsGravity = kCAGravityResize;
+			v.number = a->number;
+			v.pointer = self.pointer;
+			[v registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+			w.contentView = v;
+			[w makeFirstResponder:v];
+			self.all[key] = w;
+		}
+		if (w.miniaturized) [w deminiaturize:nil];
+		NSString *t = [NSString stringWithCharacters:a->title length:wcslen16(a->title, 64)];
+		if (![w.title isEqualToString:t]) { w.title = t; if (!w.tip && t.length) [NSApp changeWindowsItem:w title:t filename:NO]; }
+		((ScreenView *)w.contentView).piece = NSMakeRect(a->x, a->y, a->w, a->h);
+		if (!NSEqualRects(w.frame, at)) [w setFrame:at display:NO];
+	}
+	for (NSNumber *key in self.all.allKeys) if (![order containsObject:key]) { [self.all[key] orderOut:nil]; self.all[key].delegate = nil; [self.all removeObjectForKey:key]; }
+	[self show];
+	if (![order isEqual:self.order]) {
+		/* in Windows' order. While another app is in front only new ones are put on the screen, behind nothing of its own */
+		Piece *above = nil;
+		for (NSNumber *key in order) {
+			Piece *w = self.all[key];
+			if (w.miniaturized || (!NSApp.active && w.visible)) continue;
+			if (above) [w orderWindow:NSWindowBelow relativeTo:above.windowNumber]; else [w orderFront:nil];
+			above = w;
+		}
+	}
+	self.order = order;
+	static int begun;	/* macOS gives the keyboard to an app only once it has a window */
+	if (!begun && self.front) { begun = 1; [NSApp activateIgnoringOtherApps:YES]; }
+	if (self.front != was || !NSApp.keyWindow) [self keyboard];
+}
+- (void)keyboard { if (self.front && NSApp.active) [self.all[@(self.front)] makeKeyWindow]; }	/* to the one that has it in Windows */
+- (void)windowDidBecomeKey:(NSNotification *)note	/* by a click Windows sees too, or from the Dock, the Window menu, Mission Control */
+{
+	uint32_t n = ((ScreenView *)((NSWindow *)note.object).contentView).number;
+	if (n != self.front) send_message(AGENT_FRONT, [NSData dataWithBytes:&n length:4]);
+}
+- (void)windowDidDeminiaturize:(NSNotification *)note
+{
+	uint32_t n = ((ScreenView *)((NSWindow *)note.object).contentView).number;
+	send_message(AGENT_FRONT, [NSData dataWithBytes:&n length:4]);
+}
+- (void)windowDidResignKey:(NSNotification *)note { (void)note; release_keys(); }
+- (void)setCursor:(NSCursor *)c
+{
+	self.pointer = c;
+	for (Piece *w in self.all.objectEnumerator) { ((ScreenView *)w.contentView).pointer = c; [w invalidateCursorRectsForView:w.contentView]; }
 }
 @end
 
@@ -385,6 +529,7 @@ static void release_keys(void)
 @property (strong) NSMutableData *in;	/* from kstart, not yet whole */
 @property BOOL follows;			/* lxagent is there: Windows' screen takes the window's size */
 @property BOOL closing;
+@property (strong) Pieces *pieces;
 @end
 
 #define STYLE (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
@@ -394,6 +539,7 @@ static int full;
 static NSSize room(void)
 {
 	NSScreen *s = NSScreen.mainScreen;
+	if (apart) return s.visibleFrame.size;
 	return full ? s.frame.size : [NSWindow contentRectForFrameRect:s.visibleFrame styleMask:STYLE].size;
 }
 
@@ -425,7 +571,7 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 	NSApp.mainMenu = bar;
 	NSApp.windowsMenu = window;
 }
-- (void)applicationDidFinishLaunching:(NSNotification *)note
+- (void)oneWindow
 {
 	NSSize most = [NSWindow contentRectForFrameRect:NSScreen.mainScreen.visibleFrame styleMask:STYLE].size;
 	double fit = MIN(1, MIN(most.width / (width / density), most.height / (height / density)));
@@ -448,6 +594,15 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 	self.window.acceptsMouseMovedEvents = YES;
 	[self.window makeFirstResponder:self.view];
 	[self.window center];
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note
+{
+	if (apart) {
+		NSRect v = NSScreen.mainScreen.visibleFrame;
+		area = NSMakeRect(v.origin.x, NSMaxY(v) - height / density, width / density, height / density);
+		self.pieces = [Pieces new];
+		self.pieces.all = [NSMutableDictionary new];
+	} else [self oneWindow];
 	[self menus];
 	[self.window makeKeyAndOrderFront:nil];
 	[NSApp activateIgnoringOtherApps:YES];
@@ -458,7 +613,7 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 		static uint32_t shown;
 		static int turns;
 		uint32_t now = __atomic_load_n(head, __ATOMIC_ACQUIRE);
-		if (now != shown) { shown = now; self.view.needsDisplay = YES; }
+		if (now != shown) { shown = now; self.view.needsDisplay = YES; [self.pieces show]; }
 		if (++turns % 30 == 0 && NSApp.active) look_at_board();
 	}];
 
@@ -504,6 +659,7 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 		NSURL *u = [NSURL URLWithString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @""];
 		if ([@[ @"http", @"https" ] containsObject:u.scheme.lowercaseString ?: @""]) [NSWorkspace.sharedWorkspace openURL:u];
 	} else if (type == AGENT_HELLO) {
+		if (apart) return;
 		if (!self.follows) {
 			self.follows = YES;
 			self.window.contentResizeIncrements = NSMakeSize(1, 1);	/* any shape */
@@ -511,6 +667,7 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 		}
 		[self askSize];
 	} else if (type == VIEW_POINTER) [self pointer:d];
+	else if (type == AGENT_WINDOWS && apart) [self.pieces take:d];
 }
 
 - (void)pointer:(NSData *)d
@@ -533,6 +690,7 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 		CGColorSpaceRelease(space);
 	}
 	self.view.pointer = [[NSCursor alloc] initWithImage:image hotSpot:hot];
+	[self.pieces setCursor:[[NSCursor alloc] initWithImage:image hotSpot:hot]];
 	[self.window invalidateCursorRectsForView:self.view];
 }
 
@@ -571,7 +729,20 @@ static int32_t asked_w, asked_h;
 		NSArray<NSString *> *w = [[one stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] componentsSeparatedByString:@" "];
 		if (w.count < 2) continue;
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(w[0].doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-			if ([w[1] isEqual:@"size"] && w.count == 4) [self.window setContentSize:NSMakeSize(w[2].doubleValue, w[3].doubleValue)];
+			if ([w[1] isEqual:@"windows"] && w.count == 3) {	/* each window: where it is, and its picture in FOLDER */
+				for (NSNumber *key in self.pieces.order) {
+					Piece *p = self.pieces.all[key];
+					ScreenView *v = (ScreenView *)p.contentView;
+					NSRect f = p.frame, c = v.piece;
+					fprintf(stderr, "lxview: window %x \"%s\" at %g,%g %gx%g, shows %g,%g %gx%g, key %d, seen %d, minimised %d, number %ld\n", key.unsignedIntValue, p.title.UTF8String,
+						f.origin.x, f.origin.y, f.size.width, f.size.height, c.origin.x, c.origin.y, c.size.width, c.size.height, p.keyWindow, p.visible, p.miniaturized, (long)p.windowNumber);
+					CGImageRef i = (__bridge CGImageRef)v.layer.contents, part = i ? CGImageCreateWithImageInRect(i, c) : NULL;
+					if (part) [[[[NSBitmapImageRep alloc] initWithCGImage:part] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%@/%x.png", w[2], key.unsignedIntValue] atomically:NO];
+					if (part) CGImageRelease(part);
+				}
+			}
+			else if ([w[1] isEqual:@"restore"]) { for (Piece *p in self.pieces.all.objectEnumerator) if (p.miniaturized) [p deminiaturize:nil]; }	/* as from the Dock */
+			else if ([w[1] isEqual:@"size"] && w.count == 4) [self.window setContentSize:NSMakeSize(w[2].doubleValue, w[3].doubleValue)];
 			else if ([w[1] isEqual:@"full"]) [self.window toggleFullScreen:nil];
 			else if ([w[1] isEqual:@"close"]) [self.window performClose:nil];
 			else if ([w[1] isEqual:@"text"] && w.count == 3 && board != NSPasteboard.generalPasteboard) {
@@ -607,15 +778,15 @@ static int32_t asked_w, asked_h;
 	});
 	return NO;
 }
-- (void)shutDown:(id)sender { (void)sender; [self.window performClose:nil]; }
+- (void)shutDown:(id)sender { (void)sender; if (apart) send_event((input_event){ .kind = 3 }); else [self.window performClose:nil]; }
 - (void)stopNow:(id)sender { (void)sender; [NSApp terminate:nil]; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app { (void)app; return NSTerminateNow; }
 
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls { (void)app; send_paths(AGENT_OPEN, urls); }
-- (void)applicationDidBecomeActive:(NSNotification *)note { (void)note; look_at_board(); }
+- (void)applicationDidBecomeActive:(NSNotification *)note { (void)note; look_at_board(); if (!NSApp.keyWindow) [self.pieces keyboard]; }
 - (void)applicationDidResignActive:(NSNotification *)note { (void)note; if (awaited) send_message(AGENT_WANT, NSData.data); }
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; release_keys(); }
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { (void)app; return YES; }
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { (void)app; return !apart; }
 @end
 
 /* the icon: a window on a desk, in the shape of the Mac's icons */
@@ -662,6 +833,7 @@ static int draw_icons(const char *folder)
 int main(int argc, char **argv)
 {
 	full = !strcmp(argv[argc - 1], "full");
+	apart = !strcmp(argv[argc - 1], "windows");
 	if (argc > 1 && !strcmp(argv[1], "size")) {
 		@autoreleasepool {
 			NSSize s = room();
@@ -672,8 +844,8 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc == 3 && !strcmp(argv[1], "icon")) { @autoreleasepool { return draw_icons(argv[2]); } }
-	if (argc != 5 + full) {
-		fprintf(stderr, "usage: lxview <memory fd> <its bytes> <socket fd> <pixels in a point> [full]\n");
+	if (argc != 5 + full + apart) {
+		fprintf(stderr, "usage: lxview <memory fd> <its bytes> <socket fd> <pixels in a point> [full | windows]\n");
 		return 2;
 	}
 	int fd = atoi(argv[1]);

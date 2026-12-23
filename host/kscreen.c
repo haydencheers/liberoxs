@@ -46,6 +46,7 @@ static uint8_t *shared;		/* 32 bits each: a count of the changes, the width, the
 static int sock = -1;
 static uint32_t density = 1;	/* pixels of Windows for each point of the Mac, across */
 static int full;		/* LIBEROXS_SCREEN=full: the window starts in full screen */
+static int apart;		/* LIBEROXS_WINDOWS=1: no window for the screen, but one of the Mac's for each of Windows' */
 
 static void *copier(void *arg)
 {
@@ -223,12 +224,12 @@ static int send_all(const void *p, size_t n)
 }
 
 /* what an lxagent that starts later still needs: the Mac's clipboard, the window's size, the keyboard's layout */
-static struct { uint32_t type; uint8_t *data; size_t bytes; } later[3];
+static struct { uint32_t type; uint8_t *data; size_t bytes; } later[4];
 static pthread_mutex_t later_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void to_windows(uint32_t type, const void *data, size_t bytes)
 {
-	int slot = type == AGENT_SCREEN ? 1 : type == AGENT_LAYOUT ? 2 : type == AGENT_TEXT || type == AGENT_PICTURE || type == AGENT_FILES ? 0 : -1;
+	int slot = type == AGENT_SCREEN ? 1 : type == AGENT_LAYOUT ? 2 : type == AGENT_WINDOWS ? 3 : type == AGENT_TEXT || type == AGENT_PICTURE || type == AGENT_FILES ? 0 : -1;
 	pthread_mutex_lock(&later_lock);
 	if (slot > 0 || (slot == 0 && !kagent_here())) {
 		free(later[slot].data);
@@ -285,7 +286,7 @@ void kscreen_from_agent(uint32_t type, const void *data, size_t bytes)
 	if (type == AGENT_HELLO) {
 		fprintf(stderr, "lxagent: started\n");
 		pthread_mutex_lock(&later_lock);
-		for (int i = 0; i < 3; i++) {
+		for (int i = 0; i < 4; i++) {
 			if (later[i].data) kagent_send(later[i].type, later[i].data, later[i].bytes);
 			if (!i) { free(later[i].data); later[i].data = NULL; }
 		}
@@ -311,6 +312,16 @@ void kscreen_from_agent(uint32_t type, const void *data, size_t bytes)
 	}
 	if (sock >= 0) { to_view(type, bytes ? data : "", bytes); free(files); return; }
 	/* no window: what a test looks for */
+	if (type == AGENT_WINDOWS) {
+		const struct agent_window *w = data;
+		fprintf(stderr, "windows: %zu\n", bytes / sizeof *w);
+		for (size_t i = 0; i < bytes / sizeof *w; i++) {
+			fprintf(stderr, "windows:   %x at %d,%d %dx%d is %u \"", w[i].number, w[i].x, w[i].y, w[i].w, w[i].h, w[i].is);
+			for (int k = 0; k < 64 && w[i].title[k]; k++) fputc(w[i].title[k] < 127 ? w[i].title[k] : '?', stderr);
+			fprintf(stderr, "\"\n");
+		}
+		return;
+	}
 	if (type == AGENT_TEXT) {
 		fprintf(stderr, "clipboard: Windows has %zu characters:", bytes / 2);
 		const uint16_t *w = data;
@@ -534,7 +545,7 @@ static int mac_room(uint32_t *w, uint32_t *h, uint32_t *d, uint32_t *mw, uint32_
 	int p[2];
 	pid_t pid;
 	if (!viewer_path(viewer, sizeof viewer) || pipe(p)) return 0;
-	char *argv[] = { viewer, "size", full ? "full" : NULL, NULL };
+	char *argv[] = { viewer, "size", full ? "full" : apart ? "windows" : NULL, NULL };
 	posix_spawn_file_actions_t fa;
 	posix_spawn_file_actions_init(&fa);
 	posix_spawn_file_actions_adddup2(&fa, p[1], 1);
@@ -578,14 +589,15 @@ void kscreen_size(uint32_t *width, uint32_t *height, uint32_t *dpi)
 	const char *s = getenv("LIBEROXS_SCREEN"), *g = getenv("LIBEROXS_GUI");
 	uint32_t w = 1024, h = 768, rw = 0, rh = 0, d = 1, mw = 0, mh = 0;
 	char end;
-	full = s && !strcmp(s, "full");
+	apart = getenv("LIBEROXS_WINDOWS") && atoi(getenv("LIBEROXS_WINDOWS"));
+	full = !apart && s && !strcmp(s, "full");
 	int room = !(g && !strcmp(g, "headless")) && mac_room(&rw, &rh, &d, &mw, &mh);
 	if (s && *s && !full) {
 		if (sscanf(s, "%ux%u%c", &w, &h, &end) != 2 || w < 800 || h < 600 || w > MOST_W || h > MOST_H) {
 			fprintf(stderr, "liberoxs: LIBEROXS_SCREEN is WIDTHxHEIGHT, from 800x600 to %dx%d, or full; not \"%s\"\n", MOST_W, MOST_H, s);
 			exit(2);
 		}
-	} else if (room && full) {
+	} else if (room && (full || apart)) {
 		if (rw >= 800 && rh >= 600) { w = rw; h = rh; }
 	} else if (room) {
 		for (unsigned i = 0; i < sizeof usual / sizeof *usual; i++)
@@ -634,7 +646,7 @@ static void start_window(void)
 	fcntl(fd, F_SETFD, 0);	/* both kept across the launch (shm_open sets close-on-exec) */
 	fcntl(sv[1], F_SETFD, 0);
 	fcntl(sv[0], F_SETFD, FD_CLOEXEC);
-	char *argv[] = { viewer, a1, a2, a3, a4, full ? "full" : NULL, NULL };
+	char *argv[] = { viewer, a1, a2, a3, a4, full ? "full" : apart ? "windows" : NULL, NULL };
 	pid_t pid;
 	if (posix_spawn(&pid, viewer, NULL, NULL, argv, environ)) { perror(viewer); return; }
 	close(sv[1]);
@@ -744,6 +756,7 @@ void kscreen_init(void *pixels, uint32_t width, uint32_t height, size_t bytes)
 	screen = pixels;
 	screen_w = width;
 	screen_h = height;
+	if (apart) { uint32_t on = 1; to_windows(AGENT_WINDOWS, &on, 4); }
 	if (!(g && !strcmp(g, "headless"))) start_window();
 	/* Ctrl-C, or kill: the same as closing the window (set after the viewer started: it ends at once) */
 	static const int ends[] = { SIGINT, SIGTERM, SIGHUP };

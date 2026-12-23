@@ -45,6 +45,8 @@ NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTE
 #define AGENT_TERMINAL 11
 #define AGENT_RUN     12
 #define AGENT_WANT    13
+#define AGENT_WINDOWS 14
+#define AGENT_FRONT   15
 
 #define PIECE 65536
 
@@ -774,6 +776,9 @@ static void ShutDown(void)
     ExitWindowsEx(EWX_POWEROFF, SHTDN_REASON_FLAG_PLANNED);
 }
 
+static void StartTelling(void);
+static void ToFront(HWND window);
+
 static void FromMac(void)
 {
     ULONG kind;
@@ -818,12 +823,98 @@ static void FromMac(void)
             case AGENT_WANT:
                 MacWantsFiles();
                 break;
+            case AGENT_WINDOWS:
+                StartTelling();
+                break;
+            case AGENT_FRONT:
+                ToFront(ULongToHandle(*(DWORD *)message));
+                break;
             case AGENT_SHUTDOWN:
                 ShutDown();
                 break;
         }
         HeapFree(GetProcessHeap(), 0, message);
     }
+}
+
+/* ---- a window of the Mac's for each of Windows' ---- */
+
+typedef struct    /* host/kagent.h, struct agent_window */
+{
+    DWORD Number;
+    LONG X, Y, Width, Height;
+    DWORD Is;
+    WCHAR Title[64];
+} SEEN;
+#define SEEN_MOST 128
+
+static BOOL Telling, Changed;
+static SEEN Now[SEEN_MOST], Told[SEEN_MOST];
+static UINT NowCount, ToldCount = ~0u;
+
+static BOOL CALLBACK See(HWND window, LPARAM front)
+{
+    SEEN *seen = &Now[NowCount];
+    LONG style = GetWindowLongW(window, GWL_STYLE), more = GetWindowLongW(window, GWL_EXSTYLE);
+    BOOL iconic = IsIconic(window);
+    RECT place;
+
+    if (NowCount == SEEN_MOST)
+        return FALSE;
+    if (!IsWindowVisible(window) || !GetWindowRect(window, &place) || IsRectEmpty(&place) || window == GetShellWindow())
+        return TRUE;
+    ZeroMemory(seen, sizeof(*seen));
+    seen->Number = HandleToULong(window);
+    seen->X = place.left;
+    seen->Y = place.top;
+    seen->Width = place.right - place.left;
+    seen->Height = place.bottom - place.top;
+    if (window == (HWND)front)
+        seen->Is |= 1;
+    else if ((more & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) || ((style & WS_POPUP) && (style & WS_CAPTION) != WS_CAPTION))
+        seen->Is |= 2;
+    if (iconic)
+        seen->Is |= 4;
+    InternalGetWindowText(window, seen->Title, ARRAYSIZE(seen->Title));
+    NowCount++;
+    return TRUE;
+}
+
+static void TellWindows(void)
+{
+    Changed = FALSE;
+    NowCount = 0;
+    EnumWindows(See, (LPARAM)GetForegroundWindow());
+    if (NowCount == ToldCount && !memcmp(Now, Told, NowCount * sizeof(SEEN)))
+        return;
+    Give(AGENT_WINDOWS, Now, NowCount * sizeof(SEEN));
+    CopyMemory(Told, Now, NowCount * sizeof(SEEN));
+    ToldCount = NowCount;
+}
+
+static void CALLBACK SomethingChanged(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object, LONG child, DWORD thread, DWORD time)
+{
+    if (window && object == OBJID_WINDOW)
+        Changed = TRUE;
+}
+
+static void StartTelling(void)
+{
+    if (!Telling)
+    {
+        Telling = TRUE;
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, NULL, SomethingChanged, 0, 0, WINEVENT_OUTOFCONTEXT);
+        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_NAMECHANGE, NULL, SomethingChanged, 0, 0, WINEVENT_OUTOFCONTEXT);
+    }
+    ToldCount = ~0u;
+    Changed = TRUE;
+}
+
+static void ToFront(HWND window)
+{
+    if (IsIconic(window))
+        ShowWindowAsync(window, SW_RESTORE);
+    SetForegroundWindow(window);
 }
 
 static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -1004,6 +1095,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, in
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+        if (Changed)
+            TellWindows();
     }
     return (int)code;
 }
