@@ -379,6 +379,11 @@ static NSSize room(void)
 }
 
 static NSString *app_name(void) { return @"liberoxs"; }
+static NSString *title(void)	/* with the environment's name (tools/liberoxs --env) */
+{
+	const char *n = getenv("LIBEROXS_NAME");
+	return n && *n ? [NSString stringWithFormat:@"%s - liberoxs", n] : app_name();
+}
 
 @implementation Viewer
 - (void)menus
@@ -409,7 +414,7 @@ static NSString *app_name(void) { return @"liberoxs"; }
 	self.window = [[NSWindow alloc] initWithContentRect:frame
 		styleMask:STYLE
 		backing:NSBackingStoreBuffered defer:NO];
-	self.window.title = app_name();
+	self.window.title = title();
 	self.window.delegate = self;
 	self.window.contentAspectRatio = NSMakeSize(width, height);
 	self.window.contentMinSize = NSMakeSize(width / density / 4, height / density / 4);
@@ -570,12 +575,12 @@ static int32_t asked_w, asked_h;
 	(void)w;
 	if (self.closing || !self.follows) return YES;
 	self.closing = YES;
-	self.window.title = [app_name() stringByAppendingString:@" (shutting down; close again to stop now)"];
+	self.window.title = [title() stringByAppendingString:@" (shutting down; close again to stop now)"];
 	send_event((input_event){ .kind = 3 });
 	/* the user may have answered Cancel */
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
 		self.closing = NO;
-		self.window.title = app_name();
+		self.window.title = title();
 	});
 	return NO;
 }

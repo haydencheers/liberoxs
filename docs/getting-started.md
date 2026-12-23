@@ -84,6 +84,10 @@ disk, `ninja liberntimg`, then one of:
   if anything goes wrong your disk is as it was. The disk from before stays as
   `build/disk.img.before-update` until the next update that changes something; delete
   it when all is well. New default settings in a build do not reach an updated disk.
+- `tools/liberoxs --env NAME …` uses another Windows, kept apart from the first: its own disk in
+  `build/envs/NAME`, made when first used. Everything here works with it, `--update` too. `--env NEW --from OTHER`
+  makes one as a copy (`default` is the one without `--env`; the copied one must be closed), `--envs` lists them,
+  and `--env NAME --remove` puts one into the Mac's Trash.
 - `tools/liberoxs --fresh` starts from the new image. **It erases Windows' disk**: the
   programs you installed, the accounts and the files on it.
 

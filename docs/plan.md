@@ -778,8 +778,16 @@ Also: a terminal's new size now reaches Windows (it was read only at the start);
 (as Ctrl+Z; `sort` waited for ever before); `--fresh` refuses while Windows runs (the check tried, the refusal itself not).
 As a whole: 72 starts of 72, Intel 0 failures, `kernel32_apitest` 321 of 330 clean, two minutes of soak without an error.
 
-Next: environments by name (`--env NAME`): a disk each, in a folder of its own; list, make, remove. Then the user in a terminal without a desktop.
+Next: the user in a terminal without a desktop.
 Known: an idle Windows takes about 18% of one Mac processor (measured 24 Dec, terminal and desktop alike); worth a look.
+
+### 24 Dec 2026: environments by name
+
+Done [V], all in `tools/liberoxs`: `--env NAME`, `--from`, `--envs`, `--remove`; how in `getting-started.md`. Tried: a file written in one is
+not in another and is in a copy; two desktops at once, a terminal joining each and reaching the right one; refusals for a bad name, a copy over
+an existing one, and copying, removing, updating, compacting or erasing one that runs. The window's title has the name (built, not looked at).
+Apart are the disk and Windows' memory. Shared by all: the Mac's clipboard while a window is open, folders given with `--share`, and the Mac's network.
+All have the same computer name, `LBRNT`. Each running one takes up to 2 GB of the Mac's memory (`LIBEROXS_RAM`).
 
 ## R1: the kernel starts in a macOS process
 

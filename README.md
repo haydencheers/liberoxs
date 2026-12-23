@@ -35,6 +35,8 @@ system drive](docs/first-desktop.png)
   ([docs/performance.md](docs/performance.md)).
 - `cmd.exe` and command-line programs run in your Mac terminal, which is their
   console.
+- Separate environments: `--env NAME` is a Windows with its own disk, programs and accounts. Several can run at
+  the same time, each with one desktop and up to 15 more terminals.
 - Several terminals can use one running Windows: run `tools/liberoxs` again in another. Each has a
   console of its own, and with the desktop open it is the desktop's user. Joining takes a moment, not a start.
 - The desktop runs in a Mac window, with the keyboard and mouse: a real logon
@@ -104,6 +106,8 @@ tools/liberoxs --screen full --desktop   # the whole Mac screen; or a size, such
 tools/liberoxs --pwsh            # PowerShell 7 (unpacked in build/pwsh)
 tools/liberoxs --update          # newer Windows files on your disk; the rest stays
 tools/liberoxs --compact         # give the room of deleted files back to the Mac
+tools/liberoxs --env work --desktop   # another, separate Windows, made when first used
+tools/liberoxs --envs            # the ones there are
 tools/liberoxs --fresh           # start again from the built disk image: erases your disk
 ```
 
