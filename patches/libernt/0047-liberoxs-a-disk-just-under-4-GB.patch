@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Wed, 23 Dec 2026 18:29:15 +1100
+Subject: [PATCH] liberoxs: a disk just under 4 GB
+
+---
+ image/images.cmake | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/image/images.cmake b/image/images.cmake
+index f4d89aa5..beb3ea97 100644
+--- a/image/images.cmake
++++ b/image/images.cmake
+@@ -482,7 +482,8 @@ endif()
+ if(LIBEROXS)
+     # liberoxs: room for programs such as PowerShell (about 280 MiB); the
+     # disk is a file the Mac fills in only where it is written
+-    set(_preinstall_default_size_mb 3072)
++    # Just under 4 GiB: files further in were read wrongly (docs/upstream-bugs.md)
++    set(_preinstall_default_size_mb 4160)
+ else()
+     set(_preinstall_default_size_mb 1536)
+ endif()

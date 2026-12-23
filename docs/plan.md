@@ -538,6 +538,20 @@ tools/liberoxs cmd /c dir X:\        one command; exits with its exit code
    obstacle: its kernel is built for several processors (`CONFIG_SMP`).
    Found on the way and fixed: an idle Windows polled for 0.1 ms before each sleep
    (patch 0043). While a 1080p video plays, `kstart` went from 49% to 28% of a core.
+0. **Next session (Hayden, 23 Dec 2026, evening):**
+   - **A real virtual disk instead of the RAM disk.** The RAM disk was the quickest way to a first start: the
+     kernel's own driver, no new one. The Mac file is mapped into Windows' memory, so changes are kept, but Windows sees memory. Costs: the
+     disk takes Windows' physical addresses; start-up grows with it (0.25 s more for 20 GB, 0.11 s for 12 GB [V]);
+     nothing past 4 GB is read right (`upstream-bugs.md`); the drive is `X:`. Instead a small disk driver that asks the host to
+     read and write, like the other host devices, on a sparse file of 64 GB or more. Early start (the registry, boot drivers) already
+     comes from the host. Decide the format (raw and sparse is the simplest) and what `--update` does with old disks.
+   - **`C:` as the system drive**, with it: `X:` is the RAM disk driver's built-in letter (`ramdisk.c`, `L'X'`). Several
+     of the failing Windows API tests want `C:`. Existing disks have `X:` in their registry.
+   - **Firefox uses a whole CPU and lags on Hayden's desktop**; `firefox` and `dwm` take nearly all of it. Not measured yet. First ask:
+     does it happen with two processors (after `--update`), and with which page?
+   - **A larger desktop.**
+   - The waiting Windows for `--core` (below), if wanted.
+   For now a new disk is 4 GB with 2.8 GB free (3 GB with 1.8 before); filled with 2.6 GB and compared, all right [V].
 0. **Several processors: Hayden's priority (23 Dec 2026).** Two are the default since the same evening.
    What helps: LiberNT is built for several (`CONFIG_SMP`), and finds the current one
    through one global (`KeArm64CurrentPcr`).

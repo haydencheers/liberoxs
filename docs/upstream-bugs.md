@@ -265,3 +265,17 @@ programs have to allow for anyway.
 
 **How to see it.** `tests/soak/jit.c`, built for 32-bit Intel: 2 of 3 runs were stuck before the change, none of
 5 after it.
+
+## LiberNT (or our use of it): files past 4 GB on a RAM disk are read wrongly
+
+**Project:** not known yet: LiberNT's RAM disk driver, its NTFS driver, or liberoxs. **Found:** 23 Dec 2026, making
+the disk larger. **Confirmed upstream:** no.
+
+**What goes wrong.** With a 12 or 20 GB disk Windows stops at its first program: "Verification of a
+KnownDLL failed", for `SysWOW64\wldap32.dll`. In the 12 GB image that file is right, and lies 4.5 GB into the disk.
+
+**The cause.** Not found. It looks like an offset cut to 32 bits. The amount of memory is not it: a 3 GB disk with 12 GB of memory starts.
+
+**What we do.** The disk is just under 4 GB, until a real virtual disk replaces the RAM disk (`plan.md`).
+
+**How to see it.** Set `PREINSTALL_IMAGE_SIZE_MB` to 12288 and build `liberntimg`.
