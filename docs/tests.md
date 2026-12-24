@@ -7,13 +7,18 @@ Run 24 Dec 2026: every test of every `*_apitest.exe` (235 programs, 4,105 tests)
 |---|---|
 | Passed on liberoxs, first run | 3,851 |
 | Did not pass, first run | 254 |
-| Fixed since, all four of which had stopped Windows (below) | 4 |
-| Pass on plain LiberNT, so **ours** | 66 |
-| The rest: fail on plain LiberNT too, wholly or partly | 184 |
+| Fixed since: four that stopped Windows (below) | 4 |
+| Not passing after that and a second run of the main suites (a few pass one run and not the next) | 253 |
+| Of those, **pass when File Explorer is running** first, as in a desktop | 38 |
+| Still not passing | 215 |
+| Of those, pass on plain LiberNT, so **ours** | 41 |
 
-Read it with care: the two runs do not differ only in liberoxs. In QEMU the tests ran during setup, with no GPU; here they
-ran from a folder shared as `M:`. Some of the list below is hardware that liberoxs does not have (ACPI and PCI devices, USB,
-firmware, the registers a kernel in a Mac process cannot read).
+The first run had no desktop. The shell's file change notices, among others, are served by File Explorer, so those tests
+could not pass; that was the way of running them, not a fault.
+
+The comparison with plain LiberNT is rough: in QEMU the tests ran during setup, with no GPU; on liberoxs from a folder
+shared as `M:`. Some of the list below is hardware that liberoxs does not have (ACPI and PCI devices, USB, firmware,
+the registers a kernel in a Mac process cannot read). The rest has not been looked into.
 
 ## What stopped Windows, and is fixed (24 Dec 2026)
 
@@ -30,33 +35,27 @@ The page file itself works: a program used 3 GB on a 2 GB Windows and read all o
 | Program | Tests |
 |---|---|
 | `advapi32` | ServiceNetwork |
-| `comctl32` | StatusBarHeight |
 | `crypt32` | SystemStoreLowIntegrity |
-| `ddraw` | PrimaryBltLatency (stops Windows or hangs) |
+| `ddraw` | PrimaryBltLatency (hangs) |
 | `explorer` | StartSearchCommand |
 | `fltlib` | FilterCreate |
-| `httpapi` | chunked |
 | `iphlpapi` | GetExtendedTcpTable |
 | `kernel32` | ConsoleCharInput, ConsoleVirtualTerminal, DeviceIoControl, FindFiles, ProcessorFeatures, SystemFirmwareAcpi, SystemImageCatalog, dosdev |
 | `libernt` | setupfont |
-| `lnttheme` | lntscrim, lntsettings |
 | `ntdll` | BootLog, ImageRelocation, NtAllocateVirtualMemoryReset, NtQuerySystemEnvironmentValue, NtQuerySystemInformation, NtSystemInformation, SystemTimeAtBoot |
-| `opengl32` | wgl_front_facing, wgl_quiet_init, wgl_render (stops Windows or hangs), wgl_streaming (stops Windows or hangs) |
+| `opengl32` | wgl_front_facing, wgl_quiet_init, wgl_render (hangs), wgl_streaming (hangs) |
 | `psapi` | QueryWorkingSetEx |
 | `sandbox` | AppContainer |
 | `setupapi` | AcpiDeviceCapabilities, DisableableParents, HostBridgeStart, PciDeviceIds, ProcessorDeviceIds |
-| `shell32` | FolderOpenNewWindow, FolderViewDuplicateItems, SHChangeNotify, SHChangeNotifyBroker, SHChangeNotifyLocalized, SHChangeNotifyShortPath, SHChangeNotifyWatch |
 | `shlwapi` | PathFindOnPath |
-| `systemsettings` | EaseOfAccessLink, SettingsControls |
-| `tcpip` | fragment_order, fragment_reassembly |
 | `usbclass` | Devices |
 | `usbhub` | HcdClientIoctls |
-| `user32` | AttachThreadInput, CloseWindow, ImeWindowZOrder, IsTopLevelWindow, RegisterHotKey, SetWindowPosOwnerTree, ShellHookShowActive, WindowPosInsertAfter, WndProc, desktop |
-| `virtdisk` | ShellMount, UdfBridge, VirtDiskHost |
+| `user32` | AttachThreadInput, RegisterHotKey, desktop |
 | `win32u` | NtGdiDeleteObjectApp |
 | `winrt` | DateTimeFormatting |
 
 ## How to run it again
 
-The runners are in `build/apt/` (not in the repository): `run.py` on liberoxs, `q/qemu.py` on plain LiberNT. They need
+The runners are in `build/apt/` (not in the repository): `run.py` on liberoxs, `shell.py` again with a desktop,
+`q/qemu.py` on plain LiberNT. They need
 a build with `ENABLE_ROSTESTS=TRUE`; turn it off again afterwards.
