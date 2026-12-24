@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Thu, 24 Dec 2026 21:10:10 +1100
+Subject: [PATCH] liberoxs: a very large bitmap no longer takes all of memory
+
+EngAllocSectionMem touched every page of a new section, so that drawing does
+not find them one at a time. A program may ask for a bitmap of gigabytes and
+never touch it (gdi32_apitest CreateBitmap does): that used up Windows' memory
+and stopped it. Only do it up to 128 MiB.
+---
+ subsystems/win/win32k/gdi/eng/mapping.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/subsystems/win/win32k/gdi/eng/mapping.c b/subsystems/win/win32k/gdi/eng/mapping.c
+index e8a876bf..9d58eaa0 100644
+--- a/subsystems/win/win32k/gdi/eng/mapping.c
++++ b/subsystems/win/win32k/gdi/eng/mapping.c
+@@ -322,7 +322,11 @@ EngAllocSectionMem(
+ 
+ #ifdef LIBEROXS
+     /* have every page now: drawing would find them one at a time, and the host
+-     * does each access to a group by itself until its last page is there */
++     * does each access to a group by itself until its last page is there. Only
++     * for sizes that are drawn on (a 5K screen is 59 MiB): a program may ask for
++     * a bitmap as large as all of memory and never touch it, and having every
++     * page of that one stops Windows */
++    if (cjSize <= 128 * 1024 * 1024)
+     {
+         SIZE_T cjOffset;
+ 
