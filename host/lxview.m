@@ -54,7 +54,8 @@ static int memory_fd;
 static int hub;			/* apart: this one only starts the programs' apps */
 static uint32_t mine;		/* apart: the program whose app this is */
 static int mine_known;		/* started from the Dock: it has its program now */
-static NSRect area;		/* where Windows' screen is on the Mac's then */
+static NSRect area;		/* where Windows' main screen is on the Mac's then */
+static struct { int32_t x, y, w, h; } whole;	/* all of Windows' monitors, in its pixels, once it has the Mac's screens; w 0: only the main one */
 
 typedef struct { uint16_t kind, flags, code, buttons; int32_t x, y; int16_t wheel; uint16_t reserved; } input_event;
 
@@ -287,6 +288,17 @@ static CGImageRef picture_now(void)
 	return image;
 }
 
+/* a place on Windows' desktop as its input takes it: win32k makes x * size >> 16 of it */
+static void put_pixel(input_event *e, double x, double y)
+{
+	double w = whole.w ? whole.w : width, h = whole.w ? whole.h : height;
+	if (whole.w) e->flags |= 2;	/* MOUSE_VIRTUAL_DESKTOP: over all monitors */
+	x = MAX(0, MIN(w - 1, floor(x) - whole.x));
+	y = MAX(0, MIN(h - 1, floor(y) - whole.y));
+	e->x = (int32_t)MIN(65535, ceil(x * 65536 / w));
+	e->y = (int32_t)MIN(65535, ceil(y * 65536 / h));
+}
+
 @interface ScreenView : NSView
 @property (strong) NSCursor *pointer;
 @property NSRect piece;		/* apart: the part of the screen it shows, in Windows' pixels */
@@ -342,7 +354,7 @@ static CGImageRef picture_now(void)
 {
 	NSRect r = self.picture;
 	double fx = (p.x - r.origin.x) / r.size.width, fy = (p.y - r.origin.y) / r.size.height;
-	if (apart) { fx = (self.piece.origin.x + p.x * density) / width; fy = (self.piece.origin.y + p.y * density) / height; }
+	if (apart) { put_pixel(e, self.piece.origin.x + p.x * density, self.piece.origin.y + p.y * density); return; }
 	e->x = (int32_t)(MAX(0, MIN(1, fx)) * 65535);
 	e->y = (int32_t)(MAX(0, MIN(1, fy)) * 65535);
 }
@@ -350,8 +362,7 @@ static CGImageRef picture_now(void)
 {
 	if (apart && event.window) {	/* the window may be moving with the pointer: only the place on the screen counts */
 		NSPoint p = NSEvent.mouseLocation;
-		e->x = (int32_t)(MAX(0, MIN(1, (p.x - area.origin.x) * density / width)) * 65535);
-		e->y = (int32_t)(MAX(0, MIN(1, (NSMaxY(area) - p.y) * density / height)) * 65535);
+		put_pixel(e, (p.x - area.origin.x) * density, (NSMaxY(area) - p.y) * density);
 		return;
 	}
 	[self put:[self convertPoint:event.locationInWindow fromView:nil] into:e];
@@ -709,6 +720,12 @@ static void open_link(NSData *d)
 	if ([@[ @"http", @"https" ] containsObject:u.scheme.lowercaseString ?: @""]) [NSWorkspace.sharedWorkspace openURL:u];
 }
 
+static void take_place(const struct agent_place *p)
+{
+	area.origin = NSMakePoint(p->left, p->top - area.size.height);
+	whole.x = p->x; whole.y = p->y; whole.w = p->w; whole.h = p->h;
+}
+
 @interface Viewer : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (strong) NSWindow *window;
 @property (strong) ScreenView *view;
@@ -838,6 +855,7 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 		[self askSize];
 	} else if (type == VIEW_POINTER) [self pointer:d];
 	else if (type == AGENT_WINDOWS && apart) [self.pieces take:d];
+	else if (type == VIEW_PLACE && d.length == sizeof(struct agent_place)) take_place(d.bytes);
 	else if (type == VIEW_YIELD && d.length == 4) {
 		NSRunningApplication *other = [NSRunningApplication runningApplicationWithProcessIdentifier:*(const pid_t *)d.bytes];
 		if (other) [NSApp yieldActivationToApplication:other];
@@ -912,6 +930,10 @@ static int32_t asked_w, asked_h;
 					CGImageRef i = (__bridge CGImageRef)v.layer.contents;
 					if (i) [[[[NSBitmapImageRep alloc] initWithCGImage:i] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%@/%x.png", w[2], key.unsignedIntValue] atomically:NO];
 				}
+			}
+			else if ([w[1] isEqual:@"click"] && w.count == 4 && apart) {	/* at X Y in its window, in points */
+				ScreenView *v = (ScreenView *)self.pieces.all.objectEnumerator.nextObject.contentView;
+				for (uint16_t b = 0; b < 3; b++) [v move:NSMakePoint(w[2].doubleValue, w[3].doubleValue) buttons:b];	/* there, down, up */
 			}
 			else if ([w[1] isEqual:@"restore"]) { for (Piece *p in self.pieces.all.objectEnumerator) if (p.miniaturized) [p deminiaturize:nil]; }	/* as from the Dock */
 			else if ([w[1] isEqual:@"minimise"]) [NSApp.keyWindow miniaturize:nil];
@@ -1347,6 +1369,9 @@ static BOOL take_screen(int fd, size_t bytes, double left, double top)
 @property (strong) Program *raised;		/* it comes to the front because Windows turned to it, not the user */
 @property double raised_at;
 @property (strong) Program *wanted;		/* it should be in front, once it has a window */
+@property CGDirectDisplayID main;		/* the Mac's screen that is Windows' main one */
+@property NSRect next;				/* its room, once Windows has taken the screens */
+@property (strong) NSData *asked, *place;	/* the screens told last; struct agent_place */
 @end
 @implementation Hub
 - (void)applicationDidFinishLaunching:(NSNotification *)note
@@ -1354,6 +1379,7 @@ static BOOL take_screen(int fd, size_t bytes, double left, double top)
 	(void)note;
 	NSRect v = NSScreen.mainScreen.visibleFrame;
 	area = NSMakeRect(v.origin.x, NSMaxY(v) - height / density, width / density, height / density);
+	self.main = [NSScreen.mainScreen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
 	[NSApp activateIgnoringOtherApps:YES];
 	self.programs = [NSMutableDictionary new];
 	self.in = [NSMutableData new];
@@ -1369,15 +1395,68 @@ static BOOL take_screen(int fd, size_t bytes, double left, double top)
 	if (getenv("LIBEROXS_VIEW_SCRIPT")) script(@(getenv("LIBEROXS_VIEW_SCRIPT")), ^(NSString *one) {
 		for (Program *p in self.programs.objectEnumerator) [p send:VIEW_SCRIPT data:[one dataUsingEncoding:NSUTF8StringEncoding]];
 	});
+	[self tellScreens];
 	send_layout();
 	[NSDistributedNotificationCenter.defaultCenter addObserverForName:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged
 		object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; send_layout(); }];
+}
+
+/* the Mac's screens, for Windows: each one's room beside the menu bar and the Dock. The main one stays the same while it is there */
+- (void)tellScreens
+{
+	struct agent_screens s = { 0 };
+	NSScreen *main;
+	for (NSScreen *one in NSScreen.screens) if ([one.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == self.main) main = one;
+	if (!main) main = NSScreen.screens.firstObject;
+	if (!main) return;	/* all are off */
+	self.main = [main.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+	NSRect m = main.visibleFrame;
+	NSMutableArray<NSScreen *> *all = [NSScreen.screens mutableCopy];
+	[all removeObject:main];
+	[all insertObject:main atIndex:0];
+	for (NSScreen *one in all) {
+		if (s.count == 16) break;
+		NSRect v = one.visibleFrame;
+		s.screen[s.count].id = [one.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+		s.screen[s.count].left = (int32_t)round((v.origin.x - m.origin.x) * density);
+		s.screen[s.count].top = (int32_t)round((NSMaxY(m) - NSMaxY(v)) * density);
+		s.screen[s.count].right = s.screen[s.count].left + (int32_t)(v.size.width * density);
+		s.screen[s.count].bottom = s.screen[s.count].top + (int32_t)(v.size.height * density);
+		s.count++;
+	}
+	NSData *d = [NSData dataWithBytes:&s length:sizeof s];
+	if ([d isEqual:self.asked] && NSEqualRects(m, self.next)) return;
+	self.asked = d;
+	self.next = m;
+	send_message(AGENT_SCREENS, d);
+}
+- (void)applicationDidChangeScreenParameters:(NSNotification *)note
+{
+	(void)note;	/* several come for one change */
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(tellScreens) object:nil];
+	[self performSelector:@selector(tellScreens) withObject:nil afterDelay:0.5];
+}
+- (void)takeScreens:(NSData *)d
+{
+	const struct agent_screens *s = d.bytes;
+	if (d.length != sizeof *s || ![d isEqual:self.asked]) return;	/* newer ones are on their way */
+	int32_t l = 0, t = 0, r = 0, b = 0;
+	for (uint32_t i = 0; i < s->count && i < 16; i++) {
+		l = MIN(l, s->screen[i].left); t = MIN(t, s->screen[i].top);
+		r = MAX(r, s->screen[i].right); b = MAX(b, s->screen[i].bottom);
+	}
+	struct agent_place p = { self.next.origin.x, NSMaxY(self.next), l, t, r - l, b - t };
+	take_place(&p);
+	self.place = [NSData dataWithBytes:&p length:sizeof p];
+	if (getenv("LIBEROXS_VIEW_SCRIPT")) fprintf(stderr, "lxview: Windows has the Mac's %u screens: %d,%d %dx%d\n", s->count, l, t, r - l, b - t);
+	for (Program *o in self.programs.objectEnumerator) [o send:VIEW_PLACE data:self.place];
 }
 
 - (void)message:(uint32_t)type data:(NSData *)d
 {
 	if (type == AGENT_TEXT || type == AGENT_PICTURE || type == AGENT_FILES) to_board(type, d);
 	else if (type == AGENT_LINK) open_link(d);
+	else if (type == AGENT_SCREENS) [self takeScreens:d];
 	else if (type == VIEW_POINTER) {
 		self.pointer = d;
 		for (Program *p in self.programs.objectEnumerator) [p send:type data:d];
@@ -1505,6 +1584,7 @@ static BOOL take_screen(int fd, size_t bytes, double left, double top)
 	dispatch_resume(from);
 	p.from = from;
 	if (self.pointer) [p send:VIEW_POINTER data:self.pointer];
+	if (self.place) [p send:VIEW_PLACE data:self.place];
 }
 
 - (void)end:(Program *)p
@@ -1611,7 +1691,9 @@ int main(int argc, char **argv)
 			NSSize s = room();
 			double w = 0, h = 0;
 			for (NSScreen *one in NSScreen.screens) { w = MAX(w, one.frame.size.width); h = MAX(h, one.frame.size.height); }
-			printf("%d %d %d %d %d\n", (int)s.width, (int)s.height, (int)round(NSScreen.mainScreen.backingScaleFactor), (int)w, (int)h);
+			NSRect all = NSZeroRect;
+			for (NSScreen *one in NSScreen.screens) all = NSUnionRect(all, one.visibleFrame);
+			printf("%d %d %d %d %d %d %d\n", (int)s.width, (int)s.height, (int)round(NSScreen.mainScreen.backingScaleFactor), (int)w, (int)h, (int)all.size.width, (int)all.size.height);
 		}
 		return 0;
 	}

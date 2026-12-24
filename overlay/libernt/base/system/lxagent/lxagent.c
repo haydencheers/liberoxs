@@ -21,6 +21,7 @@
 #include <winver.h>
 #include <winternl.h>
 #include <libernt/dwmframe.h>
+#include <libernt/lxscreens.h>
 #include "../lxcon/lxlogon.h"
 
 NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes);
@@ -54,6 +55,7 @@ NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTE
 #define AGENT_PROGRAM 16
 #define AGENT_CLOSE   17
 #define AGENT_SMALL   18
+#define AGENT_SCREENS 19
 
 #define PIECE 65536
 
@@ -809,6 +811,8 @@ static void ShutDown(void)
 }
 
 static void StartTelling(void);
+static void UseScreens(void);
+static LX_SCREENS Screens;
 static BOOL Telling;
 static void ToFront(const DWORD *numbers, SIZE_T count);
 static void CloseProgram(DWORD number);
@@ -834,6 +838,10 @@ static void FromMac(void)
                 WantHeight = ((DWORD *)message)[1];
                 SizeTries = 0;
                 SetSize();
+                break;
+            case AGENT_SCREENS:
+                CopyMemory(&Screens, message, min(bytes, sizeof(Screens)));
+                UseScreens();
                 break;
             case AGENT_LAYOUT:
                 UseLayout(*(DWORD *)message);
@@ -1027,12 +1035,14 @@ static DWORD ProgramOf(HWND window)
 
 static BOOL CALLBACK See(HWND window, LPARAM front)
 {
-    RECT screen = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) }, common;
+    RECT screen = { GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN) }, common;    /* all of them */
     SEEN *seen = &Now[NowCount];
     LONG style = GetWindowLongW(window, GWL_STYLE), more = GetWindowLongW(window, GWL_EXSTYLE);
     BOOL iconic = IsIconic(window);
     RECT place;
 
+    screen.right = screen.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    screen.bottom = screen.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
     if (NowCount == SEEN_MOST)
         return FALSE;
     if (!IsWindowVisible(window) || !GetWindowRect(window, &place) || IsRectEmpty(&place) || window == GetShellWindow())
@@ -1183,6 +1193,9 @@ static BOOL GivePixels(const DWM_WIN *w, const RECTL *shapes)
     return TRUE;
 }
 
+static volatile BOOL Attached;
+#define WM_ATTACHED (WM_APP + 9)
+
 static DWORD WINAPI Pictures(LPVOID unused)
 {
     static __declspec(align(4096)) ULONG there[DWM_MAX_WINDOWS];
@@ -1196,6 +1209,8 @@ static DWORD WINAPI Pictures(LPVOID unused)
     /* the answer of an old kernel: the Mac cuts the windows out of the screen then */
     if (!buffer || (LONG)NtUserCallOneParam((DWORD_PTR)&attach, DWM_ROUTINE_ATTACH) < 0)
         return 1;
+    Attached = TRUE;
+    PostMessageW(Window, WM_ATTACHED, 0, 0);
     for (;;)
     {
         const DWM_WIN *windows;
@@ -1247,6 +1262,18 @@ static DWORD WINAPI Pictures(LPVOID unused)
             again = TRUE;    /* some of the change may have been put off */
         }
     }
+}
+
+
+/* the Mac's screens as Windows' monitors. Only when windows have pixels of their own: the one display is no larger than the
+ * main screen. The host hears that it is so: from then on places are on all of them. An older Windows never says so. */
+static void UseScreens(void)
+{
+    if (!Attached || !Screens.Count || (LONG)NtUserCallOneParam((DWORD_PTR)&Screens, LX_ROUTINE_SCREENS) < 0)
+        return;
+    Give(AGENT_SCREENS, &Screens, sizeof(Screens));
+    ToldCount = ~0u;
+    Changed = TRUE;
 }
 
 static void StartTelling(void)
@@ -1303,6 +1330,11 @@ static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPAR
     if (message == WM_COPIED)
     {
         Copied((JOB *)lParam);
+        return 0;
+    }
+    if (message == WM_ATTACHED)
+    {
+        UseScreens();
         return 0;
     }
     if (message == WM_TIMER && wParam == TIMER_SIZE)

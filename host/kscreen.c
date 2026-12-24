@@ -38,6 +38,7 @@ static uint32_t screen_w, screen_h;
 
 static size_t screen_bytes;	/* of that memory: for the largest size */
 static uint32_t most_w, most_h;	/* the largest screen of this run */
+static uint32_t picture_w, picture_h;	/* and the largest window with pixels of its own: over all the screens */
 static uint32_t want_w, want_h;	/* what lxagent asks the driver for */
 static pthread_mutex_t size_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -109,8 +110,8 @@ int64_t kscreen_left(uint64_t va, uint32_t count)
 static void place_pictures(void)
 {
 	if (!apart) return;
-	picture_row = ((size_t)most_w + 128) * 4;
-	picture_bytes = (PICTURE_HEAD + picture_row * (most_h + 128) + 65535) & ~(size_t)65535;
+	picture_row = ((size_t)picture_w + 128) * 4;
+	picture_bytes = (PICTURE_HEAD + picture_row * (picture_h + 128) + 65535) & ~(size_t)65535;
 	pictures_at = (HEADER + screen_bytes + 65535) & ~(size_t)65535;
 }
 
@@ -291,12 +292,13 @@ static int send_all(const void *p, size_t n)
 }
 
 /* what an lxagent that starts later still needs: the Mac's clipboard, the window's size, the keyboard's layout */
-static struct { uint32_t type; uint8_t *data; size_t bytes; } later[4];
+static struct { uint32_t type; uint8_t *data; size_t bytes; } later[5];
 static pthread_mutex_t later_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static int all_x, all_y, all_w, all_h;	/* for LIBEROXS_SCRIPT: Windows' desktop over all its screens */
 static void to_windows(uint32_t type, const void *data, size_t bytes)
 {
-	int slot = type == AGENT_SCREEN ? 1 : type == AGENT_LAYOUT ? 2 : type == AGENT_WINDOWS ? 3 : type == AGENT_TEXT || type == AGENT_PICTURE || type == AGENT_FILES ? 0 : -1;
+	int slot = type == AGENT_SCREEN ? 1 : type == AGENT_LAYOUT ? 2 : type == AGENT_WINDOWS ? 3 : type == AGENT_SCREENS ? 4 : type == AGENT_TEXT || type == AGENT_PICTURE || type == AGENT_FILES ? 0 : -1;
 	pthread_mutex_lock(&later_lock);
 	if (slot > 0 || (slot == 0 && !kagent_here())) {
 		free(later[slot].data);
@@ -353,7 +355,7 @@ void kscreen_from_agent(uint32_t type, const void *data, size_t bytes)
 	if (type == AGENT_HELLO) {
 		fprintf(stderr, "lxagent: started\n");
 		pthread_mutex_lock(&later_lock);
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < 5; i++) {
 			if (later[i].data) kagent_send(later[i].type, later[i].data, later[i].bytes);
 			if (!i) { free(later[i].data); later[i].data = NULL; }
 		}
@@ -379,6 +381,18 @@ void kscreen_from_agent(uint32_t type, const void *data, size_t bytes)
 	}
 	if (sock >= 0) { to_view(type, bytes ? data : "", bytes); free(files); return; }
 	/* no window: what a test looks for */
+	if (type == AGENT_SCREENS && bytes == sizeof(struct agent_screens) && getenv("LIBEROXS_SCRIPT")) {
+		const struct agent_screens *s = data;
+		int l = 0, t = 0, r = 0, b = 0;
+		for (uint32_t i = 0; i < s->count && i < 16; i++) {
+			if (s->screen[i].left < l) l = s->screen[i].left;
+			if (s->screen[i].top < t) t = s->screen[i].top;
+			if (s->screen[i].right > r) r = s->screen[i].right;
+			if (s->screen[i].bottom > b) b = s->screen[i].bottom;
+		}
+		all_x = l; all_y = t; all_w = r - l; all_h = b - t;
+		fprintf(stderr, "screens: Windows has %u, %d,%d %dx%d\n", s->count, l, t, r - l, b - t);
+	}
 	if (type == AGENT_WINDOWS) {
 		const struct agent_window *w = data;
 		fprintf(stderr, "windows: %zu\n", bytes / sizeof *w);
@@ -612,10 +626,10 @@ static int viewer_path(char *viewer, size_t room)
 	return 1;
 }
 
-/* "lxview size" (or "size full"): the room on the Mac's screen, in points, , its pixels in a point, and the largest screen's size in points */
-static int mac_room(uint32_t *w, uint32_t *h, uint32_t *d, uint32_t *mw, uint32_t *mh)
+/* "lxview size" (or "size full"): the room on the Mac's screen, in points, , its pixels in a point, the largest screen's size and that of all of them together in points */
+static int mac_room(uint32_t *w, uint32_t *h, uint32_t *d, uint32_t *mw, uint32_t *mh, uint32_t *aw, uint32_t *ah)
 {
-	char viewer[1100], line[64] = "";
+	char viewer[1100], line[96] = "";
 	int p[2];
 	pid_t pid;
 	if (!viewer_path(viewer, sizeof viewer) || pipe(p)) return 0;
@@ -633,7 +647,7 @@ static int mac_room(uint32_t *w, uint32_t *h, uint32_t *d, uint32_t *mw, uint32_
 	while (!bad && have < sizeof line - 1 && (got = read(p[0], line + have, sizeof line - 1 - have)) > 0) have += got;
 	close(p[0]);
 	if (!bad) waitpid(pid, NULL, 0);
-	return sscanf(line, "%u %u %u %u %u", w, h, d, mw, mh) == 5;
+	return sscanf(line, "%u %u %u %u %u %u %u", w, h, d, mw, mh, aw, ah) == 7;
 }
 
 static uint32_t number(const char *name, uint32_t least, uint32_t most, uint32_t usual)
@@ -661,11 +675,11 @@ void kscreen_size(uint32_t *width, uint32_t *height, uint32_t *dpi)
 	static const uint16_t usual[][2] = { { 1920, 1200 }, { 1920, 1080 }, { 1680, 1050 }, { 1600, 900 }, { 1440, 900 },
 		{ 1360, 768 }, { 1280, 800 }, { 1280, 720 }, { 1024, 768 } };
 	const char *s = getenv("LIBEROXS_SCREEN"), *g = getenv("LIBEROXS_GUI");
-	uint32_t w = 1024, h = 768, rw = 0, rh = 0, d = 1, mw = 0, mh = 0;
+	uint32_t w = 1024, h = 768, rw = 0, rh = 0, d = 1, mw = 0, mh = 0, aw = 0, ah = 0;
 	char end;
 	apart = getenv("LIBEROXS_WINDOWS") && atoi(getenv("LIBEROXS_WINDOWS"));
 	full = !apart && s && !strcmp(s, "full");
-	int room = !(g && !strcmp(g, "headless")) && mac_room(&rw, &rh, &d, &mw, &mh);
+	int room = !(g && !strcmp(g, "headless")) && mac_room(&rw, &rh, &d, &mw, &mh, &aw, &ah);
 	if (s && *s && !full) {
 		if (sscanf(s, "%ux%u%c", &w, &h, &end) != 2 || w < 800 || h < 600 || w > MOST_W || h > MOST_H) {
 			fprintf(stderr, "liberoxs: LIBEROXS_SCREEN is WIDTHxHEIGHT, from 800x600 to %dx%d, or full; not \"%s\"\n", MOST_W, MOST_H, s);
@@ -688,6 +702,9 @@ void kscreen_size(uint32_t *width, uint32_t *height, uint32_t *dpi)
 	most_h = mh * density > MOST_H ? MOST_H : mh * density;
 	if (most_w < *width) most_w = *width;
 	if (most_h < *height) most_h = *height;
+	if (!room) { aw = 2 * most_w; ah = most_h; }	/* a test: "screens" */
+	picture_w = aw * density > 20480 ? 20480 : aw * density < most_w ? most_w : aw * density;
+	picture_h = ah * density > 11520 ? 11520 : ah * density < most_h ? most_h : ah * density;
 	*dpi = number("LIBEROXS_SCALE", 100, 500, 100 * density) * 96 / 100;
 	fprintf(stderr, "screen: %ux%u pixels, %u for each point of the Mac; Windows draws at %u%%\n", *width, *height, density, *dpi * 100 / 96);
 }
@@ -744,10 +761,14 @@ static void start_window(void)
  *   (a set-1 scan code, 0xE0xx extended) | ctrl LETTER | type TEXT | shot NAME (the screen
  *   into build/NAME.bmp) | clip TEXT, clipfile BMP, copy PATH (the Mac's clipboard) |
  *   drop PATH, open PATH (a Mac file) | size W H (the window's, in pixels) | layout KLID | ahead SECONDS (the clock) |
- *   leave (the user turns to another Mac app) | shutdown | close (as if the window were). X and Y in screen pixels from the top left.
+ *   screens L T R B [L T R B] (the Mac's, with LIBEROXS_WINDOWS=1) | leave (the user turns to another Mac app) | shutdown | close (as if the window were). X and Y in screen pixels from the top left.
  */
 static void mouse_at(int x, int y, uint16_t buttons)
 {
+	if (all_w) {	/* as lxview.m, put_pixel */
+		queue_event((input_event){ .kind = 2, .flags = 3, .buttons = buttons, .x = ((x - all_x) * 65536 + all_w - 1) / all_w, .y = ((y - all_y) * 65536 + all_h - 1) / all_h });
+		return;
+	}
 	queue_event((input_event){ .kind = 2, .flags = 1, .buttons = buttons,
 		.x = (int32_t)((double)x * 65535 / (screen_w - 1)), .y = (int32_t)((double)y * 65535 / (screen_h - 1)) });
 }
@@ -770,6 +791,14 @@ static void *scripter(void *arg)
 			mouse_at(x, y, 0); usleep(50000); mouse_at(x, y, 0x0001); usleep(50000);
 			for (int i = 1; i <= 20; i++) { mouse_at(x + (x2 - x) * i / 20, y + (y2 - y) * i / 20, 0); usleep(20000); }
 			usleep(50000); mouse_at(x2, y2, 0x0002);
+		}
+		else if (!strncmp(c, "screens ", 8)) {
+			struct agent_screens s = { 0 };
+			int n = sscanf(c + 8, "%d %d %d %d %d %d %d %d", &s.screen[0].left, &s.screen[0].top, &s.screen[0].right, &s.screen[0].bottom,
+				&s.screen[1].left, &s.screen[1].top, &s.screen[1].right, &s.screen[1].bottom);
+			s.count = (uint32_t)n / 4;
+			for (uint32_t i = 0; i < 16; i++) s.screen[i].id = i + 1;
+			to_windows(AGENT_SCREENS, &s, sizeof s);
 		}
 		else if (sscanf(c, "move %d %d", &x, &y) == 2) mouse_at(x, y, 0);
 		else if (sscanf(c, "click %d %d", &x, &y) == 2) {

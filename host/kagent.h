@@ -26,6 +26,7 @@ enum {
 	AGENT_PROGRAM = 16,	/* to the Mac, before its first window: struct agent_program */
 	AGENT_CLOSE = 17,	/* to Windows: close all windows of this program (a 32-bit number), as if each one's X were clicked */
 	AGENT_SMALL = 18,	/* to Windows: the user minimised this window on the Mac: its number, 32 bits */
+	AGENT_SCREENS = 19,	/* to Windows: the Mac's screens: struct agent_screens; back: they are Windows' monitors now */
 	/* between kstart and lxview only */
 	VIEW_POINTER = 20,	/* the pointer: five 32-bit numbers (visible, width, height, the point's x, y), then its pixels, B G R A */
 	VIEW_PATHS = 21,	/* from lxview: files: a byte (AGENT_OPEN, AGENT_DROP or AGENT_FILES), then Mac paths, UTF-8, each with a 0 */
@@ -36,6 +37,7 @@ enum {
 	VIEW_FRONT,		/* from the app: the user turned to this window */
 	VIEW_YIELD,		/* to the app: let the app of this process id come to the front, and answer the same */
 	VIEW_RAISE,		/* to the app: come to the front */
+	VIEW_PLACE,		/* to the app: where Windows' desktop is: struct agent_place */
 	VIEW_SCRIPT,		/* to the app: a command of LIBEROXS_VIEW_SCRIPT */
 };
 struct agent_window {
@@ -61,6 +63,11 @@ struct agent_picture {
 #define PICTURE_ALPHA	0x00000002u	/* all of it is see-through: alpha of 255 */
 #define PICTURE_PIXELS	0x10000000u	/* each pixel has its own alpha, multiplied in */
 #define PICTURE_SHAPED	0x00800000u
+struct agent_screens {	/* sdk/include/libernt/lxscreens.h */
+	uint32_t count;
+	struct { uint32_t id; int32_t left, top, right, bottom; } screen[16];	/* Windows' pixels; the first is the main one, at 0,0 */
+};
+struct agent_place { double left, top; int32_t x, y, w, h; };	/* of 0,0 on the Mac, in points; all of the desktop, in pixels */
 struct agent_program {
 	uint32_t number;	/* from 0 */
 	uint16_t name[64];	/* what it calls itself, UTF-16, ends with a 0 */

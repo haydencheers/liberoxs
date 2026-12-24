@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Thu, 24 Dec 2026 11:45:15 +1100
+Subject: [PATCH] liberoxs: the Mac's screens are Windows' monitors, all of one
+ display device
+
+---
+ .../win/win32k/user/ntuser/composition.c      |  8 +-
+ .../win/win32k/user/ntuser/composition.h      |  1 +
+ subsystems/win/win32k/user/ntuser/display.c   | 94 ++++++++++++++++++-
+ subsystems/win/win32k/user/ntuser/metric.c    | 17 ++++
+ subsystems/win/win32k/user/ntuser/monitor.c   | 66 +++++++++++++
+ subsystems/win/win32k/user/ntuser/monitor.h   |  7 ++
+ .../win/win32k/user/ntuser/simplecall.c       |  6 ++
+ subsystems/win/win32k/user/ntuser/winpos.c    |  4 +
+ 8 files changed, 200 insertions(+), 3 deletions(-)
+
+diff --git a/subsystems/win/win32k/user/ntuser/composition.c b/subsystems/win/win32k/user/ntuser/composition.c
+index c7775451..47738e62 100644
+--- a/subsystems/win/win32k/user/ntuser/composition.c
++++ b/subsystems/win/win32k/user/ntuser/composition.c
+@@ -5631,10 +5631,16 @@ IntCompositionIsDwmProcess(VOID)
+ }
+ 
+ #if defined(LIBEROXS)
++BOOL
++IntCompositionIsLxAgent(VOID)
++{
++    return IntCompositionIsProcess(L"\\System32\\lxagent.exe");
++}
++
+ static BOOL
+ IntCompositionIsDwmProcess(VOID)
+ {
+-    BOOL Plain = IntCompositionIsProcess(L"\\System32\\lxagent.exe");
++    BOOL Plain = IntCompositionIsLxAgent();
+ 
+     if (!Plain && !IntCompositionIsProcess(L"\\System32\\dwm.exe"))
+         return FALSE;
+diff --git a/subsystems/win/win32k/user/ntuser/composition.h b/subsystems/win/win32k/user/ntuser/composition.h
+index 2d844b73..1641ddb9 100644
+--- a/subsystems/win/win32k/user/ntuser/composition.h
++++ b/subsystems/win/win32k/user/ntuser/composition.h
+@@ -124,6 +124,7 @@ NTSTATUS IntCompositionSetEnabled(BOOL bEnable);
+  * returns the damage wake + vblank pacing event handles in dwm's process. */
+ NTSTATUS IntCompositionDwmAttach(_In_ PVOID pUser);
+ #if defined(LIBEROXS)
++BOOL IntCompositionIsLxAgent(VOID);
+ extern BOOL gbCompositionPlain; /* the compositor draws no frames and stretches no windows */
+ #endif
+ 
+diff --git a/subsystems/win/win32k/user/ntuser/display.c b/subsystems/win/win32k/user/ntuser/display.c
+index 5387ae59..1a5dd2a0 100644
+--- a/subsystems/win/win32k/user/ntuser/display.c
++++ b/subsystems/win/win32k/user/ntuser/display.c
+@@ -2547,8 +2547,13 @@ UserUpdateDisplayInfo(
+     gpsi->Planes      = ppdev->gdiinfo.cPlanes;
+     gpsi->BitsPixel   = ppdev->gdiinfo.cBitsPixel;
+     gpsi->BitCount    = gpsi->Planes * gpsi->BitsPixel;
+-    gpsi->aiSysMet[SM_CXSCREEN] = ppdev->gdiinfo.ulHorzRes;
+-    gpsi->aiSysMet[SM_CYSCREEN] = ppdev->gdiinfo.ulVertRes;
++#if defined(LIBEROXS)
++    if (!gLxScreens.Count)
++#endif
++    {
++            gpsi->aiSysMet[SM_CXSCREEN] = ppdev->gdiinfo.ulHorzRes;
++        gpsi->aiSysMet[SM_CYSCREEN] = ppdev->gdiinfo.ulVertRes;
++    }
+     if (ppdev->gdiinfo.flRaster & RC_PALETTE)
+     {
+         gpsi->PUSIFlags |= PUSIF_PALETTEDISPLAY;
+@@ -2656,6 +2661,91 @@ UserNotifyDisplayChange(
+     UserRedrawDesktop();
+ }
+ 
++#if defined(LIBEROXS)
++/* lxagent tells the Mac's screens. Windows go with the screen they are on; those of one that is gone go to the main one */
++NTSTATUS NTAPI
++UserLxSetScreens(
++    _In_ PVOID pUser)
++{
++    struct { HWND hwnd; ULONG Id; POINTL ptOrigin; } *pList = NULL;
++    PWND pwndDesktop = UserGetInputDesktopWindow(), pwnd;
++    HWND *phwnd = NULL;
++    LX_SCREENS New;
++    NTSTATUS Status;
++    ULONG i, k, cList = 0;
++
++    Status = MmCopyFromCaller(&New, pUser, sizeof(New));
++    if (!NT_SUCCESS(Status))
++        return Status;
++    if (New.Count == 0 || New.Count > LX_SCREENS_MOST || New.Screen[0].Place.left != 0 || New.Screen[0].Place.top != 0)
++        return STATUS_INVALID_PARAMETER;
++    for (i = 0; i < New.Count; i++)
++    {
++        RECT *r = &New.Screen[i].Place;
++
++        if (r->left < -30000 || r->top < -30000 || r->right > 30000 || r->bottom > 30000 ||
++            r->right - r->left < 320 || r->bottom - r->top < 200)
++            return STATUS_INVALID_PARAMETER;
++    }
++    if (UserGetPrimaryMonitor() == NULL || gpmdev == NULL || gpmdev->cDev != 1)
++        return STATUS_DEVICE_NOT_READY;
++
++    if (gLxScreens.Count && pwndDesktop != NULL && (phwnd = IntWinListChildren(pwndDesktop)) != NULL)
++    {
++        for (k = 0; phwnd[k]; k++);
++        pList = ExAllocatePoolWithTag(PagedPool, (k + 1) * sizeof(*pList), USERTAG_WINDOWLIST);
++        for (k = 0; pList != NULL && phwnd[k]; k++)
++        {
++            PMONITOR pMonitor;
++
++            pwnd = UserGetWindowObject(phwnd[k]);
++            if (pwnd == NULL || (pwnd->style & (WS_CHILD | WS_VISIBLE)) != WS_VISIBLE)
++                continue;
++            pMonitor = UserMonitorFromRect((pwnd->style & WS_MINIMIZE) && pwnd->InternalPosInitialized
++                                               ? &pwnd->InternalPos.NormalRect : &pwnd->rcWindow, MONITOR_DEFAULTTONEAREST);
++            for (i = 0; pMonitor != NULL && i < gLxScreens.Count; i++)
++            {
++                if (!RtlEqualMemory(&gLxScreens.Screen[i].Place, &pMonitor->rcMonitor, sizeof(RECT)))
++                    continue;
++                pList[cList].hwnd = phwnd[k];
++                pList[cList].Id = gLxScreens.Screen[i].Id;
++                pList[cList].ptOrigin.x = pMonitor->rcMonitor.left;
++                pList[cList++].ptOrigin.y = pMonitor->rcMonitor.top;
++                break;
++            }
++        }
++        ExFreePoolWithTag(phwnd, USERTAG_WINDOWLIST);
++    }
++
++    gLxScreens = New;
++    UserLxPlaceMonitors();
++    InitMetrics();
++
++    /* before the maximized ones are fitted to where they are then */
++    for (k = 0; k < cList; k++)
++    {
++        LONG dx, dy;
++
++        for (i = 0; i < New.Count && New.Screen[i].Id != pList[k].Id; i++);
++        if (i == New.Count)
++            i = 0;
++        dx = New.Screen[i].Place.left - pList[k].ptOrigin.x;
++        dy = New.Screen[i].Place.top - pList[k].ptOrigin.y;
++        pwnd = UserGetWindowObject(pList[k].hwnd);
++        if (pwnd == NULL || (dx == 0 && dy == 0))
++            continue;
++        if ((pwnd->style & WS_MINIMIZE) && pwnd->InternalPosInitialized)
++            RECTL_vOffsetRect((PRECTL)&pwnd->InternalPos.NormalRect, dx, dy);
++        else
++            co_IntSendMessageNoWait(pList[k].hwnd, WM_ASYNC_FOLLOWMONITOR, (WPARAM)(LONG_PTR)dx, (LPARAM)dy);
++    }
++    UserNotifyDisplayChange((WORD)gpsi->BitCount, 0);
++    if (pList != NULL)
++        ExFreePoolWithTag(pList, USERTAG_WINDOWLIST);
++    return STATUS_SUCCESS;
++}
++#endif
++
+ /* A display whose new size or place would leave a gap or an overlap changes together with the displays around it */
+ static BOOL
+ UserChangeDisplayRearranged(
+diff --git a/subsystems/win/win32k/user/ntuser/metric.c b/subsystems/win/win32k/user/ntuser/metric.c
+index 3c5a5834..5446f53d 100644
+--- a/subsystems/win/win32k/user/ntuser/metric.c
++++ b/subsystems/win/win32k/user/ntuser/metric.c
+@@ -236,6 +236,23 @@ InitMetrics(VOID)
+         VirtualX = gpmdev->ppdevGlobal->ptlOrigion.x;
+         VirtualY = gpmdev->ppdevGlobal->ptlOrigion.y;
+     }
++#if defined(LIBEROXS)
++    if (gLxScreens.Count)
++    {
++        RECTL rclAll = gLxScreens.Screen[0].Place;
++        ULONG i;
++
++        Width = rclAll.right;
++        Height = rclAll.bottom;
++        Monitors = gLxScreens.Count;
++        for (i = 1; i < gLxScreens.Count; i++)
++            RECTL_bUnionRect(&rclAll, &rclAll, (PRECTL)&gLxScreens.Screen[i].Place);
++        VirtualX = rclAll.left;
++        VirtualY = rclAll.top;
++        VirtualWidth = rclAll.right - rclAll.left;
++        VirtualHeight = rclAll.bottom - rclAll.top;
++    }
++#endif
+ 
+     IntInitMetricValues(piSysMet, Width, Height, VirtualX, VirtualY, VirtualWidth, VirtualHeight, Monitors, FALSE);
+     IntInitMetricValues(gaiSysMetVirtual, Width, Height, VirtualX, VirtualY, VirtualWidth, VirtualHeight, Monitors, TRUE);
+diff --git a/subsystems/win/win32k/user/ntuser/monitor.c b/subsystems/win/win32k/user/ntuser/monitor.c
+index df3e2ca6..fda76d3e 100644
+--- a/subsystems/win/win32k/user/ntuser/monitor.c
++++ b/subsystems/win/win32k/user/ntuser/monitor.c
+@@ -359,6 +359,10 @@ UserSetMonitorDevice(IN HDEV hDevOld, IN HDEV hDevNew)
+         if (pMonitor->hDev == hDevOld)
+         {
+             pMonitor->hDev = hDevNew;
++#if defined(LIBEROXS)
++            if (gLxScreens.Count > 1)
++                continue;
++#endif
+             return STATUS_SUCCESS;
+         }
+     }
+@@ -373,6 +377,10 @@ UserSetPrimaryMonitor(IN HDEV hDev)
+ 
+     if (UserGetMonitorFromHDev(hDev) == NULL)
+         return;
++#if defined(LIBEROXS)
++    if (gLxScreens.Count)
++        return; /* all have this device; the first is the main one */
++#endif
+     for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+     {
+         pMonitor->IsPrimary = pMonitor->hDev == hDev;
+@@ -382,6 +390,56 @@ UserSetPrimaryMonitor(IN HDEV hDev)
+     ASSERT(cPrimary == 1);
+ }
+ 
++#if defined(LIBEROXS)
++LX_SCREENS gLxScreens;
++
++/* One monitor for each of the Mac's screens, all of the one display device */
++VOID NTAPI
++UserLxPlaceMonitors(VOID)
++{
++    PMONITOR pMonitor = gMonitorList, *pLink;
++    ULONG i;
++
++    if (pMonitor == NULL || gLxScreens.Count == 0)
++        return;
++    for (i = 0; i < gLxScreens.Count; i++, pMonitor = pMonitor->pMonitorNext)
++    {
++        if (pMonitor->hrgnMonitor)
++        {
++            GreSetObjectOwner(pMonitor->hrgnMonitor, GDI_OBJ_HMGR_POWNED);
++            GreDeleteObject(pMonitor->hrgnMonitor);
++        }
++        pMonitor->IsPrimary = i == 0;
++        pMonitor->rcMonitor = pMonitor->rcWork = gLxScreens.Screen[i].Place;
++        pMonitor->hrgnMonitor = NtGdiCreateRectRgn(pMonitor->rcMonitor.left, pMonitor->rcMonitor.top,
++                                                   pMonitor->rcMonitor.right, pMonitor->rcMonitor.bottom);
++        if (pMonitor->hrgnMonitor)
++            IntGdiSetRegionOwner(pMonitor->hrgnMonitor, GDI_OBJ_HMGR_PUBLIC);
++        if (i + 1 < gLxScreens.Count && pMonitor->pMonitorNext == NULL)
++        {
++            PMONITOR pNew = IntCreateMonitorObject();
++
++            if (pNew == NULL)
++            {
++                gLxScreens.Count = i + 1;
++                break;
++            }
++            pNew->hDev = pMonitor->hDev;
++            pNew->Dpi = pMonitor->Dpi;
++            pMonitor->pMonitorNext = pNew;
++        }
++    }
++    for (i = 0, pLink = &gMonitorList; i < gLxScreens.Count; i++)
++        pLink = &(*pLink)->pMonitorNext;
++    while ((pMonitor = *pLink) != NULL)
++    {
++        *pLink = pMonitor->pMonitorNext;
++        IntDestroyMonitorObject(pMonitor);
++    }
++    gpsi->rcScreenReal = gMonitorList->rcMonitor;
++}
++#endif
++
+ /* UserUpdateMonitorSize
+  *
+  * Reset size of the monitor using atached device
+@@ -414,6 +472,14 @@ UserUpdateMonitorSize(IN HDEV hDev)
+         return STATUS_INVALID_PARAMETER;
+     }
+ 
++#if defined(LIBEROXS)
++    if (gLxScreens.Count)
++    {
++        UserLxPlaceMonitors();
++        return STATUS_SUCCESS;
++    }
++#endif
++
+     /* Get the size of the hdev */
+     PDEVOBJ_sizl((PPDEVOBJ)hDev, &DeviceSize);
+ 
+diff --git a/subsystems/win/win32k/user/ntuser/monitor.h b/subsystems/win/win32k/user/ntuser/monitor.h
+index 862adb95..d94353fd 100644
+--- a/subsystems/win/win32k/user/ntuser/monitor.h
++++ b/subsystems/win/win32k/user/ntuser/monitor.h
+@@ -26,6 +26,13 @@ typedef struct _MONITOR
+     UINT    Dpi;
+ } MONITOR, *PMONITOR;
+ 
++#if defined(LIBEROXS)
++#include <libernt/lxscreens.h>
++/* the monitors, if lxagent told them: there is one display device, on which nothing is drawn then. Count 0: as the device is */
++extern LX_SCREENS gLxScreens;
++VOID NTAPI UserLxPlaceMonitors(VOID);
++NTSTATUS NTAPI UserLxSetScreens(_In_ PVOID pUser);
++#endif
+ NTSTATUS NTAPI UserAttachMonitor(IN HDEV hDev);
+ NTSTATUS NTAPI UserDetachMonitor(HDEV hDev);
+ NTSTATUS NTAPI UserUpdateMonitorSize(IN HDEV hDev);
+diff --git a/subsystems/win/win32k/user/ntuser/simplecall.c b/subsystems/win/win32k/user/ntuser/simplecall.c
+index 3acc2026..d613af75 100644
+--- a/subsystems/win/win32k/user/ntuser/simplecall.c
++++ b/subsystems/win/win32k/user/ntuser/simplecall.c
+@@ -566,6 +566,12 @@ NtUserCallOneParam(
+             break;
+         }
+ 
++#if defined(LIBEROXS)
++        case LX_ROUTINE_SCREENS:
++            Result = (DWORD_PTR)(IntCompositionIsLxAgent() ? UserLxSetScreens((PVOID)Param) : STATUS_ACCESS_DENIED);
++            break;
++#endif
++
+         case ONEPARAM_ROUTINE_DWMISENABLED:
+             UNREFERENCED_PARAMETER(Param);
+             Result = IntCompositionIsEnabled();
+diff --git a/subsystems/win/win32k/user/ntuser/winpos.c b/subsystems/win/win32k/user/ntuser/winpos.c
+index 655c04be..1946265f 100644
+--- a/subsystems/win/win32k/user/ntuser/winpos.c
++++ b/subsystems/win/win32k/user/ntuser/winpos.c
+@@ -2666,6 +2666,10 @@ co_WinPosBatchApply(PWINPOS_ENTRY Entry)
+    if (NewClientRect.left != OldClientRect.left ||
+        NewClientRect.top  != OldClientRect.top)
+    {
++#if defined(LIBEROXS)
++      /* the desktop grows to the left or the top for another monitor: the windows on it stay where they are */
++      if (!UserIsDesktopWindow(Window))
++#endif
+       // Move child window if their parent is moved. Keep Child window relative to Parent...
+       WinPosInternalMoveWindow(Window,
+                                (Window->ExStyle & WS_EX_LAYOUTRTL) ? NewClientRect.right - OldClientRect.right

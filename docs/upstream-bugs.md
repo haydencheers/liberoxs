@@ -327,3 +327,13 @@ such a page then gets new code, the processor could run what was there before.
 does not, so a disk file on the Mac only grows. It is a missing feature, not damage.
 
 **What we do.** `tools/liberoxs --compact` fills the free space with one file, trims that file's place and deletes it.
+
+## LiberNT: windows shift when a monitor is added to the left or above
+
+**Project:** LiberNT (`win32k`, `co_WinPosSetWindowPos`). **Found:** 24 Dec 2026, with several screens. **Confirmed upstream:** by
+reading only; we saw it with our own way of adding monitors.
+
+**What goes wrong.** The desktop is itself a window. When it grows to the left or upwards for another monitor, its corner moves, and every window on it is
+moved by as much, as if they were inside a window that was dragged. They should stay where they are.
+
+**What we do.** Moving the desktop moves only the desktop (patch 0054).

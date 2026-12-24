@@ -322,7 +322,12 @@ its socket, so the process that was clicked is the program's app, with one icon.
 it again (`kagent_end`: Windows ends or takes one more program, never both). One folder for each program and Windows, so the Dock's icon goes
 on working when the program or liberoxs is updated (`tools/viewer.sh` puts the new `lxview` in them).
 
-One Mac screen only.
+Several screens. The hub tells the room of each of the Mac's screens (`struct agent_screens`), the first the one in use when Windows starts, and again
+after each change. `lxagent` gives them to `win32k` (`LX_ROUTINE_SCREENS`), which makes a monitor for each, all of the one display device:
+nothing is drawn on it, so it need not be as large (patch 0054). Then `lxagent` says so, and only then places of the mouse are over all of them, so a
+Windows disk from before this goes on with one. Windows go with their screen when it moves, and to the main one when it is gone.
+Windows' pixels are as many to a point on every screen. A program that fills a screen stays beside the menu bar and the Dock.
+Tests: `screens` in `LIBEROXS_SCRIPT`, `click` in `LIBEROXS_VIEW_SCRIPT`.
 
 ## The fork
 
