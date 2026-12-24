@@ -194,10 +194,10 @@ static void *serve_one(void *arg)
 	}
 	if (h.window) {	/* a program for the desktop */
 		uint32_t code = 1;
-		if (!kagent_here() || !getenv("LIBEROXS_GUI")) say(fd, getenv("LIBEROXS_GUI") ? "nobody is logged on to the desktop yet" : "Windows is running in a terminal, without a desktop; close it first");
+		if (!getenv("LIBEROXS_GUI") || (!kagent_here() && !getenv("LIBEROXS_WINDOWS"))) say(fd, getenv("LIBEROXS_GUI") ? "nobody is logged on to the desktop yet" : "Windows is running in a terminal, without a desktop; close it first");
 		else {
 			uint16_t *w = malloc((strlen(command) + 1) * 2);
-			if (w) { size_t len = kcon_utf16(command, w); kagent_send(AGENT_RUN, w, len * 2); free(w); code = 0; }
+			if (w) { size_t len = kcon_utf16(command, w); code = kagent_run(w, len * 2) ? 0 : ENDING; free(w); }
 		}
 		send_frame(fd, T_EXIT, &code, 4);
 		goto end;
@@ -453,7 +453,7 @@ int kterm_join(const char *disk)
 	close(kterm_claim);
 	kterm_claim = -1;
 	if (!address(disk, &a)) return -1;
-	int window = getenv("LIBEROXS_GUI") != NULL;
+	int window = getenv("LIBEROXS_GUI") != NULL, dock = window && getenv("LIBEROXS_DOCK");
 	if (window && !(run && *run)) return -1;	/* a second desktop: no */
 	int s = -1;
 	for (int i = 0; i < 50 && s < 0; i++) {	/* it may be starting just now */
@@ -500,7 +500,7 @@ int kterm_join(const char *disk)
 		if (p[0].revents) {
 			uint8_t type;
 			uint32_t n;
-			if (!take_frame(s, &type, b, RING, &n)) { cooked(); fprintf(stderr, "\nliberoxs: Windows has ended\n"); return 1; }
+			if (!take_frame(s, &type, b, RING, &n)) { cooked(); fprintf(stderr, "\nliberoxs: Windows has ended\n"); return dock ? ENDING : 1; }
 			if (type == T_OUTPUT) for (uint32_t w = 0; w < n;) { ssize_t r = write(1, b + w, n - w); if (r < 0 && errno != EINTR) return 1; if (r > 0) w += (uint32_t)r; }
 			else if (type == T_SAY) fprintf(stderr, "liberoxs: %s%s\n", b, is_raw ? "\r" : "");
 			else if (type == T_READY) { if (out) fprintf(stderr, "liberoxs: the console is ready; Ctrl+] leaves, Windows goes on\r\n"); }
@@ -508,6 +508,7 @@ int kterm_join(const char *disk)
 				uint32_t code;
 				memcpy(&code, b, 4);
 				cooked();
+				if (dock && !code) return JOINED;
 				if (!window) fprintf(stderr, "\nliberoxs: %s exited with code %u\n", run, code);
 				return (int)(code & 0xFF);
 			}

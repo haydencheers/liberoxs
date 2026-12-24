@@ -16,9 +16,9 @@
 #   tools/liberoxs --core [...]     a faster start for command-line programs: no services,
 #                                   logon or disk check (docs/performance.md)
 #   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
-#                                   --window [program] for one program in it.
+#                                   --window [program] for one program in it. Closing the window shuts Windows down.
 #   tools/liberoxs --app notepad    a trial: no Windows screen, each window of the program is one of the Mac's
-#                                   Closing the window shuts Windows down.
+#                                   Keep its icon in the Dock: a click there starts it again, and Windows if need be
 #   tools/liberoxs --no-clipboard --desktop   the Mac's clipboard and Windows' stay apart
 #   tools/liberoxs --screen 1600x900 --desktop   the size of Windows' screen, or full: all of the
 #                                   Mac's; without it, the largest usual size that fits
@@ -144,7 +144,8 @@ elif [ -n "$desktop" ]; then unset LIBEROXS_RUN; fi
 : "${LIBEROXS_LOG:=0}"
 LIBEROXS_DISK=$disk
 LIBEROXS_DISK_KEEP=1
-export LIBEROXS_TIMEOUT LIBEROXS_LOG LIBEROXS_DISK LIBEROXS_DISK_KEEP
+LIBEROXS_STARTER=$here/tools/liberoxs	# for the programs' icons in the Dock (host/lxview.m)
+export LIBEROXS_TIMEOUT LIBEROXS_LOG LIBEROXS_DISK LIBEROXS_DISK_KEEP LIBEROXS_STARTER
 if [ -n "$LIBEROXS_RUN" ]; then exec "$here/tools/run-kstart.sh"; fi
 # the desktop: Restart in Windows ends that process and leaves this file, then another starts
 LIBEROXS_AGAIN=$here/build/again.$$

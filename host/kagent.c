@@ -57,6 +57,29 @@ void kagent_send(uint32_t type, const void *data, size_t bytes)
 	kscreen_wake_agent();
 }
 
+/* the end of `--app` and `--window`, and one more program for it: either comes first, never both */
+static int ending;
+static pthread_mutex_t end_lock = PTHREAD_MUTEX_INITIALIZER;
+int kagent_end(void)	/* 0: not now, Windows is to start another program */
+{
+	int run = 0;
+	pthread_mutex_lock(&end_lock);
+	pthread_mutex_lock(&lock);
+	for (struct message *m = first; m; m = m->next) run |= m->type == AGENT_RUN;
+	pthread_mutex_unlock(&lock);
+	if (!run) ending = 1;
+	pthread_mutex_unlock(&end_lock);
+	return !run;
+}
+int kagent_run(const void *command, size_t bytes)	/* 0: Windows is ending */
+{
+	pthread_mutex_lock(&end_lock);
+	int good = !ending;
+	if (good) kagent_send(AGENT_RUN, command, bytes);
+	pthread_mutex_unlock(&end_lock);
+	return good;
+}
+
 int kagent_call(uint64_t *x)
 {
 	static uint8_t *in;	/* the message being given (one lxagent, one processor at a time: kcpu_devices) */
@@ -109,7 +132,7 @@ int kagent_call(uint64_t *x)
 		return 1;
 	}
 	case 19:
-		if (kterm_others()) { x[0] = 1; return 1; }	/* not while terminals are there: ask again */
+		if (kterm_others() || !kagent_end()) { x[0] = 1; return 1; }	/* not while terminals are there: ask again */
 		kscreen_quit("the program ended", (int)x[1] & 0xFF);
 		x[0] = 0;
 		return 1;

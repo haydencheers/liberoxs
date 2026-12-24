@@ -754,6 +754,26 @@ static void OpenOnMac(const WCHAR *arguments)
 /* a program for a Mac terminal, as this user and from the user's folder */
 static WCHAR line[32];
 
+static int Empty;           /* how many times in a row there was no window, twice a second */
+static int Patience = 4;    /* and how many are the end: more while a program is still to show its first */
+
+static DWORD WINAPI CannotStart(LPVOID command)
+{
+    MessageBoxW(NULL, command, L"liberoxs could not start this program", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    LocalFree(command);
+    return 0;
+}
+
+/* not here: the Mac hears of the message's window from this thread */
+static void SayCannotStart(const WCHAR *command)
+{
+    WCHAR *copy = StrDupW(command);
+    HANDLE thread = copy ? CreateThread(NULL, 0, CannotStart, copy, 0, NULL) : NULL;
+
+    if (thread)
+        CloseHandle(thread);
+}
+
 static void Start(WCHAR *command)
 {
     STARTUPINFOW startup = { sizeof(startup) };
@@ -763,7 +783,12 @@ static void Start(WCHAR *command)
 
     if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL,
                         length && length < MAX_PATH ? home : NULL, &startup, &process))
+    {
+        SayCannotStart(command);
         return;
+    }
+    Empty = 0;
+    Patience = 40;
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
 }
@@ -784,6 +809,7 @@ static void ShutDown(void)
 }
 
 static void StartTelling(void);
+static BOOL Telling;
 static void ToFront(const DWORD *numbers, SIZE_T count);
 static void CloseProgram(DWORD number);
 
@@ -864,7 +890,7 @@ typedef struct    /* host/kagent.h, struct agent_window */
 } SEEN;
 #define SEEN_MOST 128
 
-static BOOL Telling, Changed;
+static BOOL Changed;
 static SEEN Now[SEEN_MOST], Told[SEEN_MOST];
 static UINT NowCount, ToldCount = ~0u;
 
@@ -951,6 +977,7 @@ static DWORD ProgramOf(HWND window)
     static DWORD last, lastProgram;
     WCHAR path[MAX_PATH] = L"Windows";
     DWORD process = 0, length = MAX_PATH, i;
+    SIZE_T bytes;
     HANDLE handle;
     PROGRAM *program;
 
@@ -960,9 +987,14 @@ static DWORD ProgramOf(HWND window)
     handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
     if (handle)
     {
-        if (!QueryFullProcessImageNameW(handle, 0, path, &length))
-            lstrcpyW(path, L"Windows");
+        BOOL known = QueryFullProcessImageNameW(handle, 0, path, &length);
+
         CloseHandle(handle);
+        if (!known)
+        {
+            lstrcpyW(path, L"Windows");
+            handle = NULL;
+        }
     }
     for (i = 0; i < ProgramCount && lstrcmpiW(Programs[i], path); i++)
         ;
@@ -971,7 +1003,7 @@ static DWORD ProgramOf(HWND window)
         if (ProgramCount == PROGRAMS)
             return 0;
         Programs[i] = StrDupW(path);
-        program = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*program));
+        program = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*program) + sizeof(path));
         if (!Programs[i] || !program)
             return 0;
         ProgramCount++;
@@ -979,7 +1011,13 @@ static DWORD ProgramOf(HWND window)
         NameOf(path, program->Name, ARRAYSIZE(program->Name));
         if (IconOf(path, program->Icon))
             program->Side = ICON_SIDE;
-        Give(AGENT_PROGRAM, program, program->Side ? sizeof(*program) : FIELD_OFFSET(PROGRAM, Icon));
+        bytes = program->Side ? sizeof(*program) : FIELD_OFFSET(PROGRAM, Icon);
+        if (handle)    /* then its file, to start it by */
+        {
+            CopyMemory((BYTE *)program + bytes, path, lstrlenW(path) * sizeof(WCHAR));
+            bytes += lstrlenW(path) * sizeof(WCHAR);
+        }
+        Give(AGENT_PROGRAM, program, bytes);
         HeapFree(GetProcessHeap(), 0, program);
     }
     last = process;
@@ -1292,7 +1330,7 @@ static HANDLE RunCommand(void)
     startup.lpDesktop = (LPWSTR)L"WinSta0\\Default";
     if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
     {
-        MessageBoxW(NULL, command, L"liberoxs could not start this program", MB_OK | MB_ICONERROR);
+        SayCannotStart(command);
         return NULL;
     }
     CloseHandle(process.hThread);
@@ -1351,7 +1389,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, in
     DWORD waits = 1, code = 0;
     BOOL run = !wcsncmp(arguments, L"-r", 2);
     BOOL ended = FALSE;
-    int empty = 0;
     MSG message;
 
     (void)previous;
@@ -1387,9 +1424,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, in
     if (run)
     {
         wait[waits] = RunCommand();
-        if (!wait[waits])
+        if (wait[waits])
+            waits++;
+        else if (!wait[0])
             return 1;
-        waits++;
+        else
+        {
+            ended = TRUE;    /* once the message is read */
+            code = 1;
+        }
+        if (Telling)
+            Patience = 40;    /* some start another process, which takes its time to show a window */
         if (!wait[0])
         {
             WaitForSingleObject(wait[1], INFINITE);
@@ -1418,10 +1463,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, in
             BOOL found = FALSE;
 
             EnumWindows(FindVisible, (LPARAM)&found);
-            empty = found ? 0 : empty + 1;
-            if (empty == 4)
+            Empty = found ? 0 : Empty + 1;
+            if (found)
+                Patience = 4;
+            if (Empty == Patience)
                 RegFlushKey(HKEY_CURRENT_USER);
-            if (empty >= 4 && host(HOST_END, code, 0, 0, 0, NULL, NULL) != 1)    /* 1: Mac terminals still use this Windows */
+            if (Empty >= Patience && host(HOST_END, code, 0, 0, 0, NULL, NULL) != 1)    /* 1: Mac terminals still use this Windows */
                 break;
         }
         else if (what == WAIT_FAILED)

@@ -17,6 +17,7 @@
  *   lxview <memory fd> <its bytes> <socket fd> <pixels in a point> [full | windows]
  *                         windows: the screen itself is not shown; each window in it is one of the Mac's (Pieces, below)
  *   lxview <the same four> program <left> <top> <number>    the Mac app of one program then: Hub, below, starts it
+ *   an app of build/programs without arguments: the user clicked it in the Dock (Starter, below)
  *   lxview size [full | windows]    prints the room for a window's content, or the whole screen, in points, its
  *                         pixels in a point, and the size of the largest screen in points
  *   lxview icon <folder>  draws the app's icon into it (tools/viewer.sh)
@@ -33,10 +34,12 @@
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <math.h>
 
 #include "kagent.h"
+#include "kterm.h"
 
 #define HEADER 4096
 static const uint32_t *head;	/* the changes, the width, the height */
@@ -50,6 +53,7 @@ static int apart;		/* a window of the Mac's for each of Windows' */
 static int memory_fd;
 static int hub;			/* apart: this one only starts the programs' apps */
 static uint32_t mine;		/* apart: the program whose app this is */
+static int mine_known;		/* started from the Dock: it has its program now */
 static NSRect area;		/* where Windows' screen is on the Mac's then */
 
 typedef struct { uint16_t kind, flags, code, buttons; int32_t x, y; int16_t wheel; uint16_t reserved; } input_event;
@@ -1039,6 +1043,25 @@ static BOOL write_icns(const uint8_t *p, uint32_t side, NSString *file)
 	return good;
 }
 
+static uint64_t hash_of(NSData *d)
+{
+	uint64_t hash = 0xcbf29ce484222325;
+	for (size_t i = 0; i < d.length; i++) hash = (hash ^ ((const uint8_t *)d.bytes)[i]) * 0x100000001b3;
+	return hash;
+}
+
+static int run_quietly(const char *const *argv)
+{
+	posix_spawn_file_actions_t quiet;
+	posix_spawn_file_actions_init(&quiet);
+	posix_spawn_file_actions_addopen(&quiet, 2, "/dev/null", O_WRONLY, 0);
+	pid_t pid;
+	int status = -1;
+	if (!posix_spawn(&pid, argv[0], &quiet, NULL, (char **)argv, environ)) waitpid(pid, &status, 0);
+	posix_spawn_file_actions_destroy(&quiet);
+	return status;
+}
+
 /* the app for a program: made once, kept in a folder named after what is in it. nil: this one has to do */
 static NSString *make_app(NSData *d)
 {
@@ -1050,11 +1073,34 @@ static NSString *make_app(NSData *d)
 	NSString *name = [[[NSString stringWithCharacters:p->name length:wcslen16(p->name, 64)] componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@" "];
 	name = [name stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" ."]];
 	if (!name.length) name = @"Windows";
-	uint64_t hash = 0xcbf29ce484222325;
-	for (size_t i = 4; i < d.length; i++) hash = (hash ^ ((const uint8_t *)d.bytes)[i]) * 0x100000001b3;	/* not its number */
+	size_t bytes = sizeof *p + (size_t)p->side * p->side * 4;
+	NSString *file = [[NSString alloc] initWithBytes:(const uint8_t *)p + bytes length:(d.length - bytes) & ~(size_t)1 encoding:NSUTF16LittleEndianStringEncoding] ?: @"";
+	const char *starter = getenv("LIBEROXS_STARTER"), *disk = getenv("LIBEROXS_DISK"), *env = getenv("LIBEROXS_NAME");
+	BOOL ours = [file.lowercaseString hasSuffix:@"\\lxagent.exe"];	/* it says that a program could not start */
+	if (ours) name = @"liberoxs";
+	BOOL starts = starter && disk && file.length && !ours;	/* a click on it later can start it */
+	NSString *look = [NSString stringWithFormat:@"%016llx", hash_of([d subdataWithRange:NSMakeRange(4, bytes - 4)])];	/* all but its number */
+	uint64_t hash = hash_of(starts ? [[NSString stringWithFormat:@"%s\n%s\n%@", starter, disk, file.lowercaseString] dataUsingEncoding:NSUTF8StringEncoding]
+		: [d subdataWithRange:NSMakeRange(4, bytes - 4)]);
 	NSString *own = NSBundle.mainBundle.bundlePath, *me = NSBundle.mainBundle.executablePath;
 	NSString *id = [NSString stringWithFormat:@"%016llx", hash], *dir = [NSString stringWithFormat:@"%@/programs/%@", own.stringByDeletingLastPathComponent, id];
 	NSString *app = [NSString stringWithFormat:@"%@/%@.app", dir, name], *exe = [app stringByAppendingString:@"/Contents/MacOS/liberoxs"];
+	if (starts) for (NSString *one in [fm contentsOfDirectoryAtPath:dir error:nil]) if ([one hasSuffix:@".app"]) {
+		/* it is where the Dock knows it, whatever the program calls itself since */
+		app = [NSString stringWithFormat:@"%@/%@", dir, one];
+		exe = [app stringByAppendingString:@"/Contents/MacOS/liberoxs"];
+		NSString *list = [app stringByAppendingString:@"/Contents/Info.plist"];
+		NSMutableDictionary *was = [NSMutableDictionary dictionaryWithContentsOfFile:list];
+		if (![fm isExecutableFileAtPath:exe]) { [fm removeItemAtPath:dir error:nil]; app = [NSString stringWithFormat:@"%@/%@.app", dir, name]; exe = [app stringByAppendingString:@"/Contents/MacOS/liberoxs"]; break; }
+		if (![was[@"LiberoxsLook"] isEqual:look]) {	/* a newer version of it */
+			if (p->side) write_icns(p->icon, p->side, [app stringByAppendingString:@"/Contents/Resources/icon.icns"]);
+			was[@"CFBundleName"] = was[@"CFBundleDisplayName"] = name;
+			was[@"LiberoxsLook"] = look;
+			[was writeToURL:[NSURL fileURLWithPath:list] error:nil];
+			run_quietly((const char *[]){ "/usr/bin/codesign", "--sign", "-", "--force", app.fileSystemRepresentation, NULL });
+		}
+		return exe;
+	}
 	if ([fm isExecutableFileAtPath:exe]) return exe;
 	NSString *new = [dir stringByAppendingFormat:@".%d", getpid()], *c = [NSString stringWithFormat:@"%@/%@.app/Contents", new, name];
 	[fm createDirectoryAtPath:[c stringByAppendingString:@"/MacOS"] withIntermediateDirectories:YES attributes:nil error:nil];
@@ -1062,25 +1108,233 @@ static NSString *make_app(NSData *d)
 	NSString *icon = [c stringByAppendingString:@"/Resources/icon.icns"];
 	if (!p->side || !write_icns(p->icon, p->side, icon))
 		[fm copyItemAtPath:[own stringByAppendingString:@"/Contents/Resources/liberoxs.icns"] toPath:icon error:nil];
-	NSDictionary *info = @{ @"CFBundleName": name, @"CFBundleDisplayName": name, @"CFBundleExecutable": @"liberoxs", @"CFBundleIconFile": @"icon",
+	NSMutableDictionary *info = [@{ @"CFBundleName": name, @"CFBundleDisplayName": name, @"CFBundleExecutable": @"liberoxs", @"CFBundleIconFile": @"icon",
 		@"CFBundleIdentifier": [@"io.github.haydencheers.liberoxs.program." stringByAppendingString:id], @"CFBundlePackageType": @"APPL",
-		@"CFBundleInfoDictionaryVersion": @"6.0", @"NSHighResolutionCapable": @YES, @"NSHumanReadableCopyright": @"A Windows program, run by liberoxs." };
+		@"CFBundleInfoDictionaryVersion": @"6.0", @"NSHighResolutionCapable": @YES, @"NSHumanReadableCopyright": @"A Windows program, run by liberoxs." } mutableCopy];
+	if (starts) {
+		info[@"LiberoxsStarter"] = @(starter);
+		info[@"LiberoxsDisk"] = @(disk);
+		info[@"LiberoxsEnvironment"] = env ? @(env) : @"";
+		info[@"LiberoxsProgram"] = file;
+		info[@"LiberoxsLook"] = look;
+	}
 	NSError *e;
 	if (![info writeToURL:[NSURL fileURLWithPath:[c stringByAppendingString:@"/Info.plist"]] error:&e] ||
 	    ![fm copyItemAtPath:me toPath:[c stringByAppendingString:@"/MacOS/liberoxs"] error:&e]) {
 		fprintf(stderr, "lxview: no app for %s: %s\n", name.UTF8String, e.localizedDescription.UTF8String);
 		return nil;
 	}
-	const char *sign[] = { "/usr/bin/codesign", "--sign", "-", "--force", c.stringByDeletingLastPathComponent.fileSystemRepresentation, NULL };
-	posix_spawn_file_actions_t quiet;
-	posix_spawn_file_actions_init(&quiet);
-	posix_spawn_file_actions_addopen(&quiet, 2, "/dev/null", O_WRONLY, 0);
-	pid_t pid;
-	if (!posix_spawn(&pid, sign[0], &quiet, NULL, (char **)sign, environ)) waitpid(pid, NULL, 0);
-	posix_spawn_file_actions_destroy(&quiet);
+	run_quietly((const char *[]){ "/usr/bin/codesign", "--sign", "-", "--force", c.stringByDeletingLastPathComponent.fileSystemRepresentation, NULL });
 	if (rename(new.fileSystemRepresentation, dir.fileSystemRepresentation)) [fm removeItemAtPath:new error:nil];	/* another liberoxs was faster */
 	return [fm isExecutableFileAtPath:exe] ? exe : nil;
 }
+
+/* ---- a click on such an app in the Dock ----
+ * macOS starts it without arguments. It asks tools/liberoxs for its program: that starts Windows, or has the one that runs start it.
+ * The Hub there then finds this process waiting (at a socket named after the app's folder) and gives it what it would have
+ * started another one with: this is the program's app from then on, and the Dock has one icon for it. */
+struct meeting { uint64_t memory; double density, left, top; uint32_t number, zero; };
+
+static BOOL meeting_place(NSString *bundle, struct sockaddr_un *a)
+{
+	char dir[256];
+	if (!confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) return NO;	/* the user's own; the same for all their programs */
+	*a = (struct sockaddr_un){ .sun_family = AF_UNIX };
+	return snprintf(a->sun_path, sizeof a->sun_path, "%sliberoxs-%s", dir, bundle.stringByDeletingLastPathComponent.lastPathComponent.UTF8String) < (int)sizeof a->sun_path;
+}
+
+/* the app of this program that waits, if one does: its process */
+static pid_t meet(NSString *bundle, const struct meeting *m, int fd)
+{
+	struct sockaddr_un a;
+	pid_t pid = 0;
+	socklen_t n = sizeof pid;
+	int s = socket(AF_UNIX, SOCK_STREAM, 0), on = 1;
+	if (s < 0 || !meeting_place(bundle, &a) || connect(s, (struct sockaddr *)&a, sizeof a)) { if (s >= 0) close(s); return 0; }
+	setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+	union { struct cmsghdr h; char room[CMSG_SPACE(2 * sizeof(int))]; } c = { .h = { .cmsg_len = CMSG_LEN(2 * sizeof(int)), .cmsg_level = SOL_SOCKET, .cmsg_type = SCM_RIGHTS } };
+	memcpy(CMSG_DATA(&c.h), (int[]){ memory_fd, fd }, 2 * sizeof(int));
+	struct iovec v = { (void *)m, sizeof *m };
+	struct msghdr h = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = &c, .msg_controllen = sizeof c };
+	if (getsockopt(s, SOL_LOCAL, LOCAL_PEERPID, &pid, &n) || sendmsg(s, &h, 0) != sizeof *m) pid = 0;
+	char taken;
+	struct timeval most = { .tv_sec = 2 };	/* it may have just ended */
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &most, sizeof most);
+	if (pid && read(s, &taken, 1) != 1) pid = 0;
+	close(s);
+	return pid;
+}
+
+static BOOL take_screen(int fd, size_t bytes, double left, double top)
+{
+	memory_fd = fd;
+	memory = bytes;
+	head = mmap(NULL, memory, PROT_READ, MAP_SHARED, fd, 0);
+	if (head == MAP_FAILED || !(width = head[1]) || !(height = head[2]) || HEADER + width * height * 4 > memory) return NO;
+	pixels = (const uint8_t *)head + HEADER;
+	area = NSMakeRect(left, top - height / density, width / density, height / density);
+	return YES;
+}
+
+@interface Starter : NSObject <NSApplicationDelegate>
+@property (strong) NSDictionary *info;
+@property (strong) NSString *said;	/* the file with what tools/liberoxs says */
+@property (strong) dispatch_source_t come;
+@property (strong) NSWindow *window;
+@property (strong) Viewer *viewer;	/* what this process is once it has its program */
+@property int tries;
+@end
+@implementation Starter
+- (void)applicationDidFinishLaunching:(NSNotification *)note
+{
+	(void)note;
+	self.info = NSBundle.mainBundle.infoDictionary;
+	self.viewer = [Viewer new];
+	[self.viewer menus];
+	NSString *env = self.info[@"LiberoxsEnvironment"];
+	for (NSRunningApplication *other in [NSRunningApplication runningApplicationsWithBundleIdentifier:NSBundle.mainBundle.bundleIdentifier])
+		if (other.processIdentifier != getpid()) {	/* it is open */
+			[NSApp yieldActivationToApplication:other];
+			[other activateWithOptions:NSApplicationActivateAllWindows];
+			exit(0);
+		}
+	if (![NSFileManager.defaultManager fileExistsAtPath:self.info[@"LiberoxsDisk"]] || ![NSFileManager.defaultManager isExecutableFileAtPath:self.info[@"LiberoxsStarter"]]) {
+		[self fail:env.length ? [NSString stringWithFormat:@"Its Windows, “%@”, is not on this Mac any more.", env] : @"Its Windows is not on this Mac any more."];
+		return;
+	}
+	struct sockaddr_un a;
+	int s = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (!meeting_place(NSBundle.mainBundle.bundlePath, &a)) { [self fail:@"This Mac's folder for temporary files has too long a name."]; return; }
+	unlink(a.sun_path);
+	if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4)) { [self fail:@(strerror(errno))]; return; }
+	NSString *place = @(a.sun_path);
+	self.said = [place stringByAppendingString:@".txt"];
+	self.come = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)s, 0, dispatch_get_main_queue());
+	dispatch_source_set_event_handler(self.come, ^{
+		int c = accept(s, NULL, NULL);
+		if (c < 0 || ![self take:c]) { if (c >= 0) close(c); return; }
+		close(c);
+		dispatch_source_cancel(self.come);
+		close(s);
+		unlink(place.fileSystemRepresentation);
+		[self become];
+	});
+	dispatch_resume(self.come);
+	atexit_b(^{ if (!mine_known) unlink(place.fileSystemRepresentation); });
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 700 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (!mine_known && !self.window) [self wait]; });
+	[self start];
+}
+
+/* a small window that says what goes on */
+- (void)wait
+{
+	NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 320, 76) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+	w.releasedWhenClosed = NO;
+	w.animationBehavior = NSWindowAnimationBehaviorNone;	/* else it stays when it is closed while it appears */
+	w.title = app_name();
+	NSProgressIndicator *turning = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(24, 26, 24, 24)];
+	turning.style = NSProgressIndicatorStyleSpinning;
+	[turning startAnimation:nil];
+	NSTextField *text = [NSTextField labelWithString:[NSString stringWithFormat:@"Starting %@…", app_name()]];
+	text.lineBreakMode = NSLineBreakByTruncatingTail;
+	text.frame = NSMakeRect(62, 28, 240, 20);
+	[w.contentView addSubview:turning];
+	[w.contentView addSubview:text];
+	[w center];
+	[w makeKeyAndOrderFront:nil];
+	self.window = w;
+}
+
+- (void)fail:(NSString *)why
+{
+	[self.window close];
+	if (getenv("LIBEROXS_VIEW_SCRIPT")) { fprintf(stderr, "lxview: %s: could not start: %s\n", app_name().UTF8String, why.UTF8String); exit(1); }	/* a test: nobody reads it */
+	NSAlert *a = [NSAlert new];
+	a.messageText = [NSString stringWithFormat:@"%@ could not start", app_name()];
+	a.informativeText = why;
+	[a runModal];
+	[NSApp terminate:nil];
+}
+
+- (void)start
+{
+	NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObject:self.info[@"LiberoxsStarter"]];
+	NSString *env = self.info[@"LiberoxsEnvironment"];
+	if (env.length) [args addObjectsFromArray:@[ @"--env", env ]];
+	[args addObjectsFromArray:@[ @"--app", [NSString stringWithFormat:@"\"%@\"", self.info[@"LiberoxsProgram"]] ]];
+	const char *argv[8] = { 0 };
+	for (NSUInteger i = 0; i < args.count; i++) argv[i] = args[i].UTF8String;
+	setenv("LIBEROXS_DOCK", "1", 1);
+	posix_spawn_file_actions_t files;
+	posix_spawnattr_t how;
+	posix_spawn_file_actions_init(&files);
+	posix_spawnattr_init(&how);
+	posix_spawnattr_setflags(&how, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID);	/* Windows may outlive this app: other programs run in it */
+	posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+	posix_spawn_file_actions_addopen(&files, 1, self.said.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	posix_spawn_file_actions_adddup2(&files, 1, 2);
+	pid_t pid;
+	int bad = posix_spawn(&pid, argv[0], &files, &how, (char **)argv, environ);
+	posix_spawn_file_actions_destroy(&files);
+	posix_spawnattr_destroy(&how);
+	if (bad) { [self fail:@(strerror(bad))]; return; }
+	dispatch_async(dispatch_get_global_queue(0, 0), ^{
+		int status = 0;
+		waitpid(pid, &status, 0);
+		dispatch_async(dispatch_get_main_queue(), ^{ if (!mine_known) [self ended:WIFEXITED(status) ? WEXITSTATUS(status) : 128]; });
+	});
+}
+
+- (void)ended:(int)code
+{
+	if (code == ENDING && self.tries++ < 40) {
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self start]; });
+		return;
+	}
+	if (code == JOINED) {
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+			if (!mine_known) [self fail:@"It has not opened a window. If the Windows desktop is open, it is there."];
+		});
+		return;
+	}
+	NSString *last;
+	for (NSString *line in [[NSString stringWithContentsOfFile:self.said encoding:NSUTF8StringEncoding error:nil] componentsSeparatedByString:@"\n"])
+		if ([line hasPrefix:@"liberoxs: "]) last = [line substringFromIndex:10];
+	if (code && last) [self fail:last];
+	else [NSApp terminate:nil];	/* Windows said it itself, or it did what it had to without a window */
+}
+
+- (BOOL)take:(int)c
+{
+	struct meeting m;
+	int fds[2];
+	union { struct cmsghdr h; char room[CMSG_SPACE(sizeof fds)]; } r;
+	struct iovec v = { &m, sizeof m };
+	struct msghdr h = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = &r, .msg_controllen = sizeof r };
+	struct timeval most = { .tv_sec = 1 };
+	setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &most, sizeof most);
+	if (recvmsg(c, &h, 0) != sizeof m || h.msg_controllen < CMSG_LEN(sizeof fds) || r.h.cmsg_type != SCM_RIGHTS || r.h.cmsg_len != CMSG_LEN(sizeof fds)) return NO;
+	memcpy(fds, CMSG_DATA(&r.h), sizeof fds);
+	density = m.density;
+	if (!take_screen(fds[0], m.memory, m.left, m.top)) { close(fds[0]); close(fds[1]); return NO; }
+	sock = fds[1];
+	mine = m.number;
+	mine_known = 1;
+	return write(c, "", 1) == 1;
+}
+
+- (void)become
+{
+	[self.window close];
+	self.window = nil;
+	unlink(self.said.fileSystemRepresentation);
+	Viewer *v = self.viewer;
+	CFBridgingRetain(self);	/* NSApp's delegate is not kept, and this one keeps the next */
+	NSApp.delegate = v;
+	[v applicationDidFinishLaunching:[NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
+	if (NSApp.active) [v applicationDidBecomeActive:[NSNotification notificationWithName:NSApplicationDidBecomeActiveNotification object:NSApp]];
+}
+@end
 
 @interface Hub : NSObject <NSApplicationDelegate>
 @property (strong) dispatch_source_t gone;
@@ -1202,6 +1456,10 @@ static NSString *make_app(NSData *d)
 	snprintf(a[4], 32, "%g", area.origin.x);
 	snprintf(a[5], 32, "%g", NSMaxY(area));
 	snprintf(a[6], 32, "%u", p.number);
+	NSString *bundle = p.app.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+	struct meeting m = { memory, density, area.origin.x, NSMaxY(area), p.number, 0 };
+	pid_t pid = meet(bundle, &m, sv[1]);
+	BOOL waited = pid != 0;
 	const char *argv[] = { p.app.fileSystemRepresentation, a[0], a[1], a[2], a[3], "program", a[4], a[5], a[6], NULL };
 	posix_spawn_file_actions_t files;
 	posix_spawnattr_t how;
@@ -1211,8 +1469,7 @@ static NSString *make_app(NSData *d)
 	for (int i = 0; i < 3; i++) posix_spawn_file_actions_addinherit_np(&files, i);
 	posix_spawn_file_actions_addinherit_np(&files, memory_fd);
 	posix_spawn_file_actions_addinherit_np(&files, sv[1]);
-	pid_t pid;
-	int bad = posix_spawn(&pid, argv[0], &files, &how, (char **)argv, environ);
+	int bad = waited ? 0 : posix_spawn(&pid, argv[0], &files, &how, (char **)argv, environ);
 	posix_spawn_file_actions_destroy(&files);
 	posix_spawnattr_destroy(&how);
 	close(sv[1]);
@@ -1231,7 +1488,7 @@ static NSString *make_app(NSData *d)
 		ssize_t n = read(fd, b, sizeof b);
 		if (n <= 0) {
 			dispatch_source_cancel(from);
-			dispatch_async(dispatch_get_global_queue(0, 0), ^{ waitpid(pid, NULL, 0); });
+			dispatch_async(dispatch_get_global_queue(0, 0), ^{ if (!waited) waitpid(pid, NULL, 0); });
 			if (p.fd != fd) return;
 			p.fd = -1;
 			if (self.active == p) self.active = nil;
@@ -1359,24 +1616,29 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc == 3 && !strcmp(argv[1], "icon")) { @autoreleasepool { return draw_icons(argv[2]); } }
+	if (argc == 1) @autoreleasepool {
+		if (NSBundle.mainBundle.infoDictionary[@"LiberoxsStarter"]) {
+			signal(SIGPIPE, SIG_IGN);
+			apart = 1;
+			seen = -1;
+			[NSApplication sharedApplication].activationPolicy = NSApplicationActivationPolicyRegular;
+			Starter *one = [Starter new];
+			NSApp.delegate = one;
+			[NSApp run];
+			return 0;
+		}
+	}
 	if (!program && argc != 5 + full + hub) {
 		fprintf(stderr, "usage: lxview <memory fd> <its bytes> <socket fd> <pixels in a point> [full | windows]\n");
 		return 2;
 	}
-	int fd = memory_fd = atoi(argv[1]);
-	memory = strtoul(argv[2], NULL, 10);
 	sock = atoi(argv[3]);
 	density = MAX(1, atof(argv[4]));
-	head = mmap(NULL, memory, PROT_READ, MAP_SHARED, fd, 0);
-	if (head == MAP_FAILED || !(width = head[1]) || !(height = head[2]) || HEADER + width * height * 4 > memory) {
+	if (!take_screen(atoi(argv[1]), strtoul(argv[2], NULL, 10), program ? atof(argv[6]) : 0, program ? atof(argv[7]) : 0)) {
 		perror("lxview: the screen memory");
 		return 1;
 	}
-	pixels = (const uint8_t *)head + HEADER;
-	if (program) {
-		area = NSMakeRect(atof(argv[6]), atof(argv[7]) - height / density, width / density, height / density);
-		mine = (uint32_t)strtoul(argv[8], NULL, 10);
-	}
+	if (program) mine = (uint32_t)strtoul(argv[8], NULL, 10);
 	signal(SIGPIPE, SIG_IGN);
 	@autoreleasepool {
 		const char *off = getenv("LIBEROXS_CLIPBOARD"), *name = getenv("LIBEROXS_PASTEBOARD");

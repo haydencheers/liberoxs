@@ -35,6 +35,8 @@ system drive](docs/first-desktop.png)
   ([docs/performance.md](docs/performance.md)).
 - `cmd.exe` and command-line programs run in your Mac terminal, which is their
   console.
+- Windows programs as Mac apps (a trial): `--app notepad` shows each window as one of the Mac's, with the program's
+  name and icon in the Dock. Keep the icon there to start the program with a click.
 - Separate environments: `--env NAME` is a Windows with its own disk, programs and accounts. Several can run at
   the same time, each with one desktop and up to 15 more terminals.
 - Several terminals can use one running Windows: run `tools/liberoxs` again in another. Each has a

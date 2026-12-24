@@ -1020,7 +1020,7 @@ int main(int argc, char **argv)
 		char text[1200];
 		snprintf(text, sizeof text, "a Windows is running on %s already; close it first", disk);
 		kcon_say(text);
-		return 1;
+		return getenv("LIBEROXS_DOCK") ? ENDING : 1;
 	}
 	if (disk_fd >= 0) {
 		fcntl(disk_fd, F_SETFD, FD_CLOEXEC);

@@ -293,7 +293,7 @@ Windows to bring it to the front. Test: `tests/windows.c`, with `LIBEROXS_VIEW_S
 
 Each program is an app of its own on the Mac. `lxagent` tells the program of each window, by its file: the name in the file's description
 and its icon (`struct agent_program`). The `lxview` that kstart starts (`Hub` in `host/lxview.m`) then has no window and is not in the Dock. It makes an app
-for each program, a copy of itself with that name and that icon on liberoxs' green-blue ground (`build/programs`, made once), and
+for each program, a copy of itself with that name and that icon on liberoxs' green-blue ground (`build/programs`), and
 starts it with a socket of its own. It gives each app its windows, and passes on what the apps send. The clipboard, web addresses and
 the keyboard's layout stay with the hub. Quit closes the program's windows as their X does, so the program can ask about what is not
 saved. An app that is forced to quit has its windows closed in Windows. When Windows turns to another program, the app in front gives
@@ -314,7 +314,15 @@ the window out of the screen as before (the 65th and later stay black when other
 no Direct3D here). An idle nearly full-screen window costs its Mac app 6 %: macOS converts the colours of all of it at each blink of the
 text cursor.
 
-One Mac screen only. The apps in `build/programs` cannot be started from the Dock yet.
+From the Dock. A program's app stays in `build/programs` and knows its program's file, its Windows' disk and `tools/liberoxs`
+(`Info.plist`, `Liberoxs...`; only when `tools/liberoxs` started that Windows). Clicked, macOS starts it without arguments (`Starter` in
+`host/lxview.m`). It runs `tools/liberoxs --app` for its program, which starts Windows or has the running one start the program
+(`AGENT_RUN`), and waits at a socket. When the program's first window comes, the hub finds it there and hands it the shared memory and
+its socket, so the process that was clicked is the program's app, with one icon. A click while Windows is ending waits for the end and starts
+it again (`kagent_end`: Windows ends or takes one more program, never both). One folder for each program and Windows, so the Dock's icon goes
+on working when the program or liberoxs is updated (`tools/viewer.sh` puts the new `lxview` in them).
+
+One Mac screen only.
 
 ## The fork
 
