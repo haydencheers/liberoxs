@@ -1,6 +1,6 @@
 # Which code base liberoxs starts from
 
-Written 21 Dec 2026. Clones: `reactos/` at `93a28d66819` (20 Dec 2026),
+Written 21 Dec 2026. Clones: `reactos/` at `93a28d66819` (20 Dec 2026; deleted on 24 Dec 2026, nothing uses it),
 `libernt/` at `e2499530` (21 Dec 2026, shallow clone). Counts by grep over
 `.c`, `.h`, `.cpp` files [V]; line counts include `.S` files.
 
