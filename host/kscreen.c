@@ -833,6 +833,7 @@ static void *scripter(void *arg)
 			for (int i = 1; i <= 20; i++) { mouse_at(x + (x2 - x) * i / 20, y + (y2 - y) * i / 20, 0); usleep(20000); }
 			usleep(50000); mouse_at(x2, y2, 0x0002);
 		}
+		else if (sscanf(c, "size %d %d", &x, &y) == 2) ask_size((uint32_t)x, (uint32_t)y);	/* as if the window were resized */
 		else if (!strncmp(c, "screens ", 8)) {
 			struct agent_screens s = { 0 };
 			int n = sscanf(c + 8, "%d %d %d %d %d %d %d %d", &s.screen[0].left, &s.screen[0].top, &s.screen[0].right, &s.screen[0].bottom,
