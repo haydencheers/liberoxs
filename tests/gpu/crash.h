@@ -17,6 +17,14 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
 	where(" at", r->ExceptionAddress);
 #ifdef __aarch64__
 	where(" lr", (void *)e->ContextRecord->Lr);
+	CONTEXT c = *e->ContextRecord;	// the frames of what crashed, not only of this handler
+	for (int n = 0; n < 40 && c.Pc; n++) {
+		DWORD64 base; void *data; DWORD64 frame;
+		where(" from", (void *)c.Pc);
+		PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Pc, &base, NULL);
+		if (!f) { if (c.Pc == c.Lr) break; c.Pc = c.Lr; continue; }
+		RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Pc, f, &c, &data, &frame, NULL);
+	}
 #endif
 	void *s[24]; int n = CaptureStackBackTrace(0, 24, s, NULL);
 	for (int i = 0; i < n; i++) where(" by", s[i]);

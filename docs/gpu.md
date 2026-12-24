@@ -1,6 +1,6 @@
 # Drawing on the Mac's GPU
 
-Windows programs get Vulkan 1.3 and OpenGL 2.1, drawn by the Mac's GPU. Direct3D is not on it yet. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
+Windows programs get Vulkan 1.3, OpenGL 2.1 and Direct3D 9, drawn by the Mac's GPU. Direct3D 10, 11 and 12 are not. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
 
 ![A match of 0 A.D.](0ad.png)
 
@@ -22,6 +22,25 @@ Messages and pictures are in memory that the program and the renderer both have;
 A crash in the renderer ends the drawing of one program, not Windows. The finished picture is copied into the program's window.
 
 Without the renderer, KosmicKrisp or the drivers on Windows' disk, OpenGL is drawn by the processor, as before.
+
+## Direct3D
+
+**8, 9 and DirectDraw** are Wine's (`wined3d`, which LiberNT has), drawing through OpenGL, so they go the way above. Two things had to be fixed [V]:
+
+- Wine draws through a hidden window of no height. Its picture without a size ended the renderer. The driver now says such a window is one row high, and the renderer refuses no picture for it.
+- OpenGL offered a window format that keeps a copy of the last picture. Wine chose it, and the copy back ended the program or left it waiting for ever. With Zink it is not offered.
+
+A test program (`tests/gpu/d3d9.c`, shaders 2.0, a texture, 300 triangles, 640x480), pixels read back: 0 wrong; 1,344 frames/s Arm, 1,376 64-bit Intel, 1,211 32-bit Intel [V, 24 Dec 2026].
+Not tried: a game, Direct3D 8 or DirectDraw on their own. Programs are told the adapter is "Microsoft Basic Render Driver"; one that refuses software drawing could refuse it.
+
+**10 and 11** [V]: LiberNT's own runtime, drawn by its software driver for Arm programs only; Intel programs get "not supported". Arm programs draw correctly off screen, and showing
+the picture fails (`0xd00000a3`), so no window shows anything. Looked at on the way:
+
+- *DXVK* (Direct3D as Vulkan, what Linux games use): current releases need geometry shaders and transform feedback. Apple's GPUs have neither (`tests/gpu/vkfeat.c`), and Vulkan here is 1.3 where DXVK 3 wants 1.4.
+  An older, changed DXVK made for Macs exists (Gcenx/DXVK-macOS) and was not tried [I].
+- *Mesa's own driver for them on Zink* (`d3d10zink`) builds from LiberNT's sources, at most to Direct3D 10, and would still meet the showing that fails.
+
+**12** was not looked at.
 
 ## Building it
 
@@ -57,3 +76,4 @@ Not tried: a long match with hundreds of units, more than one player, and whethe
 - OpenGL is 2.1; `MESA_GL_VERSION_OVERRIDE=3.3` lets programs try 3.3 [I, as in linoxs].
 - No `VK_EXT_custom_border_color`: some edges of textures may be the wrong colour. Zink says so once per program.
 - A picture is copied twice on its way to the screen.
+- No geometry shaders and no transform feedback: Apple's GPUs have none.

@@ -373,3 +373,28 @@ nothing gets to the window.
 **What goes wrong.** It is built for Intel Windows only, but Intel programs on Arm Windows need it too. They end with "VCRUNTIME140_1.dll was not found".
 
 **What we do.** The Intel one is put on the image (patch 0056).
+
+## Mesa: with Zink on Windows, a window format that keeps a copy of the picture ends the program
+
+**Project:** Mesa (26.2.2, `gallium/frontends/wgl`, with Zink). **Found:** 24 Dec 2026, by Direct3D 9. **Confirmed upstream:** no; seen only with our GPU path.
+
+**What goes wrong.** With `PFD_SWAP_COPY`, the picture is copied back from the one just shown. Zink's copy does not get that picture first: the program crashes, or with that mended waits for ever.
+
+**What we do.** With Zink such a format is not offered (`gpu/venus/venus.cmake`).
+
+## Mesa: a window of no height is reported with a size Vulkan cannot use
+
+**Project:** Mesa (26.2.2, `vulkan/wsi/wsi_common_win32.cpp`). **Found:** 24 Dec 2026, by Wine's hidden window. **Confirmed upstream:** by reading only.
+
+**What goes wrong.** It reports the window as 116 x 0 while saying the smallest picture is 1 x 1. Zink makes a 116 x 0 picture, which Metal ends the process for.
+
+**What we do.** The size is at least 1 x 1 (`gpu/venus/venus.cmake`), and our renderer gives such a picture one row.
+
+## LiberNT: Direct3D 11 windows stay black with the software driver
+
+**Project:** LiberNT (`d3d11`, `dxgi`, or our screen's driver: not known which). **Found:** 24 Dec 2026, by a test program. **Confirmed upstream:** no.
+
+**What goes wrong.** An Arm program draws correctly, then `Present` returns `0xd00000a3` and the window stays black. Intel programs cannot make a device at all:
+their setting names the software driver `softgpud3d.dll`, which is built for Arm only.
+
+**What we do.** Nothing yet (`gpu.md`).

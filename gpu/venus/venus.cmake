@@ -47,6 +47,12 @@ function(liberoxs_venus)
         endif()
     endforeach()
     list(REMOVE_DUPLICATES _runtime)
+    # A window of no height (wined3d has a hidden one) is one row, as minImageExtent says anyway: a picture
+    # without a size cannot be made, and Zink makes what the window's size says
+    liberoxs_changed(_win32 src/vulkan/wsi/wsi_common_win32.cpp
+        "(uint32_t)win_rect.right - (uint32_t)win_rect.left," "MAX2((uint32_t)win_rect.right - (uint32_t)win_rect.left, 1u),"
+        "(uint32_t)win_rect.bottom - (uint32_t)win_rect.top\n" "MAX2((uint32_t)win_rect.bottom - (uint32_t)win_rect.top, 1u)\n")
+    string(REGEX REPLACE "[^;]*wsi_common_win32\\.cpp" "${_win32}" _runtime "${_runtime}")
 
     file(GLOB _files "${_vn}/vn_*.c")
     list(FILTER _files EXCLUDE REGEX "vn_(android|renderer_vtest|renderer_virtgpu|renderer_sim_syncobj|instance)\\.c$")
@@ -70,13 +76,14 @@ function(liberoxs_venus)
         target_include_directories(${_t} PRIVATE "${LIBEROXS_GPU}/include" "${_out}" "${_vn}" "${PROJECT_SOURCE_DIR}/src/virtio"
             "${PROJECT_SOURCE_DIR}/src/virtio/venus-protocol" "${PROJECT_BINARY_DIR}/src/vulkan/runtime" "${PROJECT_SOURCE_DIR}/src/vulkan/runtime"
             "${PROJECT_SOURCE_DIR}/include/winddk" "${LIBEROXS_GPU}/../../overlay/libernt/sdk/include/libernt")
+        target_include_directories(${_t} PRIVATE "${PROJECT_SOURCE_DIR}/src/vulkan/wsi")
         target_include_directories(${_t} SYSTEM PRIVATE "${_dx}")
         target_compile_definitions(${_t} PRIVATE VN_USE_WSI_PLATFORM MESA_VK_LOG=0)
         target_compile_options(${_t} PRIVATE "$<$<COMPILE_LANGUAGE:C>:-Wno-override-init>" "$<$<COMPILE_LANGUAGE:C>:-Wno-initializer-overrides>")
     endforeach()
     target_compile_options(vulkan_liberoxs PRIVATE "SHELL:-include ${LIBEROXS_GPU}/include/lx_compat.h")
     # windows' pictures the ordinary Windows way: LiberNT's own is for its software renderers
-    set_source_files_properties("${PROJECT_SOURCE_DIR}/src/vulkan/wsi/wsi_common_win32.cpp" PROPERTIES COMPILE_OPTIONS "-U__LIBERNT__")
+    set_source_files_properties("${_win32}" PROPERTIES COMPILE_OPTIONS "-U__LIBERNT__")
     target_link_libraries(vulkan_liberoxs PRIVATE "-Wl,--whole-archive" venus_runtime "-Wl,--no-whole-archive"
         vulkan_util vtn nir compiler xmlconfig mesa_util mesa_util_simd blake3 mesa_util_c11
         "-static-libgcc" "-static-libstdc++" "-static" "-pthread" "-Wl,--gc-sections" "-Wl,-O1"
@@ -93,6 +100,14 @@ function(liberoxs_venus)
     list(FILTER _sources EXCLUDE REGEX "/targets/wgl/wgl\\.c$")
     set_target_properties(mesa_gallium PROPERTIES SOURCES "${_sources};${_wgl}"
         RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    # With Zink, no window format that keeps a copy of the shown picture (PFD_SWAP_COPY): the copy back is
+    # from the window just shown, where Zink ends the program or waits for ever. wined3d takes such a format
+    # when there is one; without, it does its partial pictures another way.
+    liberoxs_changed(_formats src/gallium/frontends/wgl/stw_pixelformat.c
+        "pfi->pfd.dwFlags |= flags" "pfi->pfd.dwFlags |= stw_dev->zink && (flags & PFD_SWAP_COPY) ? (flags & ~PFD_SWAP_COPY) | PFD_SWAP_EXCHANGE : flags")
+    get_target_property(_wglsources wgl SOURCES)
+    list(FILTER _wglsources EXCLUDE REGEX "/stw_pixelformat\\.c$")
+    set_target_properties(wgl PROPERTIES SOURCES "${_wglsources};${_formats}")
     # LiberNT's build tells only the last step about Zink; without this no window is ever a swap chain
     target_compile_definitions(wgl PRIVATE GALLIUM_ZINK VK_USE_PLATFORM_WIN32_KHR)
     target_include_directories(mesa_gallium PRIVATE "${PROJECT_SOURCE_DIR}/src/gallium/targets/wgl")

@@ -57,7 +57,7 @@ system drive](docs/first-desktop.png)
   written in place.
 - PowerShell 7 and .NET run (`--pwsh`), typed into in your terminal, line
   editor included. PowerShell is downloaded separately.
-- Graphics on the Mac's GPU: Vulkan and OpenGL 2.1, for Arm and Intel
+- Graphics on the Mac's GPU: Vulkan, OpenGL 2.1 and Direct3D 9, for Arm and Intel
   programs. The game 0 A.D. plays ([docs/gpu.md](docs/gpu.md)).
 - Networking: Windows is a computer behind a router (libslirp), reaching
   the internet through the Mac's own connections, so the Mac's VPN and DNS
@@ -81,7 +81,7 @@ system drive](docs/first-desktop.png)
   speed; a tiny one starts in 0.05 s (x64) or 0.11–0.14 s (x86). No real x86 (32-bit) software has been tried.
 - Without a desktop, terminals and `--window` run as Windows' user, but as SYSTEM when that user has a password
   (`--login` asks for it, in terminals only) and before the desktop's first start.
-- Direct3D on the Mac's GPU; OpenGL beyond 2.1.
+- Direct3D 10, 11 and 12; OpenGL beyond 2.1.
 - A rare hang during start-up was found and fixed on 22 Dec 2026. Too few runs
   have happened since to call it gone.
 

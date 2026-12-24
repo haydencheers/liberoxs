@@ -523,6 +523,13 @@ static void change_image(VkImageCreateInfo *i)
 	 * for programs that read in a shader what is in the window already. */
 	if (i->tiling == VK_IMAGE_TILING_LINEAR)
 		i->usage &= ~(VkImageUsageFlags)VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+	/* Vulkan has no picture without a size, and Metal ends us for one. Mesa
+	 * asks for it anyway for a window of no height, as wined3d's hidden one:
+	 * it gets one row, which nobody sees. */
+	if (!i->extent.width)
+		i->extent.width = 1;
+	if (!i->extent.height)
+		i->extent.height = 1;
 }
 
 static VkResult create_image(VkDevice d, const VkImageCreateInfo *i, const VkAllocationCallbacks *a, VkImage *o)
