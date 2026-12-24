@@ -14,7 +14,8 @@ moves the pin and puts the patches on again, in a second checkout
   The build reuses the archives of the last build; a new version of one is a
   download (`look` shows changes under `submodules/`). After a build,
   `grep -c Downloading build/sync/build.log` should be 0.
-- No disk of Windows is touched. The owner runs `tools/liberoxs --update`.
+- No disk of Windows is touched. The owner runs `tools/liberoxs --update`. After
+  a promote, a disk from before is turned away until it has been updated.
 - liberoxs has stopped the whole Mac before (upstream-bugs.md, entries 1 and 2):
   ask the owner to save their work before testing, and do not leave a change to
   executable mappings or to restarting untested by hand.
@@ -72,3 +73,4 @@ long gap makes conflicts much harder.
 
 | Date | From | To | Notes |
 |---|---|---|---|
+| 25 Dec 2026 | `e2499530df` | `630b088994` (`stable`) | Trial, passed, waiting for the owner before `promote`. 3902 of 4113 pass, no regressions after patches 0060 and 0061 (two upstream commits taken out, [upstream-bugs.md](upstream-bugs.md)); `ucrtbase` `float_legacy` is a new upstream test that fails |
