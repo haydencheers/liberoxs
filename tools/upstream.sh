@@ -6,10 +6,10 @@
 #   tools/upstream.sh status          pin, branch, how much upstream code is changed
 #   tools/upstream.sh fetch           clone or fetch LiberNT; check out the pin
 #   tools/upstream.sh apply           fresh branch "liberoxs" at the pin + patches + overlay
+#   tools/upstream.sh overlay         copy overlay/libernt/ in again, as a commit
 #   tools/upstream.sh save            write the branch's commits back as patches/libernt/
-#   tools/upstream.sh bump <commit>   move the pin, re-apply; stops at the first conflict
 #
-# Nothing is ever pushed. Plan F.1 describes the update procedure.
+# Moving to a newer LiberNT is tools/sync.sh (docs/updating.md). Nothing is ever pushed.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 L=$here/libernt
@@ -34,53 +34,44 @@ apply)
 		exit 1
 	fi
 	git -C "$L" checkout -q -B liberoxs "$pin"
-	n=0
-	for p in "$P"/*.patch; do
-		[ -e "$p" ] || break
-		git -C "$L" am -q --3way "$p" || { echo "conflict in $(basename "$p"); resolve in libernt/ (git am --continue), then tools/upstream.sh save" >&2; exit 1; }
-		n=$((n + 1))
-	done
-	if [ -n "$(find "$OV" -type f ! -name .keep 2>/dev/null)" ]; then
-		rsync -a --exclude=.keep "$OV"/ "$L"/
-		git -C "$L" add -A
-		git -C "$L" -c user.name=liberoxs -c user.email=liberoxs@localhost commit -q -m "liberoxs overlay (new files, from overlay/libernt)" || true
+	if ! git -C "$L" -c user.name=liberoxs -c user.email=liberoxs@localhost am -q --3way "$P"/*.patch; then
+		echo "conflict: resolve it in $L, then 'git am --continue' there (the rest of the series follows)," >&2
+		echo "then tools/upstream.sh overlay and tools/upstream.sh save" >&2
+		exit 1
 	fi
-	echo "branch liberoxs: pin + $n patches + overlay"
+	"$0" overlay
+	;;
+overlay)
+	rsync -a --exclude=.keep "$OV"/ "$L"/
+	find "$OV" -type f ! -name .keep | sed "s|^$OV/||" | git -C "$L" add -f --pathspec-from-file=-
+	git -C "$L" diff --cached --quiet ||
+		git -C "$L" -c user.name=liberoxs -c user.email=liberoxs@localhost commit -q -m "liberoxs overlay (new files, from overlay/libernt)"
+	echo "branch liberoxs: pin + $(ls "$P"/*.patch | wc -l | tr -d ' ') patches + overlay"
 	;;
 save)
-	rm -f "$P"/*.patch
-	# patches are the commits after the pin, except the overlay commit, numbered in commit order
+	# written aside first: a failure must not lose the patches there are
+	new=$(mktemp -d "${TMPDIR:-/tmp}/lxpatches.XXXXXX")
 	i=0
 	for h in $(git -C "$L" log --reverse --format=%H "$pin"..liberoxs); do
 		case $(git -C "$L" log -1 --format=%s "$h") in "liberoxs overlay"*) continue ;; esac
 		i=$((i + 1))
-		git -C "$L" format-patch -q -1 --zero-commit --no-signature --start-number "$i" -o "$P" "$h"
+		git -C "$L" format-patch -q -1 --zero-commit --no-signature --start-number "$i" -o "$new" "$h"
 	done
+	[ $i -gt 0 ] || { echo "no patches between the pin and the branch; nothing saved" >&2; exit 1; }
+	rm -f "${P:?}"/*.patch
+	mv "$new"/*.patch "$P"/
+	rmdir "$new"
 	echo "saved $i patches to patches/libernt/"
-	;;
-bump)
-	new=${2:?usage: tools/upstream.sh bump <commit>}
-	git -C "$L" fetch --depth 1 origin "$new"
-	full=$(git -C "$L" rev-parse "$new^{commit}")
-	sed -i '' "s/^libernt .*/libernt $(echo "$url" | sed 's/[\/&]/\\&/g') $full/" "$here/UPSTREAM"
-	pin=$full
-	echo "pin moved to $full; re-applying"
-	"$0" apply
 	;;
 status)
 	echo "pin:      $pin"
 	echo "checkout: $(git -C "$L" rev-parse HEAD 2>/dev/null || echo none) ($(git -C "$L" rev-parse --abbrev-ref HEAD 2>/dev/null))"
-	echo "patches:  $(ls "$P"/*.patch 2>/dev/null | wc -l | tr -d ' ')"
-	echo "overlay:  $(find "$OV" -type f ! -name .keep 2>/dev/null | wc -l | tr -d ' ') files"
-	if [ -d "$L/.git" ] && git -C "$L" rev-parse -q --verify liberoxs >/dev/null; then
-		echo "upstream files changed by the patches (the number to keep small):"
-		ov=$(git -C "$L" log --format=%H --grep='^liberoxs overlay' -1 "$pin"..liberoxs)
-		if [ -n "$ov" ]; then end="$ov~1"; else end=liberoxs; fi
-		git -C "$L" diff --shortstat "$pin" "$end"
-	fi
+	echo "overlay:  $(find "$OV" -type f ! -name .keep 2>/dev/null | wc -l | tr -d ' ') files of our own"
+	echo "patches:  $(ls "$P"/*.patch 2>/dev/null | wc -l | tr -d ' '), changing $(cat "$P"/*.patch | sed -n 's|^diff --git a/\(.*\) b/.*|\1|p' | sort -u | wc -l | tr -d ' ') upstream files (to be kept small)"
+	cat "$P"/*.patch | git apply --numstat - 2>/dev/null | awk '{ a += $1; d += $2 } END { printf "          %d lines added, %d removed\n", a, d }'
 	;;
 *)
-	sed -n 2,12p "$0"
+	sed -n 2,13p "$0"
 	exit 1
 	;;
 esac

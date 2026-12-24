@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run LiberNT's kernel (the LIBEROXS build) inside a macOS process (plan R1).
 #   tools/run-kstart.sh            build the host and the symbol map if they are out of date, run
+#   LIBEROXS_BUILD_ONLY=1 ...      only build them
 # Build the kernel first:  . tools/libernt-env.sh; cd libernt/output-Clang-arm64-debug-liberoxs-O2; ninja ntoskrnl
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,6 +29,7 @@ if stale build/ntoskrnl-liberoxs.syms "$out/symbols/ntoskrnl.exe" tools/run-ksta
 	"$HOME/.local/opt/rosbe/llvm/bin/llvm-nm" -n "$out/symbols/ntoskrnl.exe" | awk '$2 ~ /^[tTdDbBrR]$/' > build/syms.$$
 	mv build/syms.$$ build/ntoskrnl-liberoxs.syms
 fi
+[ -z "$LIBEROXS_BUILD_ONLY" ] || exit 0
 mkdir -p build/nls
 cp "$out/media/nls/c_1252.nls" "$out/media/nls/c_437.nls" "$here/libernt/media/nls/l_intl.nls" build/nls/
 # macOS's nano malloc zone (0x6000_0000_0000) would sit in the kernel's system space
