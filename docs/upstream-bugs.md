@@ -411,3 +411,14 @@ Worked around in patch 0058. Not reported.
 A win32k section view larger than memory is granted by growing the page file, and drawing on it then stops Windows
 with an unresolved kernel page fault. Seen on liberoxs; that plain LiberNT with a large disk does the same is our
 guess, not tried. Worked around in patch 0059. Not reported.
+
+## LiberNT: two commits that broke tests which passed here (25 Dec 2026)
+
+Found by the first update, from the pin of 21 December to `630b088994`. Taken out again by patches 0060 and 0061
+(each a plain revert, so a later update can drop it and see). Seen on liberoxs only; plain LiberNT was not tried, so
+either may be ours meeting theirs. Not reported.
+
+- `630b088994`, software devices created under the root are configured from the driver database: after it
+  `user32` `DisplayTopology` and `RemoteDisplayContent` fail and `RemoteDisplayModeRemoval` hangs.
+- `237b9e998f`, floating-point status on the CRT maths shortcuts: after it `ucrtbase` `C99Math` (handler called
+  twice) and `erf_special` fail. It may depend on the optimisation level, which is ours (`OPTIMIZE=5`).

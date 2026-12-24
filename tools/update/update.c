@@ -40,14 +40,15 @@ static int fail(const char *what, const WCHAR *path)
 	return 0;
 }
 
-static int privilege(const WCHAR *name)
+/* by number: looking the name up asks a service, which core mode does not run */
+static int privilege(const WCHAR *name, DWORD number)
 {
 	HANDLE t;
 	TOKEN_PRIVILEGES p = { .PrivilegeCount = 1 };
 	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &t)) return fail("no token", name);
 	p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-	int ok = LookupPrivilegeValueW(NULL, name, &p.Privileges[0].Luid) &&
-		 AdjustTokenPrivileges(t, FALSE, &p, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS;
+	p.Privileges[0].Luid.LowPart = number;
+	int ok = AdjustTokenPrivileges(t, FALSE, &p, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS;
 	if (!ok) fail("not allowed", name);
 	CloseHandle(t);
 	return ok;
@@ -202,7 +203,7 @@ int wmain(int argc, WCHAR **argv)
 	if (argc < 3) { printf("update SOURCE TARGET [/check]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
 	swprintf(result, MAXP, L"%ls\\result.txt", argv[1]);
-	if (!privilege(L"SeBackupPrivilege") || !privilege(L"SeRestorePrivilege")) return 1;
+	if (!privilege(L"SeBackupPrivilege", 17) || !privilege(L"SeRestorePrivilege", 18)) return 1;
 	ours = malloc(PART); theirs = malloc(PART);
 	swprintf(old_dir, MAXP, L"\\\\?\\%ls\\Windows\\liberoxs-old", argv[2]);
 	swprintf(list, MAXP, L"%ls\\files.txt", argv[1]);
