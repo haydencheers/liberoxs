@@ -29,9 +29,9 @@ if stale build/ntoskrnl-liberoxs.syms "$out/symbols/ntoskrnl.exe" tools/run-ksta
 	"$HOME/.local/opt/rosbe/llvm/bin/llvm-nm" -n "$out/symbols/ntoskrnl.exe" | awk '$2 ~ /^[tTdDbBrR]$/' > build/syms.$$
 	mv build/syms.$$ build/ntoskrnl-liberoxs.syms
 fi
-[ -z "$LIBEROXS_BUILD_ONLY" ] || exit 0
 mkdir -p build/nls
 cp "$out/media/nls/c_1252.nls" "$out/media/nls/c_437.nls" "$here/libernt/media/nls/l_intl.nls" build/nls/
+[ -z "$LIBEROXS_BUILD_ONLY" ] || exit 0
 # macOS's nano malloc zone (0x6000_0000_0000) would sit in the kernel's system space
 export MallocNanoZone=0
 # a safety net past the host's own timeout; LIBEROXS_TIMEOUT=0 is none at all
