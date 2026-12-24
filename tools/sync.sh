@@ -144,7 +144,11 @@ test)
 	[ "${2:-full}" != full ] || git -C "$tree" rev-parse HEAD > "$state/passed"
 	;;
 promote)
-	[ "$(cat "$state/passed" 2>/dev/null)" = "$(git -C "$tree" rev-parse HEAD 2>/dev/null)" ] || fail "the full tests have not passed on what is there"
+	passed=$(cat "$state/passed" 2>/dev/null)
+	{ [ -n "$passed" ] && git -C "$tree" diff --quiet "$passed" HEAD -- . ':!docs'; } || fail "the full tests have not passed on what is there"
+	# before anything is moved: would the two histories go together?
+	git -C "$here" merge-tree --write-tree HEAD "$(cat "$state/branch")" >/dev/null ||
+		fail "merging $(cat "$state/branch") would conflict; bring the files in $tree to what this checkout has, and commit there"
 	[ -z "$(git -C "$here" status --porcelain)" ] || fail "commit or put away the changes in $here first"
 	! in_use || fail "Windows is running from $here; close it first"
 	lost=$(overlay_saved)
