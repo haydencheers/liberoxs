@@ -122,3 +122,18 @@ fail. What it would take to be real: a Mac driver with geometry shaders (Mesa's 
 early 2027), a newer renderer protocol, and an answer for wireframe. Mesa 27.0 would also allow DXVK 3.
 
 The trial's files are not in the repository (`build/dxvk/`).
+
+### With a newer Mac driver (25 December 2026)
+
+linoxs built KosmicKrisp by hand from Mesa with merge request !44928 (transform feedback, on a tree with geometry
+shaders; how, in linoxs `docs/decisions/0014-gpu.md`). Neither is in a Mesa release yet. A copy of that build, chosen
+with `LIBEROXS_GPU_DRIVER=/path/to/libvulkan_kosmickrisp.dylib`, and the normal renderer:
+
+- OpenGL is **3.3** (compatibility profile) instead of 2.1, for Arm and both Intel kinds; OpenGL, Direct3D 9 and Vulkan
+  test programs have no wrong pixels, at about the same speed. A known gap of that driver: `GL_PRIMITIVES_GENERATED`
+  gives 0 without transform feedback running. Games and long runs were not tried.
+- DXVK needs only two claims now, `fillModeNonSolid` and `VK_KHR_pipeline_library`. Direct3D 11 with a geometry shader
+  draws correctly (2,200 to 2,500 frames a second). So of the two gaps above, only wireframe is left.
+
+liberoxs does not use or build that driver by itself.
+
