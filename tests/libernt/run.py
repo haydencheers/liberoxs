@@ -148,7 +148,7 @@ def alone(key, desktop):
     lines = ['start "" C:\\Windows\\explorer.exe', 'ping -n 8 127.0.0.1 >nul'] if desktop else []
     name = 'one-%s-%s' % (mod, test)
     shutil.rmtree('%s/share/%s' % (WORK, name), ignore_errors=True)
-    share, done = boot(name, lines + ['"%s" %s > M:\\1.txt 2>&1' % (EXE % mod, test), r'echo %errorlevel%> M:\rc.txt'], ['1.txt', 'rc.txt'], 150)
+    share, done = boot(name, lines + ['"%s" %s > M:\\1.txt 2>&1' % (EXE % mod, test), r'>M:\rc.txt echo %errorlevel%'], ['1.txt', 'rc.txt'], 150)
     return state_of(read(share + '/1.txt'), read(share + '/rc.txt').strip()) if done else 'hung'
 
 def load(path):
