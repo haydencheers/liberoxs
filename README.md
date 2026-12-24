@@ -112,6 +112,7 @@ tools/liberoxs --update          # newer Windows files on your disk; the rest st
 tools/liberoxs --compact         # give the room of deleted files back to the Mac
 tools/liberoxs --env work --desktop   # another, separate Windows, made when first used
 tools/liberoxs --manager         # the app for all of this: build/Liberoxs Manager.app, which can stay in the Dock
+tools/liberoxs --set cpus=4 --set memory=4 --set disk=128   # processors, GB of memory and of disk; kept
 tools/liberoxs --envs            # the ones there are
 tools/liberoxs --fresh           # start again from the built disk image: erases your disk
 ```
@@ -139,7 +140,7 @@ A disk made before 23 December 2026 stays as it was: `X:`, 3 or 4 GB. Only a new
   mirrored are emulated one at a time.
 - **User mode.** Windows programs run in a Hypervisor.framework VM on the same
   thread. System calls and page faults return to the kernel.
-- **Threading.** Windows has two processors (`LIBEROXS_CPUS` changes it). Each is one
+- **Threading.** Windows has two processors (`--set cpus=N` changes it). Each is one
   Mac thread with its own virtual CPU. Helper threads provide the timer, the
   screen and the window's input.
 - **Devices** are small LiberNT drivers that talk to the host: an interrupt

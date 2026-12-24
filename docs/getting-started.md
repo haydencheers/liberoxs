@@ -163,10 +163,19 @@ prompt in your terminal.
 | `LIBEROXS_TYPE=text` | Type text into the window (with `LIBEROXS_TYPE_AFTER=seconds`); prints how long each key took to show |
 | `LIBEROXS_SHARE_DRIVE=letter` | The drive letter for `--share` (default `M`) |
 | `LIBEROXS_RAM=N` | Windows' memory in MiB (2048 unless set; macOS provides only what is used) |
-| `LIBEROXS_CPUS=N` | Windows gets N processors (2 unless set; 1, 2 and 4 are tested, 8 is the most). More than one needs a disk from the latest build; until you run `tools/liberoxs --update`, liberoxs uses one |
+| `LIBEROXS_CPUS=N` | Windows gets N processors (2 unless set; 1, 2 and 4 are tested, 8 is the most). More than one needs Windows files from 23 December 2026 or later; until you run `tools/liberoxs --update`, liberoxs uses one with older ones |
 | `LIBEROXS_SOUND=none` | No sound card. `=FILE.wav`: what Windows plays goes into that file and nothing is heard |
 | `LIBEROXS_CLIPBOARD=0` | As `--no-clipboard` |
 | `LIBEROXS_VERBOSE=1` | With a window: the host's messages in the terminal, not in `build/liberoxs.log` |
 | `LIBEROXS_NET=none` | No network: Windows' adapter does not start |
+
+`LIBEROXS_RAM` and `LIBEROXS_CPUS` are for one start. To keep it, for each profile: Settings in Liberoxs Manager, or
+
+```bash
+tools/liberoxs --set cpus=4 --set memory=4 --set disk=128
+```
+
+Processors (1 to 8) and memory (GB, up to three quarters of the Mac's) count from the next start. The disk (GB) needs Windows shut down and can only
+grow. Disks from before 24 December 2026 are kept in memory and cannot.
 
 More, for comparing and debugging, are listed in [performance.md](performance.md).

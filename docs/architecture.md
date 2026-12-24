@@ -345,6 +345,10 @@ SIGTERM, which only writes the disk. Tests: `LIBEROXS_MANAGER_SCRIPT` (the head 
 Whether a program started, `lxagent` tells for each (`AGENT_STARTED`); then the command that asked for it says why not and ends with an error. A name
 that is no file is looked up as the Start menu's Run does (App Paths, documents, folders).
 
+**What a Windows gets.** `--set cpus=, memory=, disk=` (Settings in the app) keeps processors and memory in `DISK.settings`; `LIBEROXS_CPUS` and
+`LIBEROXS_RAM` win over it for one start. A larger disk is made on an APFS clone (`tools/grow`): the file gets longer, a program in Windows grows the
+partition and NTFS over it, a second start checks the size from the disk, and only then does the clone take the disk's name.
+
 ### The pointer
 
 The Mac draws it. Windows' display driver hands over its picture (`cdd`, `dxgkrnl`, `softgpu`; patch 0055), up to 128 x 128: the text cursor is

@@ -4,7 +4,7 @@
 // one does with them, to click on. All of it is done by tools/liberoxs; what is started goes on when this app is quit.
 //
 // For tests, LIBEROXS_MANAGER_SCRIPT: commands separated by ';':
-//   select NAME | open PROGRAM | desktop | stop | stopnow | update | new NAME | copy NAME | remove | search TEXT | sheet new|copy|remove|run
+//   select NAME | open PROGRAM | desktop | stop | stopnow | update | new NAME | copy NAME | remove | search TEXT | sheet new|copy|remove|run|settings | set cpus=N memory=GB disk=GB
 //   click X Y | wait SECONDS | until STATE | snapshot FILE.png | print | quit
 // With it nothing is ever done to the default profile.
 import AppKit
@@ -64,7 +64,7 @@ enum Tool {
 // MARK: what there is
 
 struct Profile: Identifiable, Equatable {
-    enum State: String { case none, stopped, running, updating }
+    enum State: String { case none, stopped, running, updating, growing }
     let name: String
     let state: State
     let mode: String        // desktop, apps, window, terminal; "": not known
@@ -72,7 +72,9 @@ struct Profile: Identifiable, Equatable {
     let bytes: Int64
     let used: Date
     let current: Bool       // from the latest build
+    let slow: Bool          // so old that it runs with one processor
     let disk: String
+    let cpus: Int, memory: Int, size: Int   // memory in MB; of the disk in GB, 0: an old one, kept in memory
     var id: String { name }
     var isDefault: Bool { name == "default" }
     var title: String { isDefault ? "Default" : name }
@@ -80,14 +82,15 @@ struct Profile: Identifiable, Equatable {
 
     init?(_ line: String) {
         let f = line.components(separatedBy: "\t")
-        guard f.count == 7, let s = State(rawValue: f[1]) else { return nil }
+        guard f.count == 10, let s = State(rawValue: f[1]) else { return nil }
         name = f[0]; state = s
         let how = f[2].split(separator: " ")
         pid = how.first.flatMap { pid_t($0) } ?? 0
         mode = how.count == 2 ? String(how[1]) : ""
         bytes = (Int64(f[3]) ?? 0) << 10
         used = Date(timeIntervalSince1970: Double(f[4]) ?? 0)
-        current = f[5] == "1"; disk = f[6]
+        current = f[5] == "1"; slow = f[5] == "-1"; disk = f[6]
+        cpus = Int(f[7]) ?? 2; memory = Int(f[8]) ?? 2048; size = Int(f[9]) ?? 0
     }
 }
 
@@ -134,7 +137,7 @@ struct Program: Identifiable, Equatable {
 }
 
 struct Problem: Identifiable { let id = UUID(); let title: String, text: String }
-enum Sheet: Identifiable { case new, copy(Profile), run(Profile); var id: String { "\(self)" } }
+enum Sheet: Identifiable { case new, copy(Profile), run(Profile), settings(Profile); var id: String { "\(self)" } }
 
 @MainActor
 final class Model: ObservableObject {
@@ -262,6 +265,14 @@ final class Model: ObservableObject {
         }
     }
 
+    /// Processors, GB of memory, GB of disk: what is to change. What went wrong, or nil
+    func set(_ p: Profile, _ values: [String]) async -> String? {
+        guard allowed(p) else { return "not in a test" }
+        let r = await Tool.run(p.arguments + values.flatMap { ["--set", $0] })
+        await refresh()
+        return r.code == 0 ? nil : Tool.reason(r.text) ?? r.text
+    }
+
     /// what went wrong, or nil
     func make(_ name: String, from: Profile?) async -> String? {
         let r = await Tool.run(["--env", name] + (from.map { ["--from", $0.name] } ?? []) + ["--new"])
@@ -308,6 +319,7 @@ struct Main: View {
             case .new: NewSheet(model: model, from: nil)
             case .copy(let p): NewSheet(model: model, from: p)
             case .run(let p): RunSheet(model: model, profile: p)
+            case .settings(let p): SettingsSheet(model: model, profile: p)
             }
         }
         .alert(item: $model.problem) { Alert(title: Text($0.title), message: Text($0.text)) }
@@ -339,6 +351,7 @@ struct Actions: View {
     var off: Bool { profile.state != .stopped || model.updating[profile.name] != nil }
     var body: some View {
         Button("Run a Command…") { model.sheet = .run(profile) }.disabled(model.updating[profile.name] != nil)
+        Button("Settings…") { model.sheet = .settings(profile) }.disabled(model.updating[profile.name] != nil || [.updating, .growing].contains(profile.state))
         Divider()
         Button("Update Windows") { model.update(profile) }.disabled(off || profile.current)
         Button("Make a Copy…") { model.sheet = .copy(profile) }.disabled(off)
@@ -359,6 +372,7 @@ struct Detail: View {
         switch profile.state {
         case .none: return "Not made yet. It is made when you first open something."
         case .updating: return "Being updated"
+        case .growing: return "Its disk is being made larger"
         case .stopped: return "Off. Last used \(profile.used.formatted(date: .abbreviated, time: .shortened)). \(ByteCountFormatter.string(fromByteCount: profile.bytes, countStyle: .file)) on this Mac"
         case .running:
             switch profile.mode {
@@ -369,7 +383,10 @@ struct Detail: View {
             }
         }
     }
-    var busy: Bool { model.updating[profile.name] != nil || profile.state == .updating || model.stopping.contains(profile.name) }
+    var machine: String {
+        "\(profile.slow ? 1 : profile.cpus) processor\(profile.slow || profile.cpus == 1 ? "" : "s"), \(memoryText(profile.memory)) of memory" + (profile.size > 0 ? ", \(profile.size) GB disk" : "")
+    }
+    var busy: Bool { model.updating[profile.name] != nil || [.updating, .growing].contains(profile.state) || model.stopping.contains(profile.name) }
     var shown: [Program] { model.list(profile).filter { model.search.isEmpty || $0.name.localizedCaseInsensitiveContains(model.search) } }
 
     var body: some View {
@@ -379,6 +396,8 @@ struct Detail: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(profile.title).font(.largeTitle.bold())
                         Text(status).foregroundStyle(.secondary)
+                        Button { model.sheet = .settings(profile) } label: { Text(machine) }
+                            .buttonStyle(.link).disabled(busy).help("Change them")
                     }
                     Spacer()
                     if profile.state == .running {
@@ -394,7 +413,7 @@ struct Detail: View {
                     Note(symbol: nil, text: "Updating Windows. This can take a minute or two; your programs, accounts and files stay.\n\(line)")
                 } else if !profile.current && profile.state != .none {
                     HStack {
-                        Note(symbol: "arrow.down.circle", text: "This Windows is from an older build and runs slower. The update keeps your programs, accounts and files.")
+                        Note(symbol: "arrow.down.circle", text: (profile.slow ? "This Windows is from an older build and runs with one processor. " : "There is a newer build of Windows. ") + "The update keeps your programs, accounts and files.")
                         Button("Update") { model.update(profile) }.disabled(profile.state != .stopped).help(profile.state == .running ? "Shut it down first" : "")
                     }
                 }
@@ -488,6 +507,72 @@ struct NewSheet: View {
     }
 }
 
+func memoryText(_ mb: Int) -> String { mb % 1024 == 0 ? "\(mb >> 10) GB" : "\(mb) MB" }
+
+/// How much of the Mac a Windows gets. Processors and memory count from its next start; the disk needs it off, and only grows.
+struct SettingsSheet: View {
+    @ObservedObject var model: Model
+    let profile: Profile
+    @Environment(\.dismiss) private var dismiss
+    @State private var cpus: Int
+    @State private var memory: Int
+    @State private var size: Int
+    @State private var working = false
+    @State private var wrong: String?
+
+    init(model: Model, profile: Profile) {
+        self.model = model; self.profile = profile
+        _cpus = State(initialValue: profile.cpus); _memory = State(initialValue: profile.memory); _size = State(initialValue: profile.size)
+    }
+    private var mac: Int { Int(ProcessInfo.processInfo.physicalMemory >> 30) }
+    private var memories: [Int] {      // as tools/liberoxs allows
+        Set([1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128].filter { $0 <= mac * 3 / 4 }.map { $0 << 10 } + [profile.memory]).sorted()
+    }
+    private var sizes: [Int] { [profile.size] + [128, 256, 512, 1024, 2000].filter { $0 > profile.size } }
+    private var state: Profile.State { model.profiles.first { $0.name == profile.name }?.state ?? profile.state }
+    private var changes: [String] {
+        (cpus != profile.cpus ? ["cpus=\(cpus)"] : []) + (memory != profile.memory ? ["memory=\(memory >> 10)"] : []) + (size != profile.size ? ["disk=\(size)"] : [])
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Settings of “\(profile.title)”").font(.title2.bold())
+            Form {
+                Picker("Processors", selection: $cpus) { ForEach(1...8, id: \.self) { Text("\($0)") } }
+                Picker("Memory", selection: $memory) { ForEach(memories, id: \.self) { Text(memoryText($0)) } }
+                if profile.size > 0 && profile.state != .none {
+                    Picker("Disk", selection: $size) { ForEach(sizes, id: \.self) { Text(String($0) + " GB") } }.disabled(state != .stopped)
+                }
+            }
+            .disabled(working)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("This Mac has \(ProcessInfo.processInfo.processorCount) processors and \(mac) GB of memory. Windows takes memory as it uses it, up to this.")
+                if profile.size > 0 { Text("A disk can only become larger. It takes room on the Mac only for what is on it." + (state == .running ? " Shut Windows down to change it." : "")) }
+                else if profile.state != .none { Text("This Windows is from before 24 December 2026. Its disk is small, kept in memory, and cannot grow. A new profile has 64 GB.") }
+                if state == .running { Text("Processors and memory change when Windows is next started.") }
+            }
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let wrong { Text(wrong).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                if working { ProgressView().controlSize(.small); if size != profile.size { Text("Making the disk larger…").font(.callout) } }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
+                Button("Save", action: save).keyboardShortcut(.defaultAction).disabled(working || changes.isEmpty)
+            }
+        }
+        .padding(20).frame(width: 420)
+        .interactiveDismissDisabled(working)
+    }
+    func save() {
+        guard !working, !changes.isEmpty else { return }
+        working = true
+        Task {
+            wrong = await model.set(profile, changes)
+            working = false
+            if wrong == nil { dismiss() }
+        }
+    }
+}
+
 struct RunSheet: View {
     @ObservedObject var model: Model
     let profile: Profile
@@ -564,9 +649,10 @@ enum Script {
             case "new": print("manager: new \(rest): \(await model.make(rest, from: nil) ?? "made")")
             case "copy": print("manager: copy \(rest): \(await model.make(rest, from: p) ?? "made")")
             case "remove": model.remove(p)
+            case "set": print("manager: set \(rest): \(await model.set(p, Array(w.dropFirst())) ?? "done")")
             case "search": model.search = rest
             case "sheet":
-                model.sheet = rest == "new" ? .new : rest == "copy" ? .copy(p) : rest == "run" ? .run(p) : nil
+                model.sheet = rest == "new" ? .new : rest == "copy" ? .copy(p) : rest == "run" ? .run(p) : rest == "settings" ? .settings(p) : nil
                 model.removing = rest == "remove" ? p : nil
             case "wait": try? await Task.sleep(for: .milliseconds(Int((Double(rest) ?? 0) * 1000)))
             case "until":       // a state, or "running apps"; at most 150 s
@@ -577,7 +663,7 @@ enum Script {
                 }
                 print(String(format: "manager: \(rest) after %.1f s", -from.timeIntervalSinceNow))
             case "print":
-                for q in model.profiles { print("manager: \(q.name) \(q.state) \(q.mode) current \(q.current) programs \(model.programs[q.name]?.count ?? -1) \(q.name == model.selected ? "*" : "")") }
+                for q in model.profiles { print("manager: \(q.name) \(q.state) \(q.mode) current \(q.current) \(q.cpus) cpus \(q.memory) MB disk \(q.size) programs \(model.programs[q.name]?.count ?? -1) \(q.name == model.selected ? "*" : "")") }
                 if let x = model.problem { print("manager: problem: \(x.title): \(x.text)"); model.problem = nil }
             case "snapshot":
                 guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { break }

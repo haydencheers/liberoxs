@@ -27,6 +27,9 @@
 #   tools/liberoxs --env NAME --from OTHER   make it as a copy of OTHER ("default": the one without --env)
 #   tools/liberoxs --envs           the environments there are
 #   tools/liberoxs --env NAME --new     only make it, do not start it
+#   tools/liberoxs [--env NAME] --set cpus=4 --set memory=4 --set disk=128
+#                                   how many processors (1 to 8; 2), how much memory (GB; 2) it starts with, and how
+#                                   large its disk is (GB; 64, only larger). Kept in DISK.settings
 #   tools/liberoxs [--env NAME] --stop  shut its Windows down, as from the Start menu; --stop --now without asking its programs
 #   tools/liberoxs --manager        the app with all of this to click on
 #   tools/liberoxs --env NAME --remove       put it into the Mac's Trash
@@ -63,22 +66,33 @@ list() {
 		printf '%-20s %-9s %-10s %s\n' "$n" $s "$(du -h "$d" | cut -f1 | tr -d ' ')" "$(date -r "$(used "$d")" '+%d %b %Y %H:%M')"
 	done
 }
+setting() {	# setting DISK NAME DEFAULT
+	v=$(sed -n "s/^$2=//p" "$1.settings" 2>/dev/null | tail -1)
+	case $v in ''|*[!0-9]*) echo "$3" ;; *) echo "$v" ;; esac
+}
+# Windows' own files from before this had no idea of several processors: then it starts with one. To be moved on when what
+# they and the host agree on changes (overlay/libernt/sdk/include/libernt/arm64/lxdaif.h): the time of the image
+several=1798012000
+one_only() { [ "$(cut -d' ' -f2 "$1.built" 2>/dev/null || echo 0)" -lt $several ] 2>/dev/null; }
 mode_of() {	# how a running one was started: "pid desktop|apps|window|terminal"
 	read -r p m 2>/dev/null <"$1.mode" || return 1
 	kill -0 "$p" 2>/dev/null && lsof -t -- "$1" 2>/dev/null | grep -qx "$p" && echo "$p $m"
 }
-plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, whether from the latest build, disk
+plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, 1 from the latest build, 0 older, -1 with one processor for that, disk,
+	# processors, MB of memory, GB of its disk (0: an old one, kept in memory)
 	for d in "$here/build/disk.img" "$here"/build/envs/*/disk.img; do
 		n=default; [ "$d" = "$here/build/disk.img" ] || n=$(basename "$(dirname "$d")")
-		if [ ! -f "$d" ]; then [ "$n" != default ] || printf 'default\tnone\t\t0\t0\t1\t%s\n' "$d"; continue; fi
+		if [ ! -f "$d" ]; then [ "$n" != default ] || printf 'default\tnone\t\t0\t0\t1\t%s\t2\t2048\t64\n' "$d"; continue; fi
 		s=stopped m=
 		if kill -0 "$(cat "$d.update/pid" 2>/dev/null)" 2>/dev/null; then s=updating
 		elif running "$d"; then s=running; m=$(mode_of "$d"); fi
-		c=1; [ ! -f "$image" ] || [ "$(image_state)" = "$(cat "$d.built" 2>/dev/null)" ] || c=0
-		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" $s "$m" "$(du -k "$d" | cut -f1 | tr -d ' ')" "$(used "$d")" $c "$d"
+		c=1; [ ! -f "$image" ] || [ "$(image_state)" = "$(cat "$d.built" 2>/dev/null)" ] || { c=0; one_only "$d" && c=-1; }
+		g=$(($(stat -f %z "$d") >> 30)); [ $g -ge 64 ] || g=0
+		if kill -0 "$(cat "$d.grow/pid" 2>/dev/null)" 2>/dev/null; then s=growing; fi
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" $s "$m" "$(du -k "$d" | cut -f1 | tr -d ' ')" "$(used "$d")" $c "$d" "$(setting "$d" cpus 2)" "$(setting "$d" memory 2048)" $g
 	done
 }
-env=default now= action= from= pwsh= desktop= code=	# not what the shell has under these names
+env=default now= sets= action= from= pwsh= desktop= code=	# not what the shell has under these names
 while :; do
 	case $1 in
 	--env) disk=$(disk_of "$2") || { code=2; fail "--env needs a name of letters, digits, '.', '-' and '_'"; }
@@ -87,6 +101,8 @@ while :; do
 	--manager) [ -d "$here/build/Liberoxs Manager.app" ] || "$here/tools/manager.sh" || exit 1
 		exec open "$here/build/Liberoxs Manager.app" ;;
 	--now) now=1; shift ;;
+	--set) case $2 in cpus=*|memory=*|disk=*) sets="$sets $2" ;; *) code=2; fail "--set takes cpus=, memory= or disk=" ;; esac
+		action=--set; shift 2 ;;
 	--from) from=$(disk_of "$2") && [ -f "$from" ] || { code=2; fail "--from needs an environment that exists; tools/liberoxs --envs lists them"; }
 		shift 2 ;;
 	--new|--stop|--remove|--fresh|--update|--compact) action=$1; shift ;;
@@ -127,6 +143,29 @@ case $action in
 	case $how in *terminal) fail "terminals use this Windows; close them, and it ends" ;; esac
 	if [ -n "$now" ]; then kill -TERM "${how% *}"; else kill -USR1 "${how% *}"; fi
 	exit ;;
+--set)
+	for one in $sets; do	# all are looked at before any is done
+		v=${one#*=}
+		case $v in ''|*[!0-9]*|?????*) code=2; fail "${one%%=*} needs a whole number" ;; esac
+		case $one in
+		cpus=*) [ "$v" -ge 1 ] && [ "$v" -le 8 ] || { code=2; fail "processors: 1 to 8"; } ;;
+		memory=*) most=$(($(sysctl -n hw.memsize) >> 30)); [ "$v" -ge 1 ] && [ "$v" -le $((most * 3 / 4)) ] || { code=2; fail "memory: 1 to $((most * 3 / 4)) GB on this Mac"; } ;;
+		disk=*) [ -f "$disk" ] || fail "there is no such Windows yet"
+			[ "$v" -ge 64 ] && [ "$v" -le 2000 ] || { code=2; fail "the disk: 64 to 2000 GB"; } ;;
+		esac
+	done
+	mkdir -p "$(dirname "$disk")" || exit 1
+	[ "$env" = default ] || [ -f "$disk" ] || { rmdir "$(dirname "$disk")" 2>/dev/null; fail "there is no environment $env"; }
+	for one in $sets; do
+		v=${one#*=}
+		case $one in
+		disk=*) "$here/tools/grow/grow.sh" "$disk" "$v" || exit 1; continue ;;
+		memory=*) v=$((v * 1024)) ;;
+		esac
+		{ grep -v "^${one%%=*}=" "$disk.settings" 2>/dev/null; echo "${one%%=*}=$v"; } >"$disk.settings.new" && mv "$disk.settings.new" "$disk.settings" || exit 1
+	done
+	running "$disk" && echo "liberoxs: from the next start of $env" >&2
+	exit 0 ;;
 --new) [ "$env" != default ] || { code=2; fail "--new needs --env NAME"; }
 	[ ! -e "$disk" ] || fail "$env exists already" ;;
 --update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
@@ -140,7 +179,7 @@ if [ -n "$from" ]; then
 	running "$from" && fail "the environment to copy is running; close it first"
 	mkdir -p "$(dirname "$disk")" || exit 1
 	cp -c "$from" "$disk" 2>/dev/null || cp "$from" "$disk" || exit 1
-	for x in built pwsh programs; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
+	for x in built pwsh programs settings; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
 	echo "liberoxs: $env is a copy of $(basename "$(dirname "$from")" | sed 's/^build$/default/')" >&2
 	[ "$action" != --new ] || exit 0
 	[ $# -gt 0 ] || [ -n "$desktop$LIBEROXS_GUI$pwsh" ] || exit 0
@@ -152,14 +191,14 @@ if [ ! -f "$disk" ]; then
 	echo "liberoxs: a new disk, $shown, from the built image" >&2
 elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)" ]; then
 	echo "liberoxs: Windows on $shown is not from the latest build; tools/liberoxs $( [ "$env" = default ] || echo "--env $env ")--update brings it up to date and keeps what is on it" >&2
-	if [ -z "$LIBEROXS_CPUS" ]; then
+	if one_only "$disk"; then
+		[ "${LIBEROXS_CPUS:-1}" = 1 ] || fail "with several processors (LIBEROXS_CPUS) Windows has to be updated first"
 		echo "liberoxs: until then with one processor, which is slower" >&2
-		LIBEROXS_CPUS=1; export LIBEROXS_CPUS
-	elif [ "$LIBEROXS_CPUS" -gt 1 ]; then
-		echo "liberoxs: with several processors (LIBEROXS_CPUS) Windows and liberoxs have to be from the same build: update first" >&2
-		exit 1
+		LIBEROXS_CPUS=1
 	fi
 fi
+: "${LIBEROXS_CPUS:=$(setting "$disk" cpus 2)}" "${LIBEROXS_RAM:=$(setting "$disk" memory 2048)}"
+export LIBEROXS_CPUS LIBEROXS_RAM
 [ "$action" != --new ] || exit 0
 pwshdir='%SystemDrive%\Program Files\PowerShell\7'
 if [ -n "$pwsh" ]; then
