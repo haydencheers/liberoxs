@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: liberoxs <liberoxs@localhost>
 Date: Wed, 23 Dec 2026 15:32:03 +1100
-Subject: [PATCH] [NTOS:KE/ARM64] Several processors under liberoxs
+Subject: [PATCH] Several processors under liberoxs
 
 Each processor is a macOS thread. The kernel finds its processor block through
 the thread, page-table changes reach the others through the host, and the start

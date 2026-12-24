@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: liberoxs <liberoxs@localhost>
 Date: Wed, 23 Dec 2026 11:15:29 +1100
-Subject: [PATCH] [LIBEROXS] Build the sound card driver for the Mac's speakers
+Subject: [PATCH] Build the sound card driver for the Mac's speakers
 
 lxaudio (liberoxs's overlay) uses k1xaudio's Windows side.
 ---

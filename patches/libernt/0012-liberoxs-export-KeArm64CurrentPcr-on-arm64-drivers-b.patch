@@ -9,7 +9,7 @@ Subject: [PATCH] liberoxs: export KeArm64CurrentPcr on arm64 (drivers built
  1 file changed, 2 insertions(+)
 
 diff --git a/ntos/ntoskrnl.spec b/ntos/ntoskrnl.spec
-index 737cd15b..55dc3d64 100644
+index c028dafc..6631cc32 100644
 --- a/ntos/ntoskrnl.spec
 +++ b/ntos/ntoskrnl.spec
 @@ -1835,6 +1835,8 @@

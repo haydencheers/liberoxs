@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Fri, 25 Dec 2026 01:42:32 +1100
+Subject: [PATCH] Revert "[NTOS:PNP][HOST-TESTS] Configure a software device
+ created under the root from the driver database (#3926)"
+
+This reverts commit 630b08899456bae800115744f899b69fb2e16b06.
+---
+ ntos/include/internal/io.h                    |  4 --
+ ntos/io/pnpmgr/pnpdrvdb.c                     |  5 +-
+ ntos/io/pnpmgr/pnpswdevice.c                  | 12 ----
+ submodules/host-tests/ke/CMakeLists.txt       |  1 -
+ .../ke/t_pnp_software_device_database.c       | 56 -------------------
+ 5 files changed, 2 insertions(+), 76 deletions(-)
+ delete mode 100644 submodules/host-tests/ke/t_pnp_software_device_database.c
+
+diff --git a/ntos/include/internal/io.h b/ntos/include/internal/io.h
+index d4dd5bf5..296ebe6b 100644
+--- a/ntos/include/internal/io.h
++++ b/ntos/include/internal/io.h
+@@ -535,10 +535,6 @@ VOID
+ PnpSwDeviceParentRemoved(
+     _In_ PDEVICE_OBJECT Parent);
+ 
+-BOOLEAN
+-PnpSwIsDevice(
+-    _In_ PDEVICE_OBJECT DeviceObject);
+-
+ VOID
+ NTAPI
+ IopBootDriverStatusUpdate(
+diff --git a/ntos/io/pnpmgr/pnpdrvdb.c b/ntos/io/pnpmgr/pnpdrvdb.c
+index 53d428bb..7fb8c9b9 100644
+--- a/ntos/io/pnpmgr/pnpdrvdb.c
++++ b/ntos/io/pnpmgr/pnpdrvdb.c
+@@ -1167,10 +1167,9 @@ IopConfigureDeviceFromDriverDatabase(
+ 
+     PAGED_CODE();
+     ASSERT(DeviceNode->Parent != NULL);
+-    ASSERT(DeviceNode->PhysicalDeviceObject != NULL);
+ 
+-    /* A device user mode created under the root is set up by its installer, never from the database */
+-    if (DeviceNode->Parent == IopRootDeviceNode && !PnpSwIsDevice(DeviceNode->PhysicalDeviceObject))
++    /* A device under the root is set up by its installer, never from the database */
++    if (DeviceNode->Parent == IopRootDeviceNode)
+         return FALSE;
+ 
+     if (!NT_SUCCESS(IopOpenInstanceKeyByPath(&DeviceNode->InstancePath, &InstanceKey)))
+diff --git a/ntos/io/pnpmgr/pnpswdevice.c b/ntos/io/pnpmgr/pnpswdevice.c
+index 10a9cae6..6db3f97a 100644
+--- a/ntos/io/pnpmgr/pnpswdevice.c
++++ b/ntos/io/pnpmgr/pnpswdevice.c
+@@ -1205,15 +1205,3 @@ PnpSwDeviceParentRemoved(
+         PnpSwDeleteDevice(CONTAINING_RECORD(Entry, PNP_SW_DEVICE, ListEntry));
+     }
+ }
+-
+-/* A device this bus reported, which SwDeviceCreate places under the root */
+-BOOLEAN
+-PnpSwIsDevice(
+-    _In_ PDEVICE_OBJECT DeviceObject)
+-{
+-    PAGED_CODE();
+-
+-    ASSERT(DeviceObject != NULL);
+-
+-    return PnpSwDriverObject != NULL && DeviceObject->DriverObject == PnpSwDriverObject;
+-}
+diff --git a/submodules/host-tests/ke/CMakeLists.txt b/submodules/host-tests/ke/CMakeLists.txt
+index 40b99c1a..e8b2a17b 100644
+--- a/submodules/host-tests/ke/CMakeLists.txt
++++ b/submodules/host-tests/ke/CMakeLists.txt
+@@ -16,7 +16,6 @@ host_c_test(NAME ke.nx_policy SOURCE t_nx_policy.c COMPONENT ntoskrnl)
+ host_c_test(NAME ke.group_affinity_index SOURCE t_group_affinity_index.c COMPONENT ntoskrnl)
+ host_c_test(NAME ke.process_flags SOURCE t_process_flags.c COMPONENT ntoskrnl)
+ host_c_test(NAME ke.pnp_stack_drivers SOURCE t_pnp_stack_drivers.c COMPONENT ntoskrnl)
+-host_c_test(NAME ke.pnp_software_device_database SOURCE t_pnp_software_device_database.c COMPONENT ntoskrnl)
+ 
+ host_extract(${CMAKE_CURRENT_BINARY_DIR}/acpi_ecam_offset.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/hal/armcommon/acpi/halacpi.c
+     FUNCTIONS HalpAcpiEcamOffsetInAllocation HalpAcpiFindMcfgAllocation HalpAcpiAccessConfigEcam)
+diff --git a/submodules/host-tests/ke/t_pnp_software_device_database.c b/submodules/host-tests/ke/t_pnp_software_device_database.c
+deleted file mode 100644
+index 719106d2..00000000
+--- a/submodules/host-tests/ke/t_pnp_software_device_database.c
++++ /dev/null
+@@ -1,56 +0,0 @@
+-/*
+- * PROJECT:     LiberNT host-native tests
+- * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+- * PURPOSE:     A software device created under the root is configured from the driver database, a root device is not
+- * COPYRIGHT:   Copyright 2026 LiberNT
+- */
+-
+-#include "ntos/io/pnpmgr/pnpdrvdb.c"
+-#include <hostrt.h>
+-
+-PDEVICE_NODE IopRootDeviceNode;
+-static DRIVER_OBJECT SoftwareDeviceDriver, RootDriver, BusDriver;
+-static int Opened;
+-
+-BOOLEAN PnpSwIsDevice(_In_ PDEVICE_OBJECT DeviceObject)
+-{
+-    return DeviceObject->DriverObject == &SoftwareDeviceDriver;
+-}
+-
+-NTSTATUS NTAPI IopCreateDeviceKeyPath(_In_ PCUNICODE_STRING RegistryPath, _In_ ULONG CreateOptions,
+-                                      _Out_ PHANDLE Handle)
+-{
+-    (void)RegistryPath; (void)CreateOptions;
+-    ++Opened;
+-    *Handle = NULL;
+-    return STATUS_OBJECT_NAME_NOT_FOUND;
+-}
+-
+-static int Configure(PDEVICE_NODE Parent, PDRIVER_OBJECT PdoDriver)
+-{
+-    static DEVICE_NODE Node;
+-    static DEVICE_OBJECT Pdo;
+-    RtlZeroMemory(&Node, sizeof(Node));
+-    RtlZeroMemory(&Pdo, sizeof(Pdo));
+-    Pdo.DriverObject = PdoDriver;
+-    Node.Parent = Parent;
+-    Node.PhysicalDeviceObject = &Pdo;
+-    RtlInitUnicodeString(&Node.InstancePath, L"SWD\\RemoteDisplayEnum\\RdpVdd_RemoteDisplay&SessionId_0001");
+-    Opened = 0;
+-    HOST_CHECK(!IopConfigureDeviceFromDriverDatabase(&Node));
+-    return Opened;
+-}
+-
+-int main(void)
+-{
+-    static DEVICE_NODE Root, Bus;
+-    IopRootDeviceNode = &Root;
+-    Bus.Parent = &Root;
+-
+-    HOST_CHECK_MSG(Configure(&Root, &SoftwareDeviceDriver) == 1,
+-                   "a software device created under the root is not looked up in the driver database");
+-    HOST_CHECK_MSG(Configure(&Root, &RootDriver) == 0,
+-                   "a device user mode created under the root is looked up in the driver database");
+-    HOST_CHECK_MSG(Configure(&Bus, &BusDriver) == 1, "a device a bus reported is not looked up in the driver database");
+-    return HOST_CHECK_DONE();
+-}
