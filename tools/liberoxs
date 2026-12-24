@@ -13,6 +13,9 @@
 #                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
 #   tools/liberoxs --pwsh [args]    PowerShell 7 (unpacked in build/pwsh; copied
 #                                   onto the disk the first time)
+#   tools/liberoxs --publish 8080:80 [...]   the Mac's port 8080 leads to port 80 in Windows, for this Mac only
+#                                   (0.0.0.0:8080:80: for others too; .../udp for UDP). Repeat for more ports.
+#                                   --set publish=8080:80,3389:3389 keeps them for every start
 #   tools/liberoxs --core [...]     a faster start for command-line programs: no services,
 #                                   logon or disk check (docs/performance.md)
 #   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
@@ -92,7 +95,7 @@ plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, 1 f
 		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" $s "$m" "$(du -k "$d" | cut -f1 | tr -d ' ')" "$(used "$d")" $c "$d" "$(setting "$d" cpus 2)" "$(setting "$d" memory 2048)" $g
 	done
 }
-env=default now= sets= action= from= pwsh= desktop= code=	# not what the shell has under these names
+env=default now= sets= action= from= pwsh= desktop= code= publishing=	# not what the shell has under these names
 while :; do
 	case $1 in
 	--env) disk=$(disk_of "$2") || { code=2; fail "--env needs a name of letters, digits, '.', '-' and '_'"; }
@@ -101,7 +104,7 @@ while :; do
 	--manager) [ -d "$here/build/Liberoxs Manager.app" ] || "$here/tools/manager.sh" || exit 1
 		exec open "$here/build/Liberoxs Manager.app" ;;
 	--now) now=1; shift ;;
-	--set) case $2 in cpus=*|memory=*|disk=*) sets="$sets $2" ;; *) code=2; fail "--set takes cpus=, memory= or disk=" ;; esac
+	--set) case $2 in cpus=*|memory=*|disk=*|publish=*) sets="$sets $2" ;; *) code=2; fail "--set takes cpus=, memory=, disk= or publish=" ;; esac
 		action=--set; shift 2 ;;
 	--from) from=$(disk_of "$2") && [ -f "$from" ] || { code=2; fail "--from needs an environment that exists; tools/liberoxs --envs lists them"; }
 		shift 2 ;;
@@ -109,6 +112,8 @@ while :; do
 	--pwsh) shift; pwsh=1 ;;
 	--system) shift; LIBEROXS_USER=system; export LIBEROXS_USER ;;
 	--login) shift; LIBEROXS_USER=login; export LIBEROXS_USER ;;
+	--publish) [ -n "$2" ] || { code=2; fail "--publish needs MACPORT:WINDOWSPORT"; }
+		LIBEROXS_PUBLISH=${LIBEROXS_PUBLISH:+$LIBEROXS_PUBLISH,}$2; export LIBEROXS_PUBLISH; publishing=1; shift 2 ;;
 	--core) shift; LIBEROXS_CORE=1; export LIBEROXS_CORE ;;
 	--desktop) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI; desktop=1 ;;
 	--window) shift; LIBEROXS_GUI=${LIBEROXS_GUI:-1}; export LIBEROXS_GUI ;;
@@ -146,7 +151,10 @@ case $action in
 --set)
 	for one in $sets; do	# all are looked at before any is done
 		v=${one#*=}
-		case $v in ''|*[!0-9]*|?????*) code=2; fail "${one%%=*} needs a whole number" ;; esac
+		case $one in
+		publish=*) case $v in *[!0-9a-z.:,/]*) code=2; fail "publish: [ADDRESS:]MACPORT:WINDOWSPORT[/udp], with commas between; empty for none" ;; esac ;;
+		*) case $v in ''|*[!0-9]*|?????*) code=2; fail "${one%%=*} needs a whole number" ;; esac ;;
+		esac
 		case $one in
 		cpus=*) [ "$v" -ge 1 ] && [ "$v" -le 8 ] || { code=2; fail "processors: 1 to 8"; } ;;
 		memory=*) most=$(($(sysctl -n hw.memsize) >> 30)); [ "$v" -ge 1 ] && [ "$v" -le $((most * 3 / 4)) ] || { code=2; fail "memory: 1 to $((most * 3 / 4)) GB on this Mac"; } ;;
@@ -198,6 +206,9 @@ elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)"
 	fi
 fi
 : "${LIBEROXS_CPUS:=$(setting "$disk" cpus 2)}" "${LIBEROXS_RAM:=$(setting "$disk" memory 2048)}"
+[ -z "$publishing" ] || ! running "$disk" || echo "liberoxs: $env is running already; --publish takes effect when it is started" >&2
+: "${LIBEROXS_PUBLISH:=$(sed -n 's/^publish=//p' "$disk.settings" 2>/dev/null | tail -1)}"
+export LIBEROXS_PUBLISH
 export LIBEROXS_CPUS LIBEROXS_RAM
 [ "$action" != --new ] || exit 0
 pwshdir='%SystemDrive%\Program Files\PowerShell\7'

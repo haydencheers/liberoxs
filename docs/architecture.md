@@ -220,7 +220,9 @@ The network is the usual one for a virtual machine: Windows is 10.0.2.15 on
 its own small network, the router is 10.0.2.2 and DNS is 10.0.2.3. libslirp
 makes Windows' connections with the Mac's own sockets, so they go wherever
 the Mac's would (VPN included), and answers DNS with the Mac's resolver. Nothing
-connects in to Windows, and Windows can't reach services on the Mac's
+connects in to Windows but to the ports published with `--publish` or
+`--set publish=` (`LIBEROXS_PUBLISH`; TCP, and UDP from addresses other than
+127.x, on the Mac's `127.0.0.1` unless another is given), and Windows can't reach services on the Mac's
 loopback address. The address is fixed in the registry, since the image has
 no DHCP service.
 

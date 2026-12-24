@@ -8,6 +8,11 @@
 // libslirp is not thread-safe: one lock covers it. A thread of its own waits
 // on its sockets; the kernel's thread calls in to send and to take frames.
 // LIBEROXS_NET=none: no network (the adapter then does not start).
+// LIBEROXS_PUBLISH=LIST: ports of the Mac that lead into Windows, separated by
+// commas, each [ADDRESS:]MACPORT:WINDOWSPORT[/udp]; the address is 127.0.0.1
+// (only this Mac) unless given (0.0.0.0: everyone who can reach the Mac).
+// UDP to 127.x gets Windows' datagrams but none of its answers: they would go to
+// the Mac's own loopback, which libslirp keeps Windows away from (below).
 #include "knet.h"
 #include "kirq.h"
 #include "kmem.h"
@@ -192,6 +197,43 @@ static void *net_thread(void *arg)
 	return NULL;
 }
 
+/* one entry of LIBEROXS_PUBLISH; 0: done, -1: said why not */
+static int publish(const char *entry)
+{
+	char text[64], *part[3], *p = text, *slash;
+	struct in_addr host, guest;
+	int n = 0, udp = 0;
+	long port[2];
+
+	if (strlen(entry) >= sizeof text) goto bad;
+	strcpy(text, entry);
+	if ((slash = strchr(text, '/'))) {
+		*slash = 0;
+		if (!strcmp(slash + 1, "udp")) udp = 1;
+		else if (strcmp(slash + 1, "tcp")) goto bad;
+	}
+	while (n < 3 && (part[n] = strsep(&p, ":"))) n++;
+	if (n < 2 || p) goto bad;
+	if (!inet_aton(n == 3 ? part[0] : "127.0.0.1", &host)) goto bad;
+	for (int i = 0; i < 2; i++) {
+		char *end;
+		port[i] = strtol(part[n - 2 + i], &end, 10);
+		if (!*part[n - 2 + i] || *end || port[i] < 1 || port[i] > 65535) goto bad;
+	}
+	if (udp && (ntohl(host.s_addr) >> 24) == 127)
+		fprintf(stderr, "liberoxs: UDP port %ld: Windows' answers do not reach a program using 127.0.0.1; "
+				"use 0.0.0.0:%ld:%ld/udp and the Mac's own address\n", port[0], port[0], port[1]);
+	inet_pton(AF_INET, "10.0.2.15", &guest);
+	if (slirp_add_hostfwd(slirp, udp, host, (int)port[0], guest, (int)port[1])) {
+		fprintf(stderr, "liberoxs: cannot publish port %ld: it is in use, or needs rights this user has not\n", port[0]);
+		return -1;
+	}
+	return 0;
+bad:
+	fprintf(stderr, "liberoxs: cannot publish \"%s\": use [ADDRESS:]MACPORT:WINDOWSPORT[/udp]\n", entry);
+	return -1;
+}
+
 int knet_init(void)
 {
 	const char *e = getenv("LIBEROXS_NET");
@@ -210,6 +252,13 @@ int knet_init(void)
 	fcntl(wake_pipe[1], F_SETFL, O_NONBLOCK);
 	slirp = slirp_new(&cfg, &callbacks, NULL);
 	if (!slirp) { fprintf(stderr, "net: libslirp did not start\n"); return -1; }
+	const char *list = getenv("LIBEROXS_PUBLISH");
+	if (list && *list) {
+		char *copy = strdup(list), *rest = copy, *one;
+		while ((one = strsep(&rest, ",")))
+			if (*one && publish(one)) return -1;
+		free(copy);
+	}
 	pthread_t th;
 	pthread_create(&th, NULL, net_thread, NULL);
 	pthread_detach(th);

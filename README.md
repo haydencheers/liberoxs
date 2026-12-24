@@ -62,7 +62,9 @@ system drive](docs/first-desktop.png)
 - Networking: Windows is a computer behind a router (libslirp), reaching
   the internet through the Mac's own connections, so the Mac's VPN and DNS
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
-  over 50 MB/s from a nearby server. Nothing can connect in to Windows.
+  over 50 MB/s from a nearby server. Nothing can connect in to Windows unless
+  you publish a port (`--publish 8080:80`, for this Mac only unless you say
+  otherwise).
 - Firefox for Arm browses the web: a page is on screen about 4 s after starting
   liberoxs (8 s the first time). Tried on a handful of sites. VP9 video
   plays up to 1080p at 60 frames a second without dropped frames; YouTube and
