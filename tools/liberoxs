@@ -47,6 +47,10 @@
 here=$(cd "$(dirname "$0")/.." && pwd)
 image=$here/libernt/output-Clang-arm64-debug-liberoxs-O2/LiberNT.img
 disk=$here/build/disk.img
+# The LiberNT a disk's files are from (DISK.pin; disks made before that file are from the first). A kernel from another
+# may stop its drivers with a blue screen, so such a disk has to be updated before it starts.
+pin=$(awk '$1 == "libernt" { print $3 }' "$here/UPSTREAM")
+pin_of() { cat "$1.pin" 2>/dev/null || echo e2499530df3ce7c3941ba5f210ef2e3939b863cf; }
 image_state() { stat -f '%i %m %z' "$image" 2>/dev/null; }	# which build this is
 fail() { echo "liberoxs: $*" >&2; exit "${code:-1}"; }
 running() { lsof -t -- "$1" >/dev/null 2>&1; }
@@ -180,14 +184,14 @@ case $action in
 --compact) exec "$here/tools/compact/compact.sh" "$disk" ;;
 --fresh)
 	running "$disk" && fail "Windows is running from $shown; close it first"
-	rm -f "$disk" "$disk.pwsh" "$disk.built" "$disk.programs" ;;
+	rm -f "$disk" "$disk.pwsh" "$disk.built" "$disk.programs" "$disk.pin" ;;
 esac
 if [ -n "$from" ]; then
 	[ ! -e "$disk" ] || fail "$env exists already; --from only makes a new one"
 	running "$from" && fail "the environment to copy is running; close it first"
 	mkdir -p "$(dirname "$disk")" || exit 1
 	cp -c "$from" "$disk" 2>/dev/null || cp "$from" "$disk" || exit 1
-	for x in built pwsh programs settings; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
+	for x in built pwsh programs settings pin; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
 	echo "liberoxs: $env is a copy of $(basename "$(dirname "$from")" | sed 's/^build$/default/')" >&2
 	[ "$action" != --new ] || exit 0
 	[ $# -gt 0 ] || [ -n "$desktop$LIBEROXS_GUI$pwsh" ] || exit 0
@@ -196,7 +200,10 @@ if [ ! -f "$disk" ]; then
 	mkdir -p "$(dirname "$disk")" || exit 1
 	cp -c "$image" "$disk" 2>/dev/null || cp "$image" "$disk" || exit 1	# -c: an APFS clone, instant
 	image_state > "$disk.built"
+	echo "$pin" > "$disk.pin"
 	echo "liberoxs: a new disk, $shown, from the built image" >&2
+elif [ "$(pin_of "$disk")" != "$pin" ] && [ "$action" != --new ]; then
+	fail "Windows on $shown is from an older LiberNT and would not start: tools/liberoxs $( [ "$env" = default ] || echo "--env $env ")--update first (programs and files stay)"
 elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)" ]; then
 	echo "liberoxs: Windows on $shown is not from the latest build; tools/liberoxs $( [ "$env" = default ] || echo "--env $env ")--update brings it up to date and keeps what is on it" >&2
 	if one_only "$disk"; then

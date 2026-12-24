@@ -11,6 +11,10 @@ say() { printf 'liberoxs: %s\n' "$*" >&2; }
 give_up() { [ -f "$log.out" ] && cat "$log.out" >>"$log"; rm -f "$new" "$new.mode" "$log.out"; rm -rf "$stage"; say "$*"; say "nothing was changed on $disk"; exit 1; }
 in_use() { lsof -t -- "$1" >/dev/null 2>&1; }
 state() { stat -f '%i %m %z' "$1"; }
+stamp() {	# what the disk's files are from: this build, of this LiberNT (tools/liberoxs looks)
+	state "$image" >"$disk.built"
+	awk '$1 == "libernt" { print $3 }' "$here/UPSTREAM" >"$disk.pin"
+}
 
 [ -f "$disk" ] || { say "there is no $disk yet; tools/liberoxs makes one from the built image"; exit 1; }
 list=$(dirname "$image")/boot/preinstall.effective.lst
@@ -49,7 +53,7 @@ cpus=${LIBEROXS_CPUS-}
 LIBEROXS_CPUS=1; export LIBEROXS_CPUS	# the old Windows may not know several processors
 windows && case $line in "UPDATE DONE"*) : ;; *) false ;; esac || give_up "the update failed: ${line:-see $log}"
 case $line in "UPDATE DONE 0 of"*)	# keep the backup of an earlier update
-	rm -f "$new"; rm -rf "$stage"; state "$image" >"$disk.built"
+	rm -f "$new"; rm -rf "$stage"; stamp
 	say "Windows on $disk is already up to date; nothing was changed"; exit 0 ;;
 esac
 say "${line#UPDATE DONE }"
@@ -62,7 +66,7 @@ in_use "$disk" && give_up "Windows was started from $disk in the meantime"
 trap '' INT TERM HUP
 mv -f "$disk" "$disk.before-update" && mv "$new" "$disk" || {
 	[ -f "$disk" ] || mv "$disk.before-update" "$disk"; give_up "the copy could not be put in place"; }
-state "$image" >"$disk.built"
+stamp
 rm -rf "$stage"
 say "done: all $count Windows files are the built ones. The disk as it was is $disk.before-update;"
 say "to go back, move it over $disk. Delete it when all is well: it takes room as the two grow apart."
