@@ -235,6 +235,14 @@ so the thread runs up to 0.5% faster or slower to keep about 25 ms ready.
 `lxsound` is separate so that macOS's sound framework stays out of the process
 that is Windows' kernel; it starts with the first sound and ends with liberoxs.
 
+Recording is the same the other way round, with a second ring and a second
+clock thread. `lxsound` opens the Mac's input only while Windows records, so
+macOS's microphone light means what it says. macOS asks the user before the
+first recording, in the name of the app liberoxs was started from (Terminal,
+liberoxs, the Manager or a program's own app); if refused, Windows records
+silence. A run that is not heard (`LIBEROXS_SOUND` set, or no window) has no
+Mac microphone.
+
 ### Several terminals
 
 One `kstart` has the disk, and is Windows. Another for the same disk finds it locked and joins instead (`host/kterm.c`): over a

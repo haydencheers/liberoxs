@@ -19,6 +19,7 @@ if stale build/kstart host/*.c host/*.h host/*.S tools/hypervisor.entitlements t
 	mv $new build/kstart
 fi
 if stale build/liberoxs.app/Contents/MacOS/liberoxs host/lxview.m host/kagent.h tools/viewer.sh; then tools/viewer.sh; fi
+if [ -d "build/Liberoxs Manager.app" ] && stale "build/Liberoxs Manager.app/Contents/Info.plist" tools/manager.sh; then tools/manager.sh >/dev/null; fi
 if stale build/lxsound host/lxsound.c host/ksound.h tools/run-kstart.sh; then
 	cc -O2 -Wall -o build/lxsound.$$ host/lxsound.c -framework AudioToolbox
 	mv build/lxsound.$$ build/lxsound

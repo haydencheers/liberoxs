@@ -171,6 +171,7 @@ prompt in your terminal.
 | `LIBEROXS_RAM=N` | Windows' memory in MiB (2048 unless set; macOS provides only what is used) |
 | `LIBEROXS_CPUS=N` | Windows gets N processors (2 unless set; 1, 2 and 4 are tested, 8 is the most). More than one needs Windows files from 23 December 2026 or later; until you run `tools/liberoxs --update`, liberoxs uses one with older ones |
 | `LIBEROXS_SOUND=none` | No sound card. `=FILE.wav`: what Windows plays goes into that file and nothing is heard |
+| `LIBEROXS_MICROPHONE=0` | No microphone. `=FILE.wav` (48 kHz, 16-bit, stereo): Windows records that, over and over, not the Mac's microphone |
 | `LIBEROXS_CLIPBOARD=0` | As `--no-clipboard` |
 | `LIBEROXS_VERBOSE=1` | With a window: the host's messages in the terminal, not in `build/liberoxs.log` |
 | `LIBEROXS_NET=none` | No network: Windows' adapter does not start |

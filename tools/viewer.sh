@@ -10,6 +10,7 @@ cat > "$new/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+	<key>NSMicrophoneUsageDescription</key><string>Windows programs that record are given what the Mac’s microphone hears.</string>
 	<key>CFBundleName</key><string>liberoxs</string>
 	<key>CFBundleIdentifier</key><string>io.github.haydencheers.liberoxs.screen</string>
 	<key>CFBundleExecutable</key><string>liberoxs</string>
@@ -38,6 +39,8 @@ for app in build/programs/*/*.app; do
 	if grep -q LiberoxsStarter "$app/Contents/Info.plist" 2>/dev/null; then
 		cp "$new/Contents/MacOS/liberoxs" "$app/Contents/MacOS/new"
 		mv "$app/Contents/MacOS/new" "$app/Contents/MacOS/liberoxs"
+		# macOS asks for the microphone only for an app that says why it wants it
+		plutil -replace NSMicrophoneUsageDescription -string "$(plutil -extract NSMicrophoneUsageDescription raw "$new/Contents/Info.plist")" "$app/Contents/Info.plist"
 		codesign --sign - --force "$app" 2>/dev/null
 	else rm -rf "$(dirname "$app")"; fi
 done

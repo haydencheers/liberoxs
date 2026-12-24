@@ -16,7 +16,9 @@
  *   5  where the host is reading: bytes from the buffer's start
  *   6  the volume: x1 = left, x2 = right, in 1/65536 dB; both this low: silence
  *   7  take the interrupt: how many periods have ended since the last time
- * There is no microphone yet, so the capture half of the filters is hidden.
+ *  17  is there a microphone: 0, or -1; 18 to 21: as 2 to 5, for recording
+ * Operation 7 says both: periods played, and periods recorded << 32. Without a
+ * microphone the capture half of the filters is hidden.
  */
 
 #include "private.h"
@@ -31,7 +33,11 @@
 #define LXA_LINE 50
 #define LXA_SILENCE (-200 * 65536)
 
+#define LXA_MICROPHONE 17
+#define LXA_CAPTURE 16          /* added to 2 to 5 */
+
 static PKINTERRUPT LxaInterrupt;
+static BOOLEAN LxaHasMicrophone;
 
 static LONG64
 LxaHost(ULONG64 Op, ULONG64 A, ULONG64 B)
@@ -95,11 +101,15 @@ CK1xAudioAdapter::Initialize(PDEVICE_OBJECT DeviceObject, PRESOURCELIST Resource
         return STATUS_NO_SUCH_DEVICE;
 
     /* the render half comes first in every table */
-    K1xAudioWaveFilterDescriptor.PinCount = 2;
-    K1xAudioWaveFilterDescriptor.NodeCount = 1;
-    K1xAudioWaveFilterDescriptor.ConnectionCount = 2;
-    K1xAudioTopologyFilterDescriptor.PinCount = 2;
-    K1xAudioTopologyFilterDescriptor.ConnectionCount = 3;
+    LxaHasMicrophone = LxaHost(LXA_MICROPHONE, 0, 0) == 0;
+    if (!LxaHasMicrophone)
+    {
+        K1xAudioWaveFilterDescriptor.PinCount = 2;
+        K1xAudioWaveFilterDescriptor.NodeCount = 1;
+        K1xAudioWaveFilterDescriptor.ConnectionCount = 2;
+        K1xAudioTopologyFilterDescriptor.PinCount = 2;
+        K1xAudioTopologyFilterDescriptor.ConnectionCount = 3;
+    }
     const_cast<PPCPIN_DESCRIPTOR>(K1xAudioTopologyFilterDescriptor.Pins)[1].KsPinDescriptor.Category = &KSNODETYPE_SPEAKER;
 
     KeInitializeDpc(&m_Dpc, DpcRoutine, this);
@@ -124,6 +134,7 @@ CK1xAudioAdapter::Shutdown()
     if (InterlockedExchange(&m_Shutdown, 1))
         return;
     Stop(FALSE);
+    Stop(TRUE);
     PortEvents = static_cast<PPORTEVENTS>(InterlockedExchangePointer(&m_JackPortEvents, NULL));
     if (PortEvents)
         PortEvents->Release();
@@ -152,7 +163,7 @@ CK1xAudioAdapter::RegisterJackEventPort(PPORTEVENTS PortEvents)
 BOOLEAN
 CK1xAudioAdapter::ClaimStream(BOOLEAN Capture)
 {
-    return !Capture && InterlockedCompareExchange(&m_Directions[0].Open, 1, 0) == 0;
+    return (!Capture || LxaHasMicrophone) && InterlockedCompareExchange(&m_Directions[Capture ? 1 : 0].Open, 1, 0) == 0;
 }
 
 VOID
@@ -172,10 +183,10 @@ CK1xAudioAdapter::AllocateBuffer(
     ULONG *OffsetFromFirstPage,
     MEMORY_CACHING_TYPE *CacheType)
 {
-    PK1XAUDIO_DIRECTION Direction = &m_Directions[0];
+    PK1XAUDIO_DIRECTION Direction = &m_Directions[Capture ? 1 : 0];
     PHYSICAL_ADDRESS Low, High;
 
-    if (Capture || !PortStream || !AudioBufferMdl || !ActualSize || !OffsetFromFirstPage || !CacheType)
+    if ((Capture && !LxaHasMicrophone) || !PortStream || !AudioBufferMdl || !ActualSize || !OffsetFromFirstPage || !CacheType)
         return STATUS_INVALID_PARAMETER;
     if (Direction->Mdl)
         return STATUS_DEVICE_BUSY;
@@ -205,7 +216,7 @@ CK1xAudioAdapter::AllocateBuffer(
     Direction->NotificationCount = NotificationCount;
     Direction->PeriodBytes = RequestedSize / NotificationCount;
     RtlZeroMemory(Direction->Buffer, RequestedSize);
-    LxaHost(LXA_BUFFER, static_cast<ULONG64>(MmGetMdlPfnArray(Direction->Mdl)[0]) << PAGE_SHIFT,
+    LxaHost((Capture ? LXA_CAPTURE : 0) + LXA_BUFFER, static_cast<ULONG64>(MmGetMdlPfnArray(Direction->Mdl)[0]) << PAGE_SHIFT,
             RequestedSize | (static_cast<ULONG64>(Direction->PeriodBytes) << 32));
 
     *AudioBufferMdl = Direction->Mdl;
@@ -218,12 +229,12 @@ CK1xAudioAdapter::AllocateBuffer(
 VOID
 CK1xAudioAdapter::FreeBuffer(BOOLEAN Capture, PPORTWAVERTSTREAM PortStream, PMDL AudioBufferMdl)
 {
-    PK1XAUDIO_DIRECTION Direction = &m_Directions[0];
+    PK1XAUDIO_DIRECTION Direction = &m_Directions[Capture ? 1 : 0];
 
-    if (Capture || !PortStream || !Direction->Mdl || AudioBufferMdl != Direction->Mdl)
+    if (!PortStream || !Direction->Mdl || AudioBufferMdl != Direction->Mdl)
         return;
-    Stop(FALSE);
-    LxaHost(LXA_BUFFER, 0, 0);
+    Stop(Capture);
+    LxaHost((Capture ? LXA_CAPTURE : 0) + LXA_BUFFER, 0, 0);
     PortStream->UnmapAllocatedPages(Direction->Buffer, Direction->Mdl);
     PortStream->FreePagesFromMdl(Direction->Mdl);
     Direction->Buffer = NULL;
@@ -236,28 +247,26 @@ CK1xAudioAdapter::FreeBuffer(BOOLEAN Capture, PPORTWAVERTSTREAM PortStream, PMDL
 NTSTATUS
 CK1xAudioAdapter::SetStreamState(BOOLEAN Capture, KSSTATE State)
 {
-    PK1XAUDIO_DIRECTION Direction = &m_Directions[0];
+    PK1XAUDIO_DIRECTION Direction = &m_Directions[Capture ? 1 : 0];
 
-    if (Capture)
-        return STATUS_NOT_SUPPORTED;
     if (State != KSSTATE_RUN)
     {
-        Stop(FALSE);
+        Stop(Capture);
         return STATUS_SUCCESS;
     }
     if (!Direction->Mdl)
         return STATUS_INVALID_DEVICE_STATE;
     if (InterlockedExchange(&Direction->Running, 1))
         return STATUS_SUCCESS;
-    LxaHost(LXA_START, 0, 0);
+    LxaHost((Capture ? LXA_CAPTURE : 0) + LXA_START, 0, 0);
     return STATUS_SUCCESS;
 }
 
 VOID
 CK1xAudioAdapter::Stop(BOOLEAN Capture)
 {
-    if (!Capture && InterlockedExchange(&m_Directions[0].Running, 0))
-        LxaHost(LXA_STOP, 0, 0);
+    if (InterlockedExchange(&m_Directions[Capture ? 1 : 0].Running, 0))
+        LxaHost((Capture ? LXA_CAPTURE : 0) + LXA_STOP, 0, 0);
 }
 
 VOID
@@ -265,16 +274,23 @@ NTAPI
 CK1xAudioAdapter::DpcRoutine(PRKDPC Dpc, PVOID DeferredContext, PVOID SystemArgument1, PVOID SystemArgument2)
 {
     CK1xAudioAdapter *Adapter = static_cast<CK1xAudioAdapter *>(DeferredContext);
-    PK1XAUDIO_DIRECTION Direction = &Adapter->m_Directions[0];
+    LONG64 Ended;
+    ULONG i;
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
-    if (LxaHost(LXA_INTERRUPT, 0, 0) <= 0 || !Direction->Running)
+    Ended = LxaHost(LXA_INTERRUPT, 0, 0);
+    if (Ended <= 0)
         return;
     KeAcquireSpinLockAtDpcLevel(&Adapter->m_EventLock);
-    if (Direction->NotificationEvent)
-        KeSetEvent(Direction->NotificationEvent, IO_SOUND_INCREMENT, FALSE);
+    for (i = 0; i < 2; i++)
+    {
+        PK1XAUDIO_DIRECTION Direction = &Adapter->m_Directions[i];
+
+        if ((ULONG)(Ended >> (32 * i)) && Direction->Running && Direction->NotificationEvent)
+            KeSetEvent(Direction->NotificationEvent, IO_SOUND_INCREMENT, FALSE);
+    }
     KeReleaseSpinLockFromDpcLevel(&Adapter->m_EventLock);
 }
 
@@ -283,9 +299,9 @@ CK1xAudioAdapter::GetPosition(BOOLEAN Capture, PKSAUDIO_POSITION Position)
 {
     if (!Position)
         return STATUS_INVALID_PARAMETER;
-    if (Capture || !m_Directions[0].Mdl)
+    if (!m_Directions[Capture ? 1 : 0].Mdl)
         return STATUS_INVALID_DEVICE_STATE;
-    Position->PlayOffset = m_Directions[0].Running ? LxaHost(LXA_POSITION, 0, 0) : 0;
+    Position->PlayOffset = m_Directions[Capture ? 1 : 0].Running ? LxaHost((Capture ? LXA_CAPTURE : 0) + LXA_POSITION, 0, 0) : 0;
     Position->WriteOffset = Position->PlayOffset;
     return STATUS_SUCCESS;
 }

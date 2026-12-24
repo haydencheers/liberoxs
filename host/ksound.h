@@ -13,8 +13,15 @@ struct ksound_ring {
 	_Atomic uint32_t playing;	/* Windows is playing */
 	_Atomic uint32_t awake;		/* the Mac's sound is running (it takes a moment to start) */
 	int16_t frame[KSOUND_RING][2];
+	/* the microphone, the other way */
+	_Atomic uint64_t in_written, in_read;
+	_Atomic uint32_t recording;	/* Windows is recording */
+	int16_t in[KSOUND_RING][2];
 };
 
-void ksound_init(void);	/* LIBEROXS_SOUND=none: no sound card; =FILE.wav: into the file, nothing is heard */
+/* LIBEROXS_SOUND=none: no sound card; =FILE.wav: into the file, nothing is heard.
+ * LIBEROXS_MICROPHONE=0: no microphone; =FILE.wav (48 kHz 16-bit stereo): that, over and over, instead of the Mac's.
+ * Unset, it is the Mac's, when the speakers are; macOS asks its user first */
+void ksound_init(void);
 int64_t ksound_call(uint64_t op, uint64_t a, uint64_t b);	/* brk #0x5ecc from the driver (overlay lxaudio.cpp) */
 void ksound_report(void);

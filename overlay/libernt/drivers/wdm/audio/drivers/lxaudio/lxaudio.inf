@@ -51,6 +51,7 @@ HKR,Drivers\mixer\wdmaud.drv,Description,,%LxAudio.DeviceDesc%
 [LxAudio_Install.Interfaces]
 AddInterface=%KSCATEGORY_AUDIO%,Wave,LxAudio.WaveInterface
 AddInterface=%KSCATEGORY_RENDER%,Wave,LxAudio.WaveInterface
+AddInterface=%KSCATEGORY_CAPTURE%,Wave,LxAudio.WaveInterface
 AddInterface=%KSCATEGORY_REALTIME%,Wave,LxAudio.WaveInterface
 AddInterface=%KSCATEGORY_AUDIO%,Topology,LxAudio.TopologyInterface
 AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,LxAudio.TopologyInterface
@@ -85,5 +86,6 @@ DiskName="LiberNT Installation Media"
 Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
 KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
 KSCATEGORY_REALTIME="{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
 KSCATEGORY_TOPOLOGY="{DDA54A40-1E4C-11D1-A050-405705C10000}"

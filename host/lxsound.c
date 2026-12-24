@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* lxsound FD: play liberoxs' sound on the Mac's default output.
+/* lxsound FD: play liberoxs' sound on the Mac's default output, and record from its input.
  *
  * A program of its own, so that macOS' sound framework stays out of the
  * process that is Windows' kernel. FD is the ring shared with kstart
- * (ksound.h). Standard input is a pipe from it: a byte when Windows starts to
- * play, the end when kstart has gone.
+ * (ksound.h). Standard input is a pipe from it: 'p' when Windows starts to
+ * play, 'r' when it starts or stops recording, the end when kstart has gone.
+ * The Mac's microphone is open only while Windows records.
  */
 #include "ksound.h"
 #include <AudioToolbox/AudioToolbox.h>
@@ -55,6 +56,45 @@ static void fill(void *arg, AudioQueueRef q, AudioQueueBufferRef b)
 	}
 }
 
+static AudioQueueRef input;
+
+static void heard(AudioQueueRef q, AudioQueueBufferRef b)
+{
+	const int16_t (*from)[2] = b->mAudioData;
+	uint32_t n = b->mAudioDataByteSize / 4;
+	uint64_t w = atomic_load(&ring->in_written);
+	for (uint32_t i = 0; i < n; i++) memcpy(ring->in[(w + i) % KSOUND_RING], from[i], 4);
+	atomic_store(&ring->in_written, w + n);
+	if (atomic_load(&ring->recording)) AudioQueueEnqueueBuffer(q, b, 0, NULL);
+}
+
+static void record(const AudioStreamBasicDescription *d)	/* on the work queue */
+{
+	int wanted = atomic_load(&ring->recording) != 0;
+	if (wanted == (input != NULL)) return;
+	if (!wanted) {
+		AudioQueueDispose(input, true);
+		input = NULL;
+		return;
+	}
+	OSStatus e = AudioQueueNewInputWithDispatchQueue(&input, d, 0, work,
+		^(AudioQueueRef q, AudioQueueBufferRef b, const AudioTimeStamp *t, UInt32 n, const AudioStreamPacketDescription *p) {
+			(void)t; (void)n; (void)p;
+			heard(q, b);
+		});
+	for (int i = 0; !e && i < BUFFERS; i++) {
+		AudioQueueBufferRef b;
+		e = AudioQueueAllocateBuffer(input, FRAMES * 4, &b);
+		if (!e) e = AudioQueueEnqueueBuffer(input, b, 0, NULL);
+	}
+	if (!e) e = AudioQueueStart(input, NULL);
+	if (e) {	/* no microphone, or not allowed: Windows records silence */
+		fprintf(stderr, "lxsound: the Mac's microphone cannot be used (%d)\n", (int)e);
+		if (input) AudioQueueDispose(input, true);
+		input = NULL;
+	}
+}
+
 static void check(OSStatus e, const char *what)
 {
 	if (e) { fprintf(stderr, "lxsound: %s failed (%d)\n", what, (int)e); exit(1); }
@@ -65,7 +105,8 @@ int main(int argc, char **argv)
 	if (argc < 2) return 2;
 	ring = mmap(NULL, sizeof *ring, PROT_READ | PROT_WRITE, MAP_SHARED, atoi(argv[1]), 0);
 	if (ring == MAP_FAILED) { perror("lxsound"); return 1; }
-	AudioStreamBasicDescription d = { .mSampleRate = KSOUND_RATE, .mFormatID = kAudioFormatLinearPCM,
+	static AudioStreamBasicDescription d;
+	d = (AudioStreamBasicDescription){ .mSampleRate = KSOUND_RATE, .mFormatID = kAudioFormatLinearPCM,
 		.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
 		.mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4, .mChannelsPerFrame = 2, .mBitsPerChannel = 16 };
 	work = dispatch_queue_create("lxsound", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0));
@@ -77,6 +118,7 @@ int main(int argc, char **argv)
 	char c;
 	while (read(0, &c, 1) == 1)
 		dispatch_sync(work, ^{
+			if (c == 'r') { record(&d); return; }
 			quiet = 0;
 			if (!running) {
 				OSStatus e = AudioQueueStart(queue, NULL);

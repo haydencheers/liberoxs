@@ -1132,7 +1132,8 @@ static NSString *make_app(NSData *d)
 		[fm copyItemAtPath:[own stringByAppendingString:@"/Contents/Resources/liberoxs.icns"] toPath:icon error:nil];
 	NSMutableDictionary *info = [@{ @"CFBundleName": name, @"CFBundleDisplayName": name, @"CFBundleExecutable": @"liberoxs", @"CFBundleIconFile": @"icon",
 		@"CFBundleIdentifier": [@"io.github.haydencheers.liberoxs.program." stringByAppendingString:id], @"CFBundlePackageType": @"APPL",
-		@"CFBundleInfoDictionaryVersion": @"6.0", @"NSHighResolutionCapable": @YES, @"NSHumanReadableCopyright": @"A Windows program, run by liberoxs." } mutableCopy];
+		@"CFBundleInfoDictionaryVersion": @"6.0", @"NSHighResolutionCapable": @YES, @"NSHumanReadableCopyright": @"A Windows program, run by liberoxs.",
+		@"NSMicrophoneUsageDescription": @"Windows programs that record are given what the Mac’s microphone hears." } mutableCopy];
 	if (starts) {
 		info[@"LiberoxsStarter"] = @(starter);
 		info[@"LiberoxsDisk"] = @(disk);

@@ -14,6 +14,7 @@ cat > "$new/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+	<key>NSMicrophoneUsageDescription</key><string>Windows programs that record are given what the Mac’s microphone hears.</string>
 	<key>CFBundleName</key><string>Liberoxs Manager</string>
 	<key>CFBundleIdentifier</key><string>io.github.haydencheers.liberoxs.manager</string>
 	<key>CFBundleExecutable</key><string>manager</string>

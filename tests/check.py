@@ -55,6 +55,7 @@ step('login', ['python3', 'tests/login.py', disk])
 step('files', ['python3', 'tests/files.py', disk])
 step('locks', ['python3', 'tests/locks.py', disk])
 step('pipes', ['python3', 'tests/pipes.py', disk])
+step('microphone', ['python3', 'tests/mic.py', disk])
 step('intel', ['sh', 'tools/test-intel.sh'])
 graphics()
 if sys.argv[1] == 'full':
