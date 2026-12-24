@@ -45,6 +45,22 @@ struct agent_window {
 	uint32_t program;	/* struct agent_program's number */
 	uint16_t title[64];	/* UTF-16, ends with a 0 */
 };
+/* each window's own pixels, in the memory shared with lxview: PICTURES of these after the first 256 bytes of its first page */
+#define PICTURES 64
+#define PICTURES_AT 256
+#define PICTURE_SHAPES 2047
+struct agent_picture {
+	uint32_t number;	/* whose they are; 0: nobody's */
+	uint32_t changes;
+	uint32_t w, h;
+	uint32_t flags;		/* DWM_WIN's LayerFlags: PICTURE_... */
+	uint32_t alpha, key;
+	uint32_t shapes;	/* shown only inside so many rectangles: left, top, right, bottom, 32 bits each, before the pixels */
+};
+#define PICTURE_KEY	0x00000001u	/* pixels of the colour key are not there */
+#define PICTURE_ALPHA	0x00000002u	/* all of it is see-through: alpha of 255 */
+#define PICTURE_PIXELS	0x10000000u	/* each pixel has its own alpha, multiplied in */
+#define PICTURE_SHAPED	0x00800000u
 struct agent_program {
 	uint32_t number;	/* from 0 */
 	uint16_t name[64];	/* what it calls itself, UTF-16, ends with a 0 */

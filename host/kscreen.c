@@ -48,11 +48,78 @@ static uint32_t density = 1;	/* pixels of Windows for each point of the Mac, acr
 static int full;		/* LIBEROXS_SCREEN=full: the window starts in full screen */
 static int apart;		/* LIBEROXS_WINDOWS=1: no window for the screen, but one of the Mac's for each of Windows' */
 
+/* ---- each window's own pixels (LIBEROXS_WINDOWS=1), from lxagent ----
+ * After the screen in the shared memory: a place for each of PICTURES windows, large enough for the largest, its rows always
+ * picture_row apart. Only what is used of it takes memory. */
+static size_t picture_row, picture_bytes, pictures_at;
+static volatile int pictures_come;
+static struct agent_picture *picture(int i) { return (struct agent_picture *)(void *)(shared + PICTURES_AT) + i; }
+#define PICTURE_HEAD 32768	/* the shape's rectangles */
+_Static_assert(PICTURES_AT + PICTURES * sizeof(struct agent_picture) <= HEADER && PICTURE_SHAPES * 16 <= PICTURE_HEAD, "");
+
+struct pixels { uint32_t number, w, h, stride, flags, alpha, key, shapes; int32_t left, top, right, bottom; uint64_t at, shape; uint32_t last, zero; };
+
+/* 1: done, 0: pages are not there, -1: no place for it */
+int64_t kscreen_pixels(uint64_t va)
+{
+	struct pixels p;
+	int free = -1, i;
+	if (!shared || !picture_bytes) return -1;
+	if (!km_rw(va, &p, sizeof p, 0)) return 0;
+	if (!p.number || !p.w || !p.h || p.w > 32768 || p.h > 32768) return -1;
+	for (i = 0; i < PICTURES && picture(i)->number != p.number; i++) if (!picture(i)->number && free < 0) free = i;
+	if (i == PICTURES && (i = free) < 0) return -1;
+	struct agent_picture *to = picture(i);
+	uint8_t *place = shared + pictures_at + (size_t)i * picture_bytes;
+	uint32_t most_wide = (uint32_t)(picture_row / 4), most_high = (uint32_t)((picture_bytes - PICTURE_HEAD) / picture_row);
+	if (p.right > (int32_t)most_wide) p.right = (int32_t)most_wide;
+	if (p.bottom > (int32_t)most_high) p.bottom = (int32_t)most_high;
+	if (p.left < 0 || p.top < 0) return -1;
+	for (int32_t y = p.top; y < p.bottom && p.left < p.right; y++)
+		if (!km_rw(p.at + (uint64_t)y * p.stride + (uint64_t)p.left * 4, place + PICTURE_HEAD + (size_t)y * picture_row + (size_t)p.left * 4, (uint64_t)(p.right - p.left) * 4, 0)) return 0;
+	if (!p.last) return 1;
+	if (p.shapes > PICTURE_SHAPES) p.flags &= ~PICTURE_SHAPED;
+	if ((p.flags & PICTURE_SHAPED) && p.shapes && !km_rw(p.shape, place, p.shapes * 16, 0)) return 0;
+	to->w = p.w < most_wide ? p.w : most_wide;
+	to->h = p.h < most_high ? p.h : most_high;
+	to->flags = p.flags;
+	to->alpha = p.alpha;
+	to->key = p.key;
+	to->shapes = p.shapes;
+	__atomic_fetch_add(&to->changes, 1, __ATOMIC_RELEASE);
+	__atomic_store_n(&to->number, p.number, __ATOMIC_RELEASE);
+	__atomic_fetch_add((uint32_t *)(void *)shared, 1, __ATOMIC_RELEASE);
+	pictures_come = 1;
+	return 1;
+}
+
+int64_t kscreen_left(uint64_t va, uint32_t count)
+{
+	uint32_t there[256];
+	if (!shared || !picture_bytes || count > 256) return -1;
+	if (count && !km_rw(va, there, count * 4, 0)) return 0;
+	for (int i = 0; i < PICTURES; i++) {
+		uint32_t n = picture(i)->number, k = 0;
+		while (k < count && there[k] != n) k++;
+		if (n && k == count) __atomic_store_n(&picture(i)->number, 0, __ATOMIC_RELEASE);
+	}
+	return 1;
+}
+
+static void place_pictures(void)
+{
+	if (!apart) return;
+	picture_row = ((size_t)most_w + 128) * 4;
+	picture_bytes = (PICTURE_HEAD + picture_row * (most_h + 128) + 65535) & ~(size_t)65535;
+	pictures_at = (HEADER + screen_bytes + 65535) & ~(size_t)65535;
+}
+
 static void *copier(void *arg)
 {
 	(void)arg;
 	uint32_t *head = (uint32_t *)(void *)shared;
 	for (;;) {
+		if (pictures_come) return NULL;	/* nothing draws on the screen any more */
 		pthread_mutex_lock(&size_lock);
 		size_t row = (size_t)screen_w * 4;
 		int changed = head[1] != screen_w || head[2] != screen_h;
@@ -629,7 +696,8 @@ size_t kscreen_bytes(void) { return (size_t)most_w * most_h * 4; }
 
 static void start_window(void)
 {
-	size_t bytes = screen_bytes + HEADER;
+	place_pictures();
+	size_t bytes = apart ? pictures_at + PICTURES * picture_bytes : screen_bytes + HEADER;
 	char name[64], viewer[1100], a1[16], a2[24], a3[16], a4[16];
 	snprintf(name, sizeof name, "/liberoxs-screen-%d", (int)getpid());
 	int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
@@ -650,6 +718,12 @@ static void start_window(void)
 	snprintf(a4, sizeof a4, "%u", density);
 	((uint32_t *)(void *)shared)[1] = screen_w;
 	((uint32_t *)(void *)shared)[2] = screen_h;
+	if (apart) {	/* where the windows' pixels are: lxview.m, picture_of */
+		((uint32_t *)(void *)shared)[3] = (uint32_t)(pictures_at >> 16);
+		((uint32_t *)(void *)shared)[4] = (uint32_t)picture_row;
+		((uint32_t *)(void *)shared)[5] = (uint32_t)(picture_bytes >> 16);
+		((uint32_t *)(void *)shared)[6] = PICTURE_HEAD;
+	}
 	fcntl(fd, F_SETFD, 0);	/* both kept across the launch (shm_open sets close-on-exec) */
 	fcntl(sv[1], F_SETFD, 0);
 	fcntl(sv[0], F_SETFD, FD_CLOEXEC);
@@ -765,6 +839,11 @@ void kscreen_init(void *pixels, uint32_t width, uint32_t height, size_t bytes)
 	screen_h = height;
 	if (apart) { uint32_t on = 1; to_windows(AGENT_WINDOWS, &on, 4); }
 	if (!(g && !strcmp(g, "headless"))) start_window();
+	else if (apart) {	/* a test without a window */
+		place_pictures();
+		shared = mmap(NULL, pictures_at + PICTURES * picture_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (shared == MAP_FAILED) shared = NULL;
+	}
 	/* Ctrl-C, or kill: the same as closing the window (set after the viewer started: it ends at once) */
 	static const int ends[] = { SIGINT, SIGTERM, SIGHUP };
 	for (int i = 0; i < 3; i++) {
@@ -795,9 +874,26 @@ void kscreen_save(void)
 	save_to(path ? path : "build/screen.bmp");
 }
 
+static void save_bmp(const char *path, const uint8_t *from, uint32_t w, uint32_t h, size_t row);
+
+/* and with LIBEROXS_WINDOWS=1 each window's own pixels, in PATH.number.bmp */
 static void save_to(const char *path)
 {
 	if (!screen) return;
+	save_bmp(path, screen, screen_w, screen_h, (size_t)screen_w * 4);
+	fprintf(stderr, "kstart: the screen is in %s\n", path);
+	for (int i = 0; shared && picture_bytes && i < PICTURES; i++) {
+		struct agent_picture *p = picture(i);
+		char name[1200];
+		if (!p->number) continue;
+		snprintf(name, sizeof name, "%s.%x.bmp", path, p->number);
+		save_bmp(name, shared + pictures_at + (size_t)i * picture_bytes + PICTURE_HEAD, p->w, p->h, picture_row);
+		fprintf(stderr, "picture: %x is %ux%u, changed %u times, flags %x, alpha %u, %u shapes\n", p->number, p->w, p->h, p->changes, p->flags, p->alpha, p->shapes);
+	}
+}
+
+static void save_bmp(const char *path, const uint8_t *from, uint32_t screen_w, uint32_t screen_h, size_t row)
+{
 	FILE *f = fopen(path, "wb");
 	if (!f) { perror(path); return; }
 	uint32_t bytes = screen_w * screen_h * 4;
@@ -811,7 +907,6 @@ static void save_to(const char *path)
 	h[28] = 32;
 	le32(h + 34, bytes);
 	fwrite(h, 1, sizeof h, f);
-	fwrite(screen, 1, bytes, f);
+	for (uint32_t y = 0; y < screen_h; y++) fwrite(from + y * row, 4, screen_w, f);
 	fclose(f);
-	fprintf(stderr, "kstart: the screen is in %s\n", path);
 }

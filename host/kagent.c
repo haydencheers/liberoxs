@@ -13,6 +13,7 @@
  *   x0 = 20  a new Mac folder for files copied in Windows: its path there, UTF-16, into x1 (x2 bytes); x0 = its bytes,
  *            0: files do not go to the Mac, -1 as above. With x2 = 0: x0 = the letter of the drive with the Mac's files, or 0
  *   x0 = 19  the program of `--window` and all windows are gone; its exit code is x1
+ *   x0 = 21  what changed of a window's own pixels (kscreen_pixels); 22: the windows there are, 32 bits each at x1, x2 of them
  *   x0 = 18  the screen will be x1 by x2 pixels next: the display driver offers that size (kscreen.c)
  */
 #include <pthread.h>
@@ -111,6 +112,10 @@ int kagent_call(uint64_t *x)
 		if (kterm_others()) { x[0] = 1; return 1; }	/* not while terminals are there: ask again */
 		kscreen_quit("the program ended", (int)x[1] & 0xFF);
 		x[0] = 0;
+		return 1;
+	case 21:
+	case 22:
+		x[0] = (uint64_t)(op == 21 ? kscreen_pixels(va) : kscreen_left(va, (uint32_t)n));
 		return 1;
 	case 18:
 		x[0] = (uint64_t)kscreen_want((uint32_t)x[1], (uint32_t)x[2]);

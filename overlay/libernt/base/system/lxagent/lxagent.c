@@ -20,6 +20,7 @@
 #include <shlwapi.h>
 #include <winver.h>
 #include <winternl.h>
+#include <libernt/dwmframe.h>
 #include "../lxcon/lxlogon.h"
 
 NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attributes);
@@ -30,6 +31,8 @@ NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTE
 #define HOST_SCREEN  18
 #define HOST_END     19
 #define HOST_FOLDER  20
+#define HOST_PIXELS  21
+#define HOST_LEFT    22
 #define HOST_USER    38
 
 /* kinds of message: host/kagent.h */
@@ -1034,10 +1037,188 @@ static void CALLBACK SomethingChanged(HWINEVENTHOOK hook, DWORD event, HWND wind
         Changed = TRUE;
 }
 
+/* ---- each window's own pixels ----
+ * win32k can keep every window's pixels apart, for a compositor. This process attaches as that and draws nothing:
+ * the host copies what changed of each window (host/kscreen.c), and the Mac puts the windows together. */
+
+DWORD_PTR NTAPI NtUserCallOneParam(DWORD_PTR Param, DWORD Routine);
+
+typedef struct    /* host/kscreen.c, struct pixels */
+{
+    ULONG Number, Width, Height, Stride;
+    ULONG Flags, Alpha, Key, ShapeCount;
+    LONG Left, Top, Right, Bottom;    /* what changed */
+    ULONG64 Pixels, Shape;
+    ULONG Last, Zero;
+} PIXELS;
+
+typedef struct
+{
+    const BYTE *View;
+    ULONG Generation, Touched, Flags, Alpha, ShapeSum;
+    ULONGLONG Update, Number;
+} SURFACE;
+
+static SURFACE Surfaces[DWM_MAX_SURFACES];
+
+/* the host needs the pages there; the first read of each brings it in */
+static void TouchRows(const BYTE *view, ULONG stride, LONG top, LONG bottom)
+{
+    SIZE_T at;
+
+    for (at = (SIZE_T)top * stride & ~(SIZE_T)4095; at < (SIZE_T)bottom * stride; at += 4096)
+        (void)*(volatile const BYTE *)(view + at);
+}
+
+/* FALSE: try again at the next frame */
+static BOOL GivePixels(const DWM_WIN *w, const RECTL *shapes)
+{
+    static __declspec(align(4096)) PIXELS p;
+    SURFACE *s = &Surfaces[w->SurfaceId];
+    BOOL whole = FALSE;
+    LONG row, rows, bottom;
+    ULONG i, sum = w->ShapeRectCount;
+    LONG64 did;
+
+    for (i = 0; i < w->ShapeRectCount * 4; i++)
+        sum = sum * 31 + ((const ULONG *)(shapes + w->ShapeRectBase))[i];
+    if (!s->View || s->Generation != w->Generation)
+    {
+        DWM_OPEN_SURFACE open = { w->SurfaceId, w->Generation, NULL };
+
+        if (s->View)
+            UnmapViewOfFile(s->View);
+        s->View = NULL;
+        if ((LONG)NtUserCallOneParam((DWORD_PTR)&open, DWM_ROUTINE_OPENSURFACE) < 0 || !open.hSection)
+            return FALSE;
+        s->View = MapViewOfFile(open.hSection, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(open.hSection);
+        if (!s->View)
+            return FALSE;
+        s->Generation = w->Generation;
+        whole = TRUE;
+    }
+    if (s->Number != w->WindowHandle)
+        whole = TRUE;
+    if (!whole && s->Update == w->BaseUpdateId && s->Flags == w->LayerFlags && s->Alpha == w->Alpha && s->ShapeSum == sum)
+        return TRUE;
+    ZeroMemory(&p, sizeof(p));
+    p.Number = (ULONG)w->WindowHandle;
+    p.Width = w->cx;
+    p.Height = w->cy;
+    p.Stride = w->Stride;
+    p.Flags = w->LayerFlags;
+    p.Alpha = w->Alpha;
+    p.Key = w->ColorKey;
+    p.Shape = (ULONG64)(shapes + w->ShapeRectBase);
+    p.ShapeCount = w->ShapeRectCount;
+    p.Right = w->cx;
+    bottom = w->cy;
+    if (!whole && s->Update == w->BaseUpdateId)
+        bottom = 0;    /* only how it is shown changed */
+    else if (!whole && s->Update == w->BasePreviousUpdateId)
+    {
+        p.Left = max(0, w->BaseDirtyRect.left);
+        p.Top = max(0, w->BaseDirtyRect.top);
+        p.Right = min(w->cx, w->BaseDirtyRect.right);
+        bottom = min(w->cy, w->BaseDirtyRect.bottom);
+    }
+    p.Pixels = (ULONG64)s->View;
+    rows = max(1, 0x200000 / (LONG)w->Stride);    /* the host serves nobody else meanwhile: not too much at once */
+    row = p.Top;
+    do
+    {
+        p.Top = row;
+        p.Bottom = max(row, min(bottom, row + rows));
+        p.Last = p.Bottom >= bottom;
+        for (i = 0; (did = host(HOST_PIXELS, (ULONG64)&p, 0, 0, 0, NULL, NULL)) == 0 && i < 3; i++)
+            TouchRows(s->View, w->Stride, p.Top, p.Bottom);
+        if (did != 1)
+            return did < 0;    /* no room there: the Mac shows the window without its own pixels */
+        row = p.Bottom;
+    } while (!p.Last);
+    s->Number = w->WindowHandle;
+    s->Update = w->BaseUpdateId;
+    s->Flags = w->LayerFlags;
+    s->Alpha = w->Alpha;
+    s->ShapeSum = sum;
+    return TRUE;
+}
+
+static DWORD WINAPI Pictures(LPVOID unused)
+{
+    static __declspec(align(4096)) ULONG there[DWM_MAX_WINDOWS];
+    BYTE *buffer = VirtualAlloc(NULL, DWM_FRAME_BYTES, MEM_COMMIT, PAGE_READWRITE);
+    DWM_FRAME_HEADER *frame = (DWM_FRAME_HEADER *)buffer;
+    DWM_ATTACH attach = { 1 };
+    BOOL again = TRUE;
+    DWORD wait = INFINITE, last = 0;
+
+    (void)unused;
+    /* the answer of an old kernel: the Mac cuts the windows out of the screen then */
+    if (!buffer || (LONG)NtUserCallOneParam((DWORD_PTR)&attach, DWM_ROUTINE_ATTACH) < 0)
+        return 1;
+    for (;;)
+    {
+        const DWM_WIN *windows;
+        ULONG i, count = 0;
+        LONG status;
+
+        if (!again)
+            WaitForSingleObject(attach.hWake, wait);
+        i = GetTickCount() - last;
+        if (i < 15)
+            Sleep(15 - i);
+        last = GetTickCount();
+        frame->Magic = DWM_FRAME_MAGIC;
+        frame->BufBytes = DWM_FRAME_BYTES;
+        frame->PointerComposed = frame->ScreenMirror = frame->ScreenReadServed = 0;
+        status = (LONG)NtUserCallOneParam((DWORD_PTR)buffer, DWM_ROUTINE_GETFRAME);
+        if (status == (LONG)0xC0000022)    /* detached: we were silent for too long */
+        {
+            attach.Attach = 1;
+            ZeroMemory(Surfaces, sizeof(Surfaces));
+            if ((LONG)NtUserCallOneParam((DWORD_PTR)&attach, DWM_ROUTINE_ATTACH) < 0)
+                return 1;
+            again = TRUE;
+            continue;
+        }
+        again = FALSE;
+        wait = 50;
+        if (status < 0 || frame->Magic != DWM_FRAME_MAGIC || frame->Count > DWM_MAX_WINDOWS)
+            continue;
+        wait = frame->IdleRetryMs ? frame->IdleRetryMs : INFINITE;
+        if (frame->Held)
+            continue;
+        windows = (const DWM_WIN *)(buffer + frame->WinArrayBase);
+        for (i = 0; i < frame->Count; i++)
+        {
+            const DWM_WIN *w = &windows[i];
+
+            there[count++] = (ULONG)w->WindowHandle;
+            if (!w->Generation || !w->BaseUpdateId || w->SurfaceId >= DWM_MAX_SURFACES || w->cx <= 0 || w->cy <= 0 ||
+                w->Stride < (ULONG)w->cx * 4 || w->ShapeRectBase + w->ShapeRectCount > frame->ShapeRectCount)
+                continue;
+            if (!GivePixels(w, (const RECTL *)(buffer + frame->ShapeRectArrayBase)))
+                again = TRUE;
+        }
+        host(HOST_LEFT, (ULONG64)there, count, 0, 0, NULL, NULL);
+        if (frame->Dirty)
+        {
+            NtUserCallOneParam(DWM_PRESENTED_FRAME, DWM_ROUTINE_PRESENTED);
+            again = TRUE;    /* some of the change may have been put off */
+        }
+    }
+}
+
 static void StartTelling(void)
 {
     if (!Telling)
     {
+        HANDLE thread = CreateThread(NULL, 0, Pictures, NULL, 0, NULL);
+
+        if (thread)
+            CloseHandle(thread);
         Telling = TRUE;
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, NULL, SomethingChanged, 0, 0, WINEVENT_OUTOFCONTEXT);
         SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_NAMECHANGE, NULL, SomethingChanged, 0, 0, WINEVENT_OUTOFCONTEXT);

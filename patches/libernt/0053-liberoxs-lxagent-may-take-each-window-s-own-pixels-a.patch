@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Thu, 24 Dec 2026 11:09:16 +1100
+Subject: [PATCH] liberoxs: lxagent may take each window's own pixels, as a
+ compositor that draws nothing
+
+---
+ .../win/win32k/user/ntuser/composition.c      | 28 +++++++++++++++++++
+ .../win/win32k/user/ntuser/composition.h      |  3 ++
+ subsystems/win/win32k/user/ntuser/dpi.c       |  4 +++
+ subsystems/win/win32k/user/ntuser/nonclient.c |  3 ++
+ .../win/win32k/user/ntuser/simplecall.c       |  4 +++
+ 5 files changed, 42 insertions(+)
+
+diff --git a/subsystems/win/win32k/user/ntuser/composition.c b/subsystems/win/win32k/user/ntuser/composition.c
+index 0914ffd8..c7775451 100644
+--- a/subsystems/win/win32k/user/ntuser/composition.c
++++ b/subsystems/win/win32k/user/ntuser/composition.c
+@@ -24,6 +24,11 @@ DBG_DEFAULT_CHANNEL(UserPainting);
+ /* OFF until dwm.exe attaches (Windows model: no compositor -> direct draw;
+  * redirection exists only while a compositor owns the frame). */
+ BOOL gbCompositionEnabled = FALSE;
++#if defined(LIBEROXS)
++/* The attached process is lxagent: it hands each window's own pixels to the Mac and draws nothing. Windows
++ * draws its frames itself then, and programs hear that there is no composition. */
++BOOL gbCompositionPlain = FALSE;
++#endif
+ 
+ /*
+  * PWND -> redirection-surface map. A fixed side table keeps the WND structure
+@@ -5572,10 +5577,17 @@ IntCompositionCreateDwmEvent(_Out_ PKEVENT *ppEvent)
+     return hEvent;
+ }
+ 
++#if defined(LIBEROXS)
++static BOOL
++IntCompositionIsProcess(_In_ PCWSTR Suffix)
++{
++    UNICODE_STRING DwmSuffix;
++#else
+ static BOOL
+ IntCompositionIsDwmProcess(VOID)
+ {
+     static const UNICODE_STRING DwmSuffix = RTL_CONSTANT_STRING(L"\\System32\\dwm.exe");
++#endif
+     UNICODE_STRING SystemRoot;
+     PUNICODE_STRING ImageName;
+     PVOID Buffer;
+@@ -5583,6 +5595,9 @@ IntCompositionIsDwmProcess(VOID)
+     NTSTATUS Status;
+     BOOL IsDwm = FALSE;
+ 
++#if defined(LIBEROXS)
++    RtlInitUnicodeString(&DwmSuffix, Suffix);
++#endif
+     Status = ZwQueryInformationProcess(NtCurrentProcess(), ProcessImageFileNameWin32, NULL, 0, &Length);
+     if (Status != STATUS_INFO_LENGTH_MISMATCH || Length < sizeof(UNICODE_STRING) || Length > 0x10000)
+         return FALSE;
+@@ -5615,6 +5630,19 @@ IntCompositionIsDwmProcess(VOID)
+     return IsDwm;
+ }
+ 
++#if defined(LIBEROXS)
++static BOOL
++IntCompositionIsDwmProcess(VOID)
++{
++    BOOL Plain = IntCompositionIsProcess(L"\\System32\\lxagent.exe");
++
++    if (!Plain && !IntCompositionIsProcess(L"\\System32\\dwm.exe"))
++        return FALSE;
++    gbCompositionPlain = Plain;
++    return TRUE;
++}
++#endif
++
+ BOOL FASTCALL
+ IntCompositionIsCompositorProcess(_In_opt_ PEPROCESS Process)
+ {
+diff --git a/subsystems/win/win32k/user/ntuser/composition.h b/subsystems/win/win32k/user/ntuser/composition.h
+index 2a7f0e2f..2d844b73 100644
+--- a/subsystems/win/win32k/user/ntuser/composition.h
++++ b/subsystems/win/win32k/user/ntuser/composition.h
+@@ -123,6 +123,9 @@ NTSTATUS IntCompositionSetEnabled(BOOL bEnable);
+ /* dwm.exe attach/detach (ONEPARAM_ROUTINE_DWMATTACH): DWM_ATTACH exchange —
+  * returns the damage wake + vblank pacing event handles in dwm's process. */
+ NTSTATUS IntCompositionDwmAttach(_In_ PVOID pUser);
++#if defined(LIBEROXS)
++extern BOOL gbCompositionPlain; /* the compositor draws no frames and stretches no windows */
++#endif
+ 
+ /* Called under USER before the exiting process loses its GDI state. */
+ VOID IntCompositionCleanupProcess(_In_ PEPROCESS Process);
+diff --git a/subsystems/win/win32k/user/ntuser/dpi.c b/subsystems/win/win32k/user/ntuser/dpi.c
+index 86207a03..8fa67026 100644
+--- a/subsystems/win/win32k/user/ntuser/dpi.c
++++ b/subsystems/win/win32k/user/ntuser/dpi.c
+@@ -10,6 +10,10 @@
+ BOOL
+ UserDpiIsVirtualizationActive(VOID)
+ {
++#if defined(LIBEROXS)
++    if (gbCompositionPlain)
++        return FALSE;
++#endif
+     return gbCompositionEnabled && UserGetSystemDpi() != USER_SYSTEM_DPI_DEFAULT;
+ }
+ 
+diff --git a/subsystems/win/win32k/user/ntuser/nonclient.c b/subsystems/win/win32k/user/ntuser/nonclient.c
+index abd61494..d98dcc08 100644
+--- a/subsystems/win/win32k/user/ntuser/nonclient.c
++++ b/subsystems/win/win32k/user/ntuser/nonclient.c
+@@ -1031,6 +1031,9 @@ NC_DwmOwnsFrame(PWND pWnd)
+ {
+    return pWnd != NULL &&
+           IntCompositionIsDwmAttached() &&
++#if defined(LIBEROXS)
++          !gbCompositionPlain &&
++#endif
+           !(pWnd->style & WS_CHILD) &&
+           (pWnd->style & WS_CAPTION) == WS_CAPTION;
+ }
+diff --git a/subsystems/win/win32k/user/ntuser/simplecall.c b/subsystems/win/win32k/user/ntuser/simplecall.c
+index 069ccf18..3acc2026 100644
+--- a/subsystems/win/win32k/user/ntuser/simplecall.c
++++ b/subsystems/win/win32k/user/ntuser/simplecall.c
+@@ -569,6 +569,10 @@ NtUserCallOneParam(
+         case ONEPARAM_ROUTINE_DWMISENABLED:
+             UNREFERENCED_PARAMETER(Param);
+             Result = IntCompositionIsEnabled();
++#if defined(LIBEROXS)
++            if (gbCompositionPlain)
++                Result = FALSE;
++#endif
+             break;
+ 
+         case ONEPARAM_ROUTINE_DWMOPENSURFACE:

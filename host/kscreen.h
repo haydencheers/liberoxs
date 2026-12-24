@@ -14,6 +14,8 @@ void kscreen_wake_console(int terminal);	/* an lxcon has something to do: \\Libe
 void kscreen_events(void);	/* the input driver's line, also with no window: the clock, and a clean end */
 int kscreen_want(uint32_t w, uint32_t h);	/* lxagent: the next size of the screen; 0: too large */
 void kscreen_quit(const char *why, int code);	/* write Windows' disk, then end with this exit code (from any thread; returns) */
+int64_t kscreen_pixels(uint64_t va);
+int64_t kscreen_left(uint64_t va, uint32_t count);
 void kscreen_wake_agent(void);	/* there is a message for lxagent (kagent.c) */
 void kscreen_from_agent(uint32_t type, const void *data, size_t bytes);	/* lxagent gave this message: to the window's program */
 

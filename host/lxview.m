@@ -444,18 +444,34 @@ static NSUInteger wcslen16(const uint16_t *s, NSUInteger most) { NSUInteger n = 
 
 /* ---- a window of the Mac's for each of Windows' ----
  * Windows' screen is as large as the Mac's room beside the menu bar and the Dock, and nobody sees it. lxagent
- * tells where the windows are in it (AGENT_WINDOWS); each is a borderless window of its program's app (Hub, below), at the same place, that shows
- * that part of the screen. What covers it there covers it here as well, so the part is right wherever it can be seen. */
+ * tells where the windows are in it (AGENT_WINDOWS); each is a borderless window of its program's app (Hub, below),
+ * at the same place. Windows keeps each window's pixels apart (kagent.h, struct agent_picture), so one shows all of
+ * itself, whatever covers it there; without them it shows its part of the screen. */
 @interface Piece : NSWindow
 @property BOOL tip;	/* a menu or the like */
 @property BOOL minimised;	/* in Windows, as far as we know */
-@property (strong) NSData *shown;	/* its pixels */
+@property (strong) NSData *shown;	/* its pixels, cut out of the screen */
+@property BOOL own;		/* it has had its own pixels, changed so many times */
+@property uint32_t changes;
 @end
 @implementation Piece
 - (BOOL)canBecomeKeyWindow { return !self.tip; }
 - (BOOL)canBecomeMainWindow { return !self.tip; }
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s { (void)s; return r; }
 @end
+
+/* a window's own pixels, if kstart has them (kscreen.c, kscreen_pixels) */
+static const struct agent_picture *picture_of(uint32_t number, const uint8_t **place)
+{
+	const struct agent_picture *p = (const void *)((const uint8_t *)head + PICTURES_AT);
+	size_t at = (size_t)head[3] << 16, each = (size_t)head[5] << 16;
+	if (!at || at + PICTURES * each > memory) return NULL;
+	for (int i = 0; i < PICTURES; i++) if (__atomic_load_n(&p[i].number, __ATOMIC_ACQUIRE) == number) {
+		*place = (const uint8_t *)head + at + (size_t)i * each;
+		return &p[i];
+	}
+	return NULL;
+}
 
 @interface Pieces : NSObject <NSWindowDelegate>
 @property (strong) NSMutableDictionary<NSNumber *, Piece *> *all;
@@ -469,35 +485,83 @@ static NSUInteger wcslen16(const uint16_t *s, NSUInteger most) { NSUInteger n = 
 @implementation Pieces
 - (void)show	/* the screen changed, or the windows did */
 {
-	if (head[1] != width || head[2] != height) return;
 	static CGColorSpaceRef space;
 	if (!space) space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
 	[CATransaction begin];
 	CATransaction.disableActions = YES;
 	for (Piece *p in self.all.objectEnumerator) {
 		ScreenView *v = (ScreenView *)p.contentView;
-		NSRect c = v.piece, on = NSIntersectionRect(c, NSMakeRect(0, 0, width, height));
-		size_t w = (size_t)c.size.width, h = (size_t)c.size.height, row = (size_t)on.size.width * 4;
-		if (p.miniaturized || !w || !h || w > 32768 || h > 32768) continue;
-		size_t from = ((size_t)on.origin.y * width + (size_t)on.origin.x) * 4;
-		size_t to = ((size_t)(on.origin.y - c.origin.y) * w + (size_t)(on.origin.x - c.origin.x)) * 4;
-		size_t rows = (size_t)on.size.height, y = 0;
-		if (p.shown.length == w * h * 4) {	/* only what changed costs the Mac's compositor anything */
-			const uint8_t *old = p.shown.bytes;
-			while (y < rows && !memcmp(old + to + y * w * 4, pixels + from + y * width * 4, row)) y++;
-			if (y == rows) continue;
-		}
-		NSMutableData *d = [NSMutableData dataWithLength:w * h * 4];	/* a copy: the screen keeps changing */
+		const uint8_t *place;
+		const struct agent_picture *own = picture_of(v.number, &place);
+		BOOL clear = NO;
+		size_t w, h;
+		NSData *d = own ? [self own:own at:place for:p width:&w height:&h clear:&clear] : [self cut:p width:&w height:&h];
 		if (!d) continue;
-		for (y = 0; y < rows; y++) memcpy((uint8_t *)d.mutableBytes + to + y * w * 4, pixels + from + y * width * 4, row);
 		CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)d);
-		CGImageRef image = CGImageCreate(w, h, 8, 32, w * 4, space, kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, provider, NULL, false, kCGRenderingIntentDefault);
+		CGImageRef image = CGImageCreate(w, h, 8, 32, w * 4, space,
+			kCGBitmapByteOrder32Little | (clear ? (CGBitmapInfo)kCGImageAlphaPremultipliedFirst : (CGBitmapInfo)kCGImageAlphaNoneSkipFirst), provider, NULL, false, kCGRenderingIntentDefault);
 		v.layer.contents = (__bridge id)image;
-		p.shown = d;
+		if (p.opaque == clear) { p.opaque = !clear; p.backgroundColor = clear ? NSColor.clearColor : NSColor.windowBackgroundColor; }
+		if (clear) [p performSelector:@selector(invalidateShadow) withObject:nil afterDelay:0];
 		CGImageRelease(image);
 		CGDataProviderRelease(provider);
 	}
 	[CATransaction commit];
+}
+/* a copy of the window's own pixels; nil: they are as they were. clear: not all of it is there */
+- (NSData *)own:(const struct agent_picture *)own at:(const uint8_t *)place for:(Piece *)p width:(size_t *)wide height:(size_t *)high clear:(BOOL *)clear
+{
+	uint32_t changes = __atomic_load_n(&own->changes, __ATOMIC_ACQUIRE), flags = own->flags, key = own->key & 0xFFFFFF;
+	size_t w = own->w, h = own->h, row = head[4];
+	if ((p.own && p.changes == changes) || !w || !h || w * 4 > row || head[6] + h * row > (size_t)head[5] << 16) return nil;
+	const uint8_t *from = place + head[6];
+	const int32_t (*shape)[4] = (const void *)place;
+	uint32_t shapes = (flags & PICTURE_SHAPED) ? MIN(own->shapes, PICTURE_SHAPES) : 0;
+	if (shapes == 1 && shape[0][0] <= 0 && shape[0][1] <= 0 && shape[0][2] >= (int32_t)w && shape[0][3] >= (int32_t)h) { shapes = 0; flags &= ~PICTURE_SHAPED; }
+	*clear = (flags & (PICTURE_KEY | PICTURE_PIXELS | PICTURE_SHAPED)) != 0;
+	*wide = w;
+	*high = h;
+	NSMutableData *d = [NSMutableData dataWithLength:w * h * 4];
+	uint32_t *to = d.mutableBytes;
+	if (!to) return nil;
+	int32_t whole[1][4] = { { 0, 0, (int32_t)w, (int32_t)h } };
+	if (!(flags & PICTURE_SHAPED)) { shape = whole; shapes = 1; }
+	for (uint32_t i = 0; i < shapes; i++) {
+		size_t l = (size_t)MAX(0, shape[i][0]), r = (size_t)MIN((int32_t)w, MAX(0, shape[i][2]));
+		for (int32_t y = MAX(0, shape[i][1]); y < MIN((int32_t)h, shape[i][3]) && l < r; y++) {
+			const uint32_t *in = (const void *)(from + (size_t)y * row);
+			uint32_t *out = to + (size_t)y * w;
+			if (!*clear || ((flags & PICTURE_PIXELS) && !(flags & PICTURE_KEY))) memcpy(out + l, in + l, (r - l) * 4);
+			else for (size_t x = l; x < r; x++) out[x] = (flags & PICTURE_KEY) && (in[x] & 0xFFFFFF) == key ? 0 : in[x] | 0xFF000000;
+		}
+	}
+	p.own = YES;
+	p.changes = changes;
+	p.shown = nil;
+	p.alphaValue = (flags & PICTURE_ALPHA) ? own->alpha / 255.0 : 1;
+	return d;
+}
+/* its part of the screen: before lxagent gives windows' own pixels, or there are too many windows */
+- (NSData *)cut:(Piece *)p width:(size_t *)wide height:(size_t *)high
+{
+	NSRect c = ((ScreenView *)p.contentView).piece, on = NSIntersectionRect(c, NSMakeRect(0, 0, width, height));
+	size_t w = (size_t)c.size.width, h = (size_t)c.size.height, row = (size_t)on.size.width * 4;
+	if (p.own || head[1] != width || head[2] != height || p.miniaturized || !w || !h || w > 32768 || h > 32768) return nil;
+	size_t from = ((size_t)on.origin.y * width + (size_t)on.origin.x) * 4;
+	size_t to = ((size_t)(on.origin.y - c.origin.y) * w + (size_t)(on.origin.x - c.origin.x)) * 4;
+	size_t rows = (size_t)on.size.height, y = 0;
+	*wide = w;
+	*high = h;
+	if (p.shown.length == w * h * 4) {	/* only what changed costs the Mac's compositor anything */
+		const uint8_t *old = p.shown.bytes;
+		while (y < rows && !memcmp(old + to + y * w * 4, pixels + from + y * width * 4, row)) y++;
+		if (y == rows) return nil;
+	}
+	NSMutableData *d = [NSMutableData dataWithLength:w * h * 4];	/* a copy: the screen keeps changing */
+	if (!d) return nil;
+	for (y = 0; y < rows; y++) memcpy((uint8_t *)d.mutableBytes + to + y * w * 4, pixels + from + y * width * 4, row);
+	p.shown = d;
+	return d;
 }
 /* we told Windows something: a list from before that would undo it here */
 - (void)ask:(uint32_t)n { self.asked = n; self.quiet = CACurrentMediaTime() + (n ? 0.5 : 0.3); }
@@ -839,8 +903,8 @@ static int32_t asked_w, asked_h;
 					Piece *p = self.pieces.all[key];
 					ScreenView *v = (ScreenView *)p.contentView;
 					NSRect f = p.frame, c = v.piece;
-					fprintf(stderr, "lxview: %s%s: window %x \"%s\" at %g,%g %gx%g, shows %g,%g %gx%g, key %d, seen %d, minimised %d, number %ld\n", app_name().UTF8String, NSApp.active ? " (active)" : "", key.unsignedIntValue, p.title.UTF8String,
-						f.origin.x, f.origin.y, f.size.width, f.size.height, c.origin.x, c.origin.y, c.size.width, c.size.height, p.keyWindow, p.visible, p.miniaturized, (long)p.windowNumber);
+					fprintf(stderr, "lxview: %s%s: window %x \"%s\" at %g,%g %gx%g, shows %g,%g %gx%g, key %d, seen %d, minimised %d, number %ld, own %d, opaque %d, alpha %g\n", app_name().UTF8String, NSApp.active ? " (active)" : "", key.unsignedIntValue, p.title.UTF8String,
+						f.origin.x, f.origin.y, f.size.width, f.size.height, c.origin.x, c.origin.y, c.size.width, c.size.height, p.keyWindow, p.visible, p.miniaturized, (long)p.windowNumber, p.own, p.opaque, p.alphaValue);
 					CGImageRef i = (__bridge CGImageRef)v.layer.contents;
 					if (i) [[[[NSBitmapImageRep alloc] initWithCGImage:i] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%@/%x.png", w[2], key.unsignedIntValue] atomically:NO];
 				}

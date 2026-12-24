@@ -287,7 +287,7 @@ from there over the socket to `lxview`. `host/kagent.h` lists them.
 `tools/liberoxs --app PROGRAM` (`LIBEROXS_WINDOWS=1`). Windows' screen is as large as the Mac's room beside the menu bar and the
 Dock, and is not shown. `lxagent` listens to Windows' own announcements (`SetWinEventHook`) and after each change
 sends the list of visible windows, the top one first: place, title, in front, minimised, a menu or tip (`struct agent_window`). `lxview`
-keeps a borderless Mac window for each, at the same place, that shows its part of the one picture. Windows still draws
+keeps a borderless Mac window for each, at the same place, that shows that window's own pixels (below). Windows still draws
 the frames, moves and sizes the windows; a Mac window that gets the keyboard by other ways than a click (the Dock, the Window menu) tells
 Windows to bring it to the front. Test: `tests/windows.c`, with `LIBEROXS_VIEW_SCRIPT="SECONDS windows FOLDER"`.
 
@@ -300,8 +300,20 @@ saved. An app that is forced to quit has its windows closed in Windows. When Win
 way to that program's, but never when the user is at another app of the Mac's.
 
 The order of windows: when the user turns to a window on the Mac, the hub reads the Mac's order of all these windows and Windows takes it.
-What covers a window in Windows then covers it on the Mac too, so its part of the picture is right wherever it is seen. Not in
-Mission Control, nor in the Dock's small picture. For that each window needs a picture of its own, from Windows' compositor (`dwm`).
+
+
+Each window's own pixels. LiberNT's `win32k` can keep every window's pixels apart, for a compositor (`dwm`) to put together. `dwm`
+needs Direct3D and does not run here. `lxagent` attaches in its place (`Pictures`, only with `--app`) and puts nothing together: for each
+window that changed it opens the window's memory, and the host copies the changed rectangle (`brk #0x5ec8`, 21; `kscreen_pixels`) to that window's
+place in the memory shared with `lxview` (`struct agent_picture`). So a window is whole in Mission Control and in the Dock, whatever
+covers it, and windows that are see-through, have a colour key, an alpha for each pixel or a shape are so on the Mac (`tests/shapes.c`).
+Windows then draws nothing on its screen, so the host does not look through the screen for changes any more: with an idle Notepad, `kstart` took 1.6 %
+of a processor instead of 18.5 % [V]. Patch 0053: `lxagent` may attach; it draws no frames, so Windows does
+(`gbCompositionPlain`), and programs hear that there is no composition. A Windows disk from before this, or a window beyond the 64th: `lxview` cuts
+the window out of the screen as before (the 65th and later stay black when others have their own). Not done: blur behind windows, and pictures that programs give straight to a compositor (Direct3D, DirectComposition; there is
+no Direct3D here). An idle nearly full-screen window costs its Mac app 6 %: macOS converts the colours of all of it at each blink of the
+text cursor.
+
 One Mac screen only. The apps in `build/programs` cannot be started from the Dock yet.
 
 ## The fork
