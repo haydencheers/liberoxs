@@ -56,6 +56,8 @@ NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTE
 #define AGENT_CLOSE   17
 #define AGENT_SMALL   18
 #define AGENT_SCREENS 19
+#define AGENT_MENU    20
+#define AGENT_STARTED 21
 
 #define PIECE 65536
 
@@ -759,40 +761,70 @@ static WCHAR line[32];
 static int Empty;           /* how many times in a row there was no window, twice a second */
 static int Patience = 4;    /* and how many are the end: more while a program is still to show its first */
 
-static DWORD WINAPI CannotStart(LPVOID command)
+/* the host says so where the program was asked for: in the terminal, or an app of the Mac's */
+static void TellStarted(const WCHAR *command, DWORD error)
 {
-    MessageBoxW(NULL, command, L"liberoxs could not start this program", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
-    LocalFree(command);
-    return 0;
+    struct { DWORD Error; WCHAR Command[256]; } told = { error };
+
+    lstrcpynW(told.Command, command, ARRAYSIZE(told.Command));
+    Give(AGENT_STARTED, &told, sizeof(told));
 }
 
-/* not here: the Mac hears of the message's window from this thread */
-static void SayCannotStart(const WCHAR *command)
+/* a command line; else what the shell knows by that name (App Paths), a document or a folder. The process may be NULL then */
+static DWORD StartProcess(WCHAR *command, const WCHAR *folder, HANDLE *process)
 {
-    WCHAR *copy = StrDupW(command);
-    HANDLE thread = copy ? CreateThread(NULL, 0, CannotStart, copy, 0, NULL) : NULL;
+    STARTUPINFOW startup = { sizeof(startup) };
+    PROCESS_INFORMATION made;
+    SHELLEXECUTEINFOW shell = { sizeof(shell) };
+    WCHAR *copy = StrDupW(command), *file;    /* CreateProcessW writes in it */
+    DWORD error;
 
-    if (thread)
-        CloseHandle(thread);
+    *process = NULL;
+    startup.lpDesktop = (LPWSTR)L"WinSta0\\Default";
+    if (CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, folder, &startup, &made))
+    {
+        CloseHandle(made.hThread);
+        *process = made.hProcess;
+        LocalFree(copy);
+        return 0;
+    }
+    error = GetLastError();
+    if (copy)
+    {
+        file = copy;
+        while (*file == L' ')
+            file++;
+        shell.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+        shell.lpParameters = PathGetArgsW(file);
+        PathRemoveArgsW(file);
+        PathUnquoteSpacesW(file);
+        shell.lpFile = file;
+        shell.lpDirectory = folder;
+        shell.nShow = SW_SHOWNORMAL;
+        if (*file && ShellExecuteExW(&shell))
+        {
+            *process = shell.hProcess;
+            error = 0;
+        }
+        LocalFree(copy);
+    }
+    return error;
 }
 
 static void Start(WCHAR *command)
 {
-    STARTUPINFOW startup = { sizeof(startup) };
-    PROCESS_INFORMATION process;
     WCHAR home[MAX_PATH];
-    DWORD length = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+    DWORD length = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH), error;
+    HANDLE process;
 
-    if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL,
-                        length && length < MAX_PATH ? home : NULL, &startup, &process))
-    {
-        SayCannotStart(command);
+    error = StartProcess(command, length && length < MAX_PATH ? home : NULL, &process);
+    TellStarted(command, error);
+    if (error)
         return;
-    }
     Empty = 0;
     Patience = 40;
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
+    if (process)
+        CloseHandle(process);
 }
 
 static void ShutDown(void)
@@ -938,7 +970,7 @@ static void NameOf(const WCHAR *path, WCHAR *name, int room)
         HeapFree(GetProcessHeap(), 0, info);
 }
 
-static BOOL IconOf(const WCHAR *path, BYTE *pixels)
+static BOOL IconOf(const WCHAR *path, int index, BYTE *pixels)
 {
     BITMAPINFO format = { { sizeof(BITMAPINFOHEADER), ICON_SIDE, -ICON_SIDE, 1, 32, BI_RGB } };
     HICON icon = NULL;
@@ -949,7 +981,7 @@ static BOOL IconOf(const WCHAR *path, BYTE *pixels)
     UINT id;
     SIZE_T at;
 
-    if (PrivateExtractIconsW(path, 0, ICON_SIDE, ICON_SIDE, &icon, &id, 1, 0) != 1 || !icon)
+    if (PrivateExtractIconsW(path, index, ICON_SIDE, ICON_SIDE, &icon, &id, 1, 0) != 1 || !icon)
         return FALSE;
     dc = CreateCompatibleDC(NULL);
     bitmap = CreateDIBSection(dc, &format, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
@@ -1017,7 +1049,7 @@ static DWORD ProgramOf(HWND window)
         ProgramCount++;
         program->Number = i;
         NameOf(path, program->Name, ARRAYSIZE(program->Name));
-        if (IconOf(path, program->Icon))
+        if (IconOf(path, 0, program->Icon))
             program->Side = ICON_SIDE;
         bytes = program->Side ? sizeof(*program) : FIELD_OFFSET(PROGRAM, Icon);
         if (handle)    /* then its file, to start it by */
@@ -1320,6 +1352,159 @@ static void CloseProgram(DWORD number)
             PostMessageW(ULongToHandle(Told[i].Number), WM_SYSCOMMAND, SC_CLOSE, 0);
 }
 
+/* ---- the programs in the Start menu, for the Mac's list of them ---- */
+
+#define WM_MENU (WM_APP + 10)
+#define MENU_MOST 256
+
+typedef struct    /* host/kagent.h, struct agent_menu */
+{
+    DWORD Index, Count;
+    WCHAR Name[64];
+    WCHAR Folder[64];
+    WCHAR Command[MAX_PATH + 512];
+    DWORD Side;
+    BYTE Icon[ICON_SIDE * ICON_SIDE * 4];
+} MENU_ITEM;
+
+typedef struct
+{
+    WCHAR *Path[MENU_MOST];    /* the shortcuts' files */
+    WCHAR *Folder[MENU_MOST];
+    DWORD Count;
+} MENU;
+
+static void FindShortcuts(MENU *menu, const WCHAR *folder, const WCHAR *name, int depth)
+{
+    WCHAR path[MAX_PATH];
+    WIN32_FIND_DATAW found;
+    HANDLE find;
+
+    if (!PathCombineW(path, folder, L"*") || (find = FindFirstFileW(path, &found)) == INVALID_HANDLE_VALUE)
+        return;
+    do
+    {
+        if (found.cFileName[0] == L'.' || !PathCombineW(path, folder, found.cFileName))
+            continue;
+        if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            if (depth < 4)
+                FindShortcuts(menu, path, found.cFileName, depth + 1);
+        }
+        else if (menu->Count < MENU_MOST && !lstrcmpiW(PathFindExtensionW(path), L".lnk"))
+        {
+            menu->Path[menu->Count] = StrDupW(path);
+            menu->Folder[menu->Count] = StrDupW(name);
+            if (menu->Path[menu->Count] && menu->Folder[menu->Count])
+                menu->Count++;
+        }
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+}
+
+/* what the shortcut starts; not documents, nor what removes a program */
+static BOOL ReadShortcut(const WCHAR *file, MENU_ITEM *item)
+{
+    WCHAR target[MAX_PATH] = L"", arguments[500] = L"", icon[MAX_PATH] = L"", full[MAX_PATH];
+    IShellLinkW *link = NULL;
+    IPersistFile *persist = NULL;
+    int index = 0;
+    BOOL good = FALSE;
+
+    if (FAILED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&link)))
+        return FALSE;
+    if (SUCCEEDED(IShellLinkW_QueryInterface(link, &IID_IPersistFile, (void **)&persist)))
+    {
+        good = SUCCEEDED(IPersistFile_Load(persist, file, STGM_READ)) &&
+               IShellLinkW_GetPath(link, target, MAX_PATH, NULL, 0) == S_OK && target[0];
+        IShellLinkW_GetArguments(link, arguments, ARRAYSIZE(arguments));
+        IShellLinkW_GetIconLocation(link, icon, MAX_PATH, &index);
+        IPersistFile_Release(persist);
+    }
+    IShellLinkW_Release(link);
+    if (!good)
+        return FALSE;
+    if (ExpandEnvironmentStringsW(target, full, MAX_PATH) - 1 < MAX_PATH)
+        lstrcpyW(target, full);
+    lstrcpynW(item->Name, PathFindFileNameW(file), ARRAYSIZE(item->Name));
+    PathRemoveExtensionW(item->Name);
+    if (lstrcmpiW(PathFindExtensionW(target), L".exe") || !PathFileExistsW(target) || StrStrIW(item->Name, L"uninstall"))
+        return FALSE;
+    wsprintfW(item->Command, L"\"%s\"", target);
+    if (arguments[0])
+    {
+        lstrcatW(item->Command, L" ");
+        lstrcatW(item->Command, arguments);
+    }
+    if (ExpandEnvironmentStringsW(icon, full, MAX_PATH) - 1 < MAX_PATH)
+        lstrcpyW(icon, full);
+    if ((icon[0] && IconOf(icon, index, item->Icon)) || IconOf(target, 0, item->Icon))
+        item->Side = ICON_SIDE;
+    return TRUE;
+}
+
+/* a thread of its own, that gives way to all others: soon after the start, then whenever a program was added or removed */
+static DWORD WINAPI Menu(LPVOID unused)
+{
+    static const int folders[] = { CSIDL_COMMON_PROGRAMS, CSIDL_PROGRAMS };
+    static MENU menu;
+    WCHAR path[MAX_PATH];
+    HANDLE change[2];
+    DWORD changes = 0, i;
+
+    (void)unused;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+    CoInitialize(NULL);
+    for (i = 0; i < ARRAYSIZE(folders); i++)
+    {
+        if (SHGetFolderPathW(NULL, folders[i], NULL, SHGFP_TYPE_CURRENT, path) != S_OK)
+            continue;
+        change[changes] = FindFirstChangeNotificationW(path, TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+        if (change[changes] != INVALID_HANDLE_VALUE)
+            changes++;
+    }
+    for (;;)
+    {
+        MENU_ITEM *last = NULL;
+        DWORD known = 0;
+
+        Sleep(3000);    /* an installer makes several */
+        menu.Count = 0;
+        for (i = 0; i < ARRAYSIZE(folders); i++)
+            if (SHGetFolderPathW(NULL, folders[i], NULL, SHGFP_TYPE_CURRENT, path) == S_OK)
+                FindShortcuts(&menu, path, L"", 0);
+        for (i = 0; i < menu.Count; i++)
+        {
+            MENU_ITEM *item = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*item));
+
+            if (item && ReadShortcut(menu.Path[i], item))
+            {
+                lstrcpynW(item->Folder, menu.Folder[i], ARRAYSIZE(item->Folder));
+                item->Index = known++;
+                if (last)
+                    PostMessageW(Window, WM_MENU, 0, (LPARAM)last);
+                last = item;
+            }
+            else if (item)
+                HeapFree(GetProcessHeap(), 0, item);
+            LocalFree(menu.Path[i]);
+            LocalFree(menu.Folder[i]);
+        }
+        if (last)
+        {
+            last->Count = known;    /* the last one says how many: then the list is whole */
+            PostMessageW(Window, WM_MENU, 0, (LPARAM)last);
+        }
+        if (!changes || WaitForMultipleObjects(changes, change, FALSE, INFINITE) >= WAIT_OBJECT_0 + changes)
+            break;
+        for (i = 0; i < changes; i++)
+            while (WaitForSingleObject(change[i], 0) == WAIT_OBJECT_0 && FindNextChangeNotification(change[i]))
+                ;
+    }
+    CoUninitialize();
+    return 0;
+}
+
 static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
     if (message == WM_CLIPBOARDUPDATE)
@@ -1330,6 +1515,14 @@ static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPAR
     if (message == WM_COPIED)
     {
         Copied((JOB *)lParam);
+        return 0;
+    }
+    if (message == WM_MENU)
+    {
+        MENU_ITEM *item = (MENU_ITEM *)lParam;
+
+        Give(AGENT_MENU, item, item->Side ? sizeof(*item) : FIELD_OFFSET(MENU_ITEM, Icon));
+        HeapFree(GetProcessHeap(), 0, item);
         return 0;
     }
     if (message == WM_ATTACHED)
@@ -1346,27 +1539,25 @@ static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPAR
 }
 
 /* -r: the program the host was started for; NULL when there is none or it cannot start */
-static HANDLE RunCommand(void)
+static HANDLE RunCommand(BOOL *started)
 {
     WCHAR *command = VirtualAlloc(NULL, PIECE, MEM_COMMIT, PAGE_READWRITE);
-    STARTUPINFOW startup = { sizeof(startup) };
-    PROCESS_INFORMATION process;
+    HANDLE process;
+    DWORD error;
     ULONG at;
 
+    *started = FALSE;
     if (!command)
         return NULL;
     for (at = 0; at < PIECE; at += 4096)
         ((volatile BYTE *)command)[at] = 0;
     if (host(HOST_COMMAND, (ULONG64)command, PIECE, 0, 0, NULL, NULL) < 0)
         return NULL;
-    startup.lpDesktop = (LPWSTR)L"WinSta0\\Default";
-    if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
-    {
-        SayCannotStart(command);
-        return NULL;
-    }
-    CloseHandle(process.hThread);
-    return process.hProcess;
+    error = StartProcess(command, NULL, &process);
+    if (Window)
+        TellStarted(command, error);
+    *started = !error;
+    return process;
 }
 
 /*
@@ -1452,21 +1643,29 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR arguments, in
         AddClipboardFormatListener(Window);
         Give(AGENT_HELLO, L"", 0);
         FromMac();
+        {
+            HANDLE thread = CreateThread(NULL, 0, Menu, NULL, 0, NULL);
+
+            if (thread)
+                CloseHandle(thread);
+        }
     }
     if (run)
     {
-        wait[waits] = RunCommand();
+        BOOL started;
+
+        wait[waits] = RunCommand(&started);
         if (wait[waits])
             waits++;
         else if (!wait[0])
             return 1;
         else
         {
-            ended = TRUE;    /* once the message is read */
-            code = 1;
+            ended = TRUE;    /* when no window is left */
+            code = !started;
         }
-        if (Telling)
-            Patience = 40;    /* some start another process, which takes its time to show a window */
+        if (Telling || !started)
+            Patience = started ? 40 : 1;    /* some start another process, which takes its time to show a window */
         if (!wait[0])
         {
             WaitForSingleObject(wait[1], INFINITE);

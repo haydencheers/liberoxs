@@ -337,3 +337,12 @@ reading only; we saw it with our own way of adding monitors.
 moved by as much, as if they were inside a window that was dragged. They should stay where they are.
 
 **What we do.** Moving the desktop moves only the desktop (patch 0054).
+
+## LiberNT: at 200% the text cursor is larger than its own graphics driver takes
+
+**Project:** LiberNT (`sdk/lib/drivers/softgpu`, `softgpu.h`). **Found:** 24 Dec 2026, by Hayden: no cursor over Notepad's text. **Confirmed upstream:** by reading only.
+
+**What goes wrong.** The driver takes pointers up to 64 x 64. At 200% the text cursor is 66 x 66, so Windows draws it into the screen itself. There
+that is only slower; with a Mac window for each program it was not to be seen at all.
+
+**What we do.** The driver takes up to 128 x 128 (patch 0055).

@@ -216,6 +216,11 @@ static int64_t set_pointer(uint64_t at)
 	for (uint32_t y = 0; y < p.height; y++)
 		if (!km_rw(p.pixels + (uint64_t)y * p.stride, m + 20 + (size_t)y * p.width * 4, p.width * 4, 0)) { free(m); return 0; }
 	to_view(VIEW_POINTER, m, bytes);
+	if (getenv("LIBEROXS_POINTER")) {	/* a test: the last one that is seen, as VIEW_POINTER has it */
+		FILE *f = p.visible ? fopen(getenv("LIBEROXS_POINTER"), "wb") : NULL;
+		if (f) { fwrite(m, 1, bytes, f); fclose(f); }
+		fprintf(stderr, "pointer: seen %u, %ux%u\n", p.visible, p.width, p.height);
+	}
 	free(m);
 	was_visible = p.visible;
 	was_generation = p.generation;
@@ -350,8 +355,44 @@ static void to_view(uint32_t type, const void *data, size_t bytes)
 	});
 }
 
+/* the programs of this Windows, for the app that lists them while it is off too (app/Manager.swift): DISK.programs, a struct agent_menu
+ * for each, with an icon of 128 x 128 or none */
+static void keep_menu(const struct agent_menu *m, size_t bytes)
+{
+	static FILE *f;
+	static uint32_t next;
+	static char path[1100], new[1110];
+	const char *disk = getenv("LIBEROXS_DISK"), *kept = getenv("LIBEROXS_DISK_KEEP");
+	if (!disk || !kept || !atoi(kept) || bytes < sizeof *m || (m->side && (m->side != 256 || bytes < sizeof *m + 256 * 256 * 4))) return;
+	if (!m->index) {
+		if (f) fclose(f);
+		snprintf(path, sizeof path, "%s.programs", disk);
+		snprintf(new, sizeof new, "%s.new", path);
+		f = fopen(new, "wb");
+		next = 0;
+	}
+	if (!f || m->index != next++) return;
+	struct agent_menu h = *m;
+	static uint8_t icon[128 * 128 * 4];
+	h.side = m->side / 2;
+	fwrite(&h, 1, sizeof h, f);
+	for (uint32_t y = 0; y < h.side; y++)
+		for (uint32_t x = 0; x < h.side * 4; x++) {
+			const uint8_t *p = m->icon + y * 2 * 1024 + x / 4 * 8 + x % 4;
+			icon[y * 512 + x] = (uint8_t)((p[0] + p[4] + p[1024] + p[1028] + 2) / 4);
+		}
+	if (h.side) fwrite(icon, 1, sizeof icon, f);
+	if (!m->count) return;
+	int bad = ferror(f);
+	if (fclose(f) || bad || rename(new, path)) unlink(new);
+	else fprintf(stderr, "lxagent: %u programs in the Start menu\n", m->count);
+	f = NULL;
+}
+
 void kscreen_from_agent(uint32_t type, const void *data, size_t bytes)
 {
+	if (type == AGENT_STARTED) { kagent_started(data, bytes); return; }
+	if (type == AGENT_MENU) { keep_menu(data, bytes); return; }
 	if (type == AGENT_HELLO) {
 		fprintf(stderr, "lxagent: started\n");
 		pthread_mutex_lock(&later_lock);
@@ -881,6 +922,12 @@ void kscreen_init(void *pixels, uint32_t width, uint32_t height, size_t bytes)
 		dispatch_source_set_event_handler(d, ^{ close_down("stopped"); });
 		dispatch_resume(d);
 	}
+	/* tools/liberoxs --stop: programs ask to save, as from the Start menu */
+	signal(SIGUSR1, SIG_IGN);
+	static dispatch_source_t bye;
+	bye = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0, dispatch_get_global_queue(0, 0));
+	dispatch_source_set_event_handler(bye, ^{ if (kagent_here()) to_windows(AGENT_SHUTDOWN, "", 0); else close_down("stopped"); });
+	dispatch_resume(bye);
 	const char *sc = getenv("LIBEROXS_SCRIPT");
 	if (sc && *sc) {
 		pthread_t th;

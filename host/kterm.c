@@ -197,7 +197,18 @@ static void *serve_one(void *arg)
 		if (!getenv("LIBEROXS_GUI") || (!kagent_here() && !getenv("LIBEROXS_WINDOWS"))) say(fd, getenv("LIBEROXS_GUI") ? "nobody is logged on to the desktop yet" : "Windows is running in a terminal, without a desktop; close it first");
 		else {
 			uint16_t *w = malloc((strlen(command) + 1) * 2);
-			if (w) { size_t len = kcon_utf16(command, w); code = kagent_run(w, len * 2) ? 0 : ENDING; free(w); }
+			if (w) {
+				size_t len = kcon_utf16(command, w);
+				uint32_t error;
+				code = kagent_run(w, len * 2, &error) ? 0 : ENDING;
+				if (error) {
+					char text[400];
+					kagent_why(error, w, text, sizeof text);
+					say(fd, text);
+					code = 127;
+				}
+				free(w);
+			}
 		}
 		send_frame(fd, T_EXIT, &code, 4);
 		goto end;

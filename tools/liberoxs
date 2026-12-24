@@ -26,6 +26,9 @@
 #                                   used (build/envs/NAME). All of the above works with it; several can run at once
 #   tools/liberoxs --env NAME --from OTHER   make it as a copy of OTHER ("default": the one without --env)
 #   tools/liberoxs --envs           the environments there are
+#   tools/liberoxs --env NAME --new     only make it, do not start it
+#   tools/liberoxs [--env NAME] --stop  shut its Windows down, as from the Start menu; --stop --now without asking its programs
+#   tools/liberoxs --manager        the app with all of this to click on
 #   tools/liberoxs --env NAME --remove       put it into the Mac's Trash
 #   tools/liberoxs --login [...]    as Windows' user when they have a password: asks for it (without one it needs no asking)
 #   tools/liberoxs --system [...]   as SYSTEM, not as Windows' user
@@ -48,24 +51,45 @@ disk_of() {	# the disk of an environment
 	*) echo "$here/build/envs/$1/disk.img" ;;
 	esac
 }
+used() {	# seconds: an old disk in memory keeps its date, so the start counts too
+	{ stat -f %m "$1"; stat -f %m "$1.mode" 2>/dev/null; } | sort -n | tail -1
+}
 list() {
 	printf '%-20s %-9s %-10s %s\n' NAME STATE "ON THE MAC" "LAST USED"
 	for d in "$here/build/disk.img" "$here"/build/envs/*/disk.img; do
 		[ -f "$d" ] || continue
 		n=default; [ "$d" = "$here/build/disk.img" ] || n=$(basename "$(dirname "$d")")
 		if running "$d"; then s=running; else s=stopped; fi
-		printf '%-20s %-9s %-10s %s\n' "$n" $s "$(du -h "$d" | cut -f1 | tr -d ' ')" "$(stat -f %Sm -t '%d %b %Y %H:%M' "$d")"
+		printf '%-20s %-9s %-10s %s\n' "$n" $s "$(du -h "$d" | cut -f1 | tr -d ' ')" "$(date -r "$(used "$d")" '+%d %b %Y %H:%M')"
 	done
 }
-env=default action= from= pwsh= desktop= code=	# not what the shell has under these names
+mode_of() {	# how a running one was started: "pid desktop|apps|window|terminal"
+	read -r p m 2>/dev/null <"$1.mode" || return 1
+	kill -0 "$p" 2>/dev/null && lsof -t -- "$1" 2>/dev/null | grep -qx "$p" && echo "$p $m"
+}
+plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, whether from the latest build, disk
+	for d in "$here/build/disk.img" "$here"/build/envs/*/disk.img; do
+		n=default; [ "$d" = "$here/build/disk.img" ] || n=$(basename "$(dirname "$d")")
+		if [ ! -f "$d" ]; then [ "$n" != default ] || printf 'default\tnone\t\t0\t0\t1\t%s\n' "$d"; continue; fi
+		s=stopped m=
+		if kill -0 "$(cat "$d.update/pid" 2>/dev/null)" 2>/dev/null; then s=updating
+		elif running "$d"; then s=running; m=$(mode_of "$d"); fi
+		c=1; [ ! -f "$image" ] || [ "$(image_state)" = "$(cat "$d.built" 2>/dev/null)" ] || c=0
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" $s "$m" "$(du -k "$d" | cut -f1 | tr -d ' ')" "$(used "$d")" $c "$d"
+	done
+}
+env=default now= action= from= pwsh= desktop= code=	# not what the shell has under these names
 while :; do
 	case $1 in
 	--env) disk=$(disk_of "$2") || { code=2; fail "--env needs a name of letters, digits, '.', '-' and '_'"; }
 		env=$2; shift 2 ;;
-	--envs) list; exit 0 ;;
+	--envs) if [ "$2" = --plain ]; then plain; else list; fi; exit 0 ;;
+	--manager) [ -d "$here/build/Liberoxs Manager.app" ] || "$here/tools/manager.sh" || exit 1
+		exec open "$here/build/Liberoxs Manager.app" ;;
+	--now) now=1; shift ;;
 	--from) from=$(disk_of "$2") && [ -f "$from" ] || { code=2; fail "--from needs an environment that exists; tools/liberoxs --envs lists them"; }
 		shift 2 ;;
-	--remove|--fresh|--update|--compact) action=$1; shift ;;
+	--new|--stop|--remove|--fresh|--update|--compact) action=$1; shift ;;
 	--pwsh) shift; pwsh=1 ;;
 	--system) shift; LIBEROXS_USER=system; export LIBEROXS_USER ;;
 	--login) shift; LIBEROXS_USER=login; export LIBEROXS_USER ;;
@@ -97,19 +121,28 @@ case $action in
 	mv "$(dirname "$disk")" "$to" || exit 1
 	echo "liberoxs: $env is in the Trash, as $(basename "$to")" >&2
 	exit 0 ;;
+--stop)
+	running "$disk" || { echo "liberoxs: $env is not running" >&2; exit 0; }
+	how=$(mode_of "$disk") || fail "this Windows was started by an older liberoxs; close it at its window"
+	case $how in *terminal) fail "terminals use this Windows; close them, and it ends" ;; esac
+	if [ -n "$now" ]; then kill -TERM "${how% *}"; else kill -USR1 "${how% *}"; fi
+	exit ;;
+--new) [ "$env" != default ] || { code=2; fail "--new needs --env NAME"; }
+	[ ! -e "$disk" ] || fail "$env exists already" ;;
 --update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
 --compact) exec "$here/tools/compact/compact.sh" "$disk" ;;
 --fresh)
 	running "$disk" && fail "Windows is running from $shown; close it first"
-	rm -f "$disk" "$disk.pwsh" "$disk.built" ;;
+	rm -f "$disk" "$disk.pwsh" "$disk.built" "$disk.programs" ;;
 esac
 if [ -n "$from" ]; then
 	[ ! -e "$disk" ] || fail "$env exists already; --from only makes a new one"
 	running "$from" && fail "the environment to copy is running; close it first"
 	mkdir -p "$(dirname "$disk")" || exit 1
 	cp -c "$from" "$disk" 2>/dev/null || cp "$from" "$disk" || exit 1
-	for x in built pwsh; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
+	for x in built pwsh programs; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
 	echo "liberoxs: $env is a copy of $(basename "$(dirname "$from")" | sed 's/^build$/default/')" >&2
+	[ "$action" != --new ] || exit 0
 	[ $# -gt 0 ] || [ -n "$desktop$LIBEROXS_GUI$pwsh" ] || exit 0
 fi
 if [ ! -f "$disk" ]; then
@@ -127,6 +160,7 @@ elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)"
 		exit 1
 	fi
 fi
+[ "$action" != --new ] || exit 0
 pwshdir='%SystemDrive%\Program Files\PowerShell\7'
 if [ -n "$pwsh" ]; then
 	if [ ! -f "$disk.pwsh" ]; then

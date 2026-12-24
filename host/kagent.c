@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "kagent.h"
+#include "kcon.h"
 #include "kmem.h"
 #include "kscreen.h"
 #include "kshare.h"
@@ -71,12 +72,78 @@ int kagent_end(void)	/* 0: not now, Windows is to start another program */
 	pthread_mutex_unlock(&end_lock);
 	return !run;
 }
-int kagent_run(const void *command, size_t bytes)	/* 0: Windows is ending */
+/* who waits to hear whether a program started; an lxagent of before this never tells */
+static struct waiter { struct waiter *next; const uint16_t *command; size_t count; int told; uint32_t error; } *waits;
+static pthread_cond_t started = PTHREAD_COND_INITIALIZER;
+
+void kagent_why(uint32_t error, const uint16_t *command, char *text, size_t room)
 {
+	char name[300];
+	size_t n = 0, i = 0;
+	int quoted = command[0] == '"';
+	for (i = quoted; i < 255 && command[i] && command[i] != (quoted ? '"' : ' ') && n < sizeof name - 4; i++) {
+		uint16_t c = command[i];	/* UTF-8 (a pair's halves: '?') */
+		if (c < 0x80) name[n++] = (char)c;
+		else if (c < 0x800) { name[n++] = (char)(0xC0 | c >> 6); name[n++] = (char)(0x80 | (c & 63)); }
+		else if (c >= 0xD800 && c < 0xE000) name[n++] = '?';
+		else { name[n++] = (char)(0xE0 | c >> 12); name[n++] = (char)(0x80 | (c >> 6 & 63)); name[n++] = (char)(0x80 | (c & 63)); }
+	}
+	name[n] = 0;
+	if (error == 2 || error == 3) snprintf(text, room, "Windows has no program called \"%s\"", name);
+	else if (error == 193 || error == 216) snprintf(text, room, "\"%s\" is not a program this Windows can run", name);
+	else if (error == 5) snprintf(text, room, "Windows does not allow \"%s\" to start", name);
+	else snprintf(text, room, "Windows could not start \"%s\" (its error %u)", name, error);
+}
+
+void kagent_started(const void *data, size_t bytes)
+{
+	uint32_t error;
+	uint16_t command[256] = { 0 };
+	if (bytes < 4) return;
+	memcpy(&error, data, 4);
+	memcpy(command, (const char *)data + 4, bytes - 4 < sizeof command - 2 ? bytes - 4 : sizeof command - 2);
+	size_t n = 0;
+	while (command[n]) n++;
+	pthread_mutex_lock(&lock);
+	for (struct waiter *w = waits; w; w = w->next)
+		if (!w->told && (w->count == n || (w->count > n && n == 255)) && !memcmp(w->command, command, n * 2)) {
+			w->told = 1;
+			w->error = error;
+			pthread_cond_broadcast(&started);
+			pthread_mutex_unlock(&lock);
+			return;
+		}
+	pthread_mutex_unlock(&lock);
+	if (!error) return;
+	char text[400];
+	kagent_why(error, command, text, sizeof text);
+	kcon_say(text);
+}
+
+/* 0: Windows is ending. *error: Windows', if it could not start it */
+int kagent_run(const uint16_t *command, size_t bytes, uint32_t *error)
+{
+	struct waiter me = { .command = command, .count = bytes / 2 };
+	while (me.count && !command[me.count - 1]) me.count--;
+	*error = 0;
+	pthread_mutex_lock(&lock);
+	struct waiter **last = &waits;
+	while (*last) last = &(*last)->next;
+	*last = &me;
+	pthread_mutex_unlock(&lock);
 	pthread_mutex_lock(&end_lock);
 	int good = !ending;
 	if (good) kagent_send(AGENT_RUN, command, bytes);
 	pthread_mutex_unlock(&end_lock);
+	struct timespec until;
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += 10;
+	pthread_mutex_lock(&lock);
+	while (good && !me.told && !pthread_cond_timedwait(&started, &lock, &until)) ;
+	for (last = &waits; *last != &me; last = &(*last)->next) ;
+	*last = me.next;
+	pthread_mutex_unlock(&lock);
+	*error = me.error;
 	return good;
 }
 

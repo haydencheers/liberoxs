@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Thu, 24 Dec 2026 12:19:53 +1100
+Subject: [PATCH] liberoxs: the Mac draws every pointer: up to 128 x 128,
+ inverting ones too, with its hot spot
+
+---
+ drivers/directx/dxgkrnl/display.c             |  6 ++
+ sdk/lib/drivers/softgpu/pointer.c             |  5 ++
+ sdk/lib/drivers/softgpu/softgpu.h             |  8 ++-
+ .../win/win32k/drivers/displays/cdd/pointer.c | 58 +++++++++++++++++++
+ 4 files changed, 76 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/directx/dxgkrnl/display.c b/drivers/directx/dxgkrnl/display.c
+index c4dd634d..82231496 100644
+--- a/drivers/directx/dxgkrnl/display.c
++++ b/drivers/directx/dxgkrnl/display.c
+@@ -5585,8 +5585,14 @@ DxgkpPointerBridgeSetShape(
+     ShapeArgs.VidPnSourceId = VidPnSourceId;
+     ShapeArgs.pPixels = Attributes->Pixels;
+     /* The display driver already offset Column/Row by the hot spot. */
++#if defined(LIBEROXS)
++    /* for the Mac's pointer only (cdd, softgpu) */
++    ShapeArgs.XHot = Attributes->Flags >> 16 & 0xFF;
++    ShapeArgs.YHot = Attributes->Flags >> 24;
++#else
+     ShapeArgs.XHot = 0;
+     ShapeArgs.YHot = 0;
++#endif
+ 
+     if (!DxgkAcquireMiniportCallback(Adapter))
+         return STATUS_DELETE_PENDING;
+diff --git a/sdk/lib/drivers/softgpu/pointer.c b/sdk/lib/drivers/softgpu/pointer.c
+index 015db623..f2a90ff7 100644
+--- a/sdk/lib/drivers/softgpu/pointer.c
++++ b/sdk/lib/drivers/softgpu/pointer.c
+@@ -60,8 +60,13 @@ SoftGpuPointerClip(
+     _Out_ PULONG SourceX,
+     _Out_ PULONG SourceY)
+ {
++#if defined(LIBEROXS)
++    LONGLONG Left = Device->PointerX;    /* the hot spot is taken off already */
++    LONGLONG Top = Device->PointerY;
++#else
+     LONGLONG Left = (LONGLONG)Device->PointerX - Device->PointerHotX;
+     LONGLONG Top = (LONGLONG)Device->PointerY - Device->PointerHotY;
++#endif
+     LONGLONG Right;
+     LONGLONG Bottom;
+     LONGLONG OriginX;
+diff --git a/sdk/lib/drivers/softgpu/softgpu.h b/sdk/lib/drivers/softgpu/softgpu.h
+index a0d0acfb..11bbb2bd 100644
+--- a/sdk/lib/drivers/softgpu/softgpu.h
++++ b/sdk/lib/drivers/softgpu/softgpu.h
+@@ -147,10 +147,16 @@ InbvGetGopFrameBufferInfo(
+ #define SOFTGPU_DEFAULT_WIDTH           1024UL
+ #define SOFTGPU_DEFAULT_HEIGHT          768UL
+ #define SOFTGPU_DEFAULT_FORMAT          D3DDDIFMT_A8R8G8B8
++#if defined(LIBEROXS)
++/* the text cursor is 66x66 at 200%; what is larger GDI draws itself, on a screen that nobody sees with --app */
++#define SOFTGPU_POINTER_MAX_WIDTH       128UL
++#define SOFTGPU_POINTER_MAX_HEIGHT      128UL
++#else
+ #define SOFTGPU_POINTER_MAX_WIDTH       64UL
+ #define SOFTGPU_POINTER_MAX_HEIGHT      64UL
++#endif
+ #define SOFTGPU_POINTER_PIXEL_COUNT     (SOFTGPU_POINTER_MAX_WIDTH * SOFTGPU_POINTER_MAX_HEIGHT)
+-#define SOFTGPU_PRESENT_CHUNK_ROWS      SOFTGPU_POINTER_MAX_HEIGHT
++#define SOFTGPU_PRESENT_CHUNK_ROWS      64UL
+ #define SOFTGPU_MAX_DISPLAY_MODES       32UL
+ #define SOFTGPU_EDID_SIZE               128UL
+ #define SOFTGPU_DESKTOP_WORKING_SURFACE_COUNT 12UL
+diff --git a/subsystems/win/win32k/drivers/displays/cdd/pointer.c b/subsystems/win/win32k/drivers/displays/cdd/pointer.c
+index b242efda..8675ad02 100644
+--- a/subsystems/win/win32k/drivers/displays/cdd/pointer.c
++++ b/subsystems/win/win32k/drivers/displays/cdd/pointer.c
+@@ -113,6 +113,46 @@ RcddDisableHardwarePointer(
+    ppdev->HwPointerShapeValid = FALSE;
+ }
+ 
++#if defined(LIBEROXS)
++#define LX_INVERTS 0x01000000
++
++/* The Mac draws the pointer, and it cannot invert what is under it; nor may GDI draw it: with a Mac window for each
++ * of Windows' (--app) nobody sees the screen. What inverts, as the text cursor, is black with a white edge, as the Mac's own. */
++static VOID
++RcddOutlineInverted(
++   IN OUT PVIDEO_POINTER_ATTRIBUTES Attributes,
++   IN ULONG Width,
++   IN ULONG Height)
++{
++   LONG x, y, dx, dy;
++
++   for (y = 0; y < (LONG)Height; ++y)
++   {
++      for (x = 0; x < (LONG)Width; ++x)
++      {
++         if (((PULONG)(Attributes->Pixels + y * Attributes->WidthInBytes))[x] != LX_INVERTS)
++            continue;
++         for (dy = max(y - 1, 0); dy <= min(y + 1, (LONG)Height - 1); ++dy)
++         {
++            PULONG Row = (PULONG)(Attributes->Pixels + dy * Attributes->WidthInBytes);
++
++            for (dx = max(x - 1, 0); dx <= min(x + 1, (LONG)Width - 1); ++dx)
++               if ((Row[dx] >> 24) == 0)
++                  Row[dx] = 0xFFFFFFFF;
++         }
++      }
++   }
++   for (y = 0; y < (LONG)Height; ++y)
++   {
++      PULONG Row = (PULONG)(Attributes->Pixels + y * Attributes->WidthInBytes);
++
++      for (x = 0; x < (LONG)Width; ++x)
++         if (Row[x] == LX_INVERTS)
++            Row[x] = 0xFF000000;
++   }
++}
++#endif
++
+ static BOOL
+ RcddBuildHardwarePointerPixels(
+    IN PRCDD_PDEV ppdev,
+@@ -179,6 +219,10 @@ RcddBuildHardwarePointerPixels(
+                 RcddMonoMaskBit(psoMask, x, y))
+             {
+                Pixel &= 0x00FFFFFF;
++#if defined(LIBEROXS)
++               if (Pixel != 0)
++                  Pixel = LX_INVERTS;
++#endif
+             }
+ 
+             DestinationRow[x] = Pixel;
+@@ -186,6 +230,7 @@ RcddBuildHardwarePointerPixels(
+       }
+       else
+       {
++#if !defined(LIBEROXS)
+          /* A monochrome AND=1/XOR=1 pixel inverts the destination. ARGB
+           * hardware cursors cannot represent it; let GDI use its exact
+           * software cursor instead of silently turning inversion pixels black. */
+@@ -197,6 +242,7 @@ RcddBuildHardwarePointerPixels(
+                return FALSE;
+             }
+          }
++#endif
+ 
+          for (x = 0; x < SourceWidth; ++x)
+          {
+@@ -210,10 +256,17 @@ RcddBuildHardwarePointerPixels(
+             else if (!AndMask && XorMask)
+                DestinationRow[x] = 0xFFFFFFFF;
+             else
++#if defined(LIBEROXS)
++               DestinationRow[x] = LX_INVERTS;
++#else
+                DestinationRow[x] = 0xFF000000;
++#endif
+          }
+       }
+    }
++#if defined(LIBEROXS)
++   RcddOutlineInverted(Attributes, SourceWidth, SourceHeight);
++#endif
+ 
+    *Width = SourceWidth;
+    *Height = SourceHeight;
+@@ -255,6 +308,11 @@ RcddSetHardwarePointerShape(
+ 
+    Attributes = ppdev->HwPointerAttributes;
+    Attributes->Flags = VIDEO_MODE_COLOR_POINTER;
++#if defined(LIBEROXS)
++   /* the hot spot, for the Mac's pointer: there is no other place for it (dxgkrnl, DxgkpPointerBridgeSetShape) */
++   if (xHot >= 0 && xHot < 256 && yHot >= 0 && yHot < 256)
++      Attributes->Flags |= (ULONG)xHot << 16 | (ULONG)yHot << 24;
++#endif
+    Attributes->Width = Width;
+    Attributes->Height = Height;
+    Attributes->WidthInBytes = ppdev->HwPointerCapabilities.MaxWidth * sizeof(ULONG);

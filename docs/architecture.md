@@ -329,6 +329,28 @@ Windows disk from before this goes on with one. Windows go with their screen whe
 Windows' pixels are as many to a point on every screen. A program that fills a screen stays beside the menu bar and the Dock.
 Tests: `screens` in `LIBEROXS_SCRIPT`, `click` in `LIBEROXS_VIEW_SCRIPT`.
 
+### Liberoxs Manager
+
+`app/Manager.swift` (SwiftUI, built by `tools/manager.sh`) shows the profiles and the programs of each, and does everything by running `tools/liberoxs`,
+in a session of its own: Windows goes on when the app is quit. It knows of a profile from
+
+- `tools/liberoxs --envs --plain`: name, state, how it was started, size, last use, whether it is from the latest build. `DISK.mode`, written by
+  `kstart`, holds its process and `desktop`, `apps`, `window` or `terminal`;
+- `DISK.programs`: the Start menu. An idle thread of `lxagent` reads the shortcuts 3 s after the start and whenever one is added or
+  removed, and sends each with its icon (`AGENT_MENU`); `kscreen.c` keeps them in this file, so they are there with Windows off.
+
+`--stop` sends `kstart` SIGUSR1: Windows shuts down as from its Start menu, and programs ask about unsaved work; `--stop --now` sends
+SIGTERM, which only writes the disk. Tests: `LIBEROXS_MANAGER_SCRIPT` (the head of the file); it never touches the default profile.
+
+Whether a program started, `lxagent` tells for each (`AGENT_STARTED`); then the command that asked for it says why not and ends with an error. A name
+that is no file is looked up as the Start menu's Run does (App Paths, documents, folders).
+
+### The pointer
+
+The Mac draws it. Windows' display driver hands over its picture (`cdd`, `dxgkrnl`, `softgpu`; patch 0055), up to 128 x 128: the text cursor is
+66 x 66 at 200%. What it cannot hand over GDI draws on the screen itself, which nobody sees with `--app`. The Mac cannot invert what is under
+a pointer: such pixels are black with a white edge. Test: `tests/cursors.c`, `LIBEROXS_POINTER=file`.
+
 ## The fork
 
 liberoxs pins one LiberNT commit (`UPSTREAM`). Changes to LiberNT's own files

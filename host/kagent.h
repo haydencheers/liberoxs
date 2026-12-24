@@ -27,6 +27,8 @@ enum {
 	AGENT_CLOSE = 17,	/* to Windows: close all windows of this program (a 32-bit number), as if each one's X were clicked */
 	AGENT_SMALL = 18,	/* to Windows: the user minimised this window on the Mac: its number, 32 bits */
 	AGENT_SCREENS = 19,	/* to Windows: the Mac's screens: struct agent_screens; back: they are Windows' monitors now */
+	AGENT_MENU = 20,	/* to the Mac: a program of the Start menu: struct agent_menu; all of them soon after the start and after each change */
+	AGENT_STARTED = 21,	/* to the Mac: for the program at the start and for each AGENT_RUN: 0 or Windows' error, 32 bits, then the command */
 	/* between kstart and lxview only */
 	VIEW_POINTER = 20,	/* the pointer: five 32-bit numbers (visible, width, height, the point's x, y), then its pixels, B G R A */
 	VIEW_PATHS = 21,	/* from lxview: files: a byte (AGENT_OPEN, AGENT_DROP or AGENT_FILES), then Mac paths, UTF-8, each with a 0 */
@@ -74,12 +76,20 @@ struct agent_program {
 	uint32_t side;		/* its icon: side x side pixels, B G R A, rows top to bottom; 0: none */
 	uint8_t icon[];		/* then, to the end of the message: its file in Windows, UTF-16 (not from an lxagent of before 25 December 2026) */
 };
+struct agent_menu {
+	uint32_t index, count;	/* from 0; count only with the last one */
+	uint16_t name[64], folder[64], command[260 + 512];	/* UTF-16, each ends with a 0 */
+	uint32_t side;		/* its icon, as in struct agent_program */
+	uint8_t icon[];
+};
 #define AGENT_MOST (256u << 20)	/* bytes in a message */
 
 /* a message for Windows; one of the same kind that Windows has not taken yet is replaced,
  * but for AGENT_OPEN and AGENT_DROP, which all arrive; the clipboard's kinds count as one */
 int kagent_end(void);
-int kagent_run(const void *command, size_t bytes);
+int kagent_run(const uint16_t *command, size_t bytes, uint32_t *error);
+void kagent_started(const void *data, size_t bytes);	/* AGENT_STARTED */
+void kagent_why(uint32_t error, const uint16_t *command, char *text, size_t room);	/* why it did not start, for people */
 void kagent_send(uint32_t type, const void *data, size_t bytes);
 /* operations 16 and up of brk #0x5ec8, from lxagent: x is the program's x0-x30 */
 int kagent_call(uint64_t *x);

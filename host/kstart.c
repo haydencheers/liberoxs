@@ -1024,6 +1024,17 @@ int main(int argc, char **argv)
 	}
 	if (disk_fd >= 0) {
 		fcntl(disk_fd, F_SETFD, FD_CLOEXEC);
+		if (keep) {	/* for tools/liberoxs --envs and --stop: who runs it, and how */
+			char mode[1100];
+			snprintf(mode, sizeof mode, "%s.mode", disk);
+			FILE *f = fopen(mode, "w");
+			const char *run = getenv("LIBEROXS_RUN"), *apps = getenv("LIBEROXS_WINDOWS");
+			if (f) {
+				if (getenv("LIBEROXS_GUI")) signal(SIGUSR1, SIG_IGN);	/* until kscreen_init */
+				fprintf(f, "%d %s\n", getpid(), !getenv("LIBEROXS_GUI") ? "terminal" : apps && atoi(apps) ? "apps" : run && *run ? "window" : "desktop");
+				fclose(f);
+			}
+		}
 		struct stat st;
 		fstat(disk_fd, &st);
 		disk_bytes = st.st_size;

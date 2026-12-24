@@ -8,7 +8,7 @@
 here=$(cd "$(dirname "$0")/../.." && pwd)
 disk=$1; image=$2; new=$disk.updating; stage=$disk.update; log=$disk.update-log
 say() { printf 'liberoxs: %s\n' "$*" >&2; }
-give_up() { [ -f "$log.out" ] && cat "$log.out" >>"$log"; rm -f "$new" "$log.out"; rm -rf "$stage"; say "$*"; say "nothing was changed on $disk"; exit 1; }
+give_up() { [ -f "$log.out" ] && cat "$log.out" >>"$log"; rm -f "$new" "$new.mode" "$log.out"; rm -rf "$stage"; say "$*"; say "nothing was changed on $disk"; exit 1; }
 in_use() { lsof -t -- "$1" >/dev/null 2>&1; }
 state() { stat -f '%i %m %z' "$1"; }
 
@@ -21,7 +21,7 @@ if [ -d "$stage" ] && kill -0 "$(cat "$stage/pid" 2>/dev/null)" 2>/dev/null; the
 fi
 trap 'give_up "stopped"' INT TERM HUP
 
-say "updating Windows on a copy of the disk; this takes a minute or two"
+say "updating Windows on a copy of the disk; this can take a minute or two"
 before=$(state "$disk")
 rm -rf "$stage"; rm -f "$new"	# what an update that was killed left
 mkdir "$stage" && echo $$ >"$stage/pid" || give_up "no room for the new files"
@@ -36,6 +36,7 @@ windows() {	# windows ARGS...: run update.exe on the copy; its result in $line
 	LIBEROXS_SHARE=$stage LIBEROXS_SHARE_DRIVE=M LIBEROXS_RUN="M:\\update.exe M: %SystemDrive% $*" LIBEROXS_TIMEOUT=600 LIBEROXS_LOG=20000 \
 		LIBEROXS_DISK=$new LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" </dev/null >"$log.out" 2>>"$log"
 	code=$?
+	rm -f "$new.mode"	# only for a Windows that others may join
 	line=$(tail -1 "$stage/result.txt" 2>/dev/null | tr -d '\r')
 	cat "$log.out" >>"$log"; rm -f "$log.out"
 	return $code

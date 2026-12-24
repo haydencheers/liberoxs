@@ -815,7 +815,7 @@ four minutes of soak with one and with four processors, and of Firefox (0 wrong)
 
 **Decided (Hayden, 24 Dec 2026):** profiles, as minikube has, not many environments side by side as linoxs has. One default Windows is
 normally used; `--env NAME` is another when one is wanted. Every one is the same LiberNT, and Windows programs are made to live together in one.
-A Mac app comes next, after several screens (6.3): people who use Windows expect to click, not to type (Hayden). It is the normal way in:
+**Liberoxs Manager** is that app (first version 24 Dec 2026 [V]; `architecture.md`): people who use Windows expect to click, not to type (Hayden). It is meant as the normal way in:
 start Windows or one of its programs, and make, copy, update and remove profiles, all without a terminal.
 
 ### 24 Dec 2026: environments by name

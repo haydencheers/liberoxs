@@ -37,7 +37,9 @@ system drive](docs/first-desktop.png)
   console.
 - Windows programs as Mac apps (a trial): `--app notepad` shows each window as one of the Mac's, with the program's
   name and icon in the Dock. Keep the icon there to start the program with a click.
-- Separate environments: `--env NAME` is a Windows with its own disk, programs and accounts. Several can run at
+- An app, Liberoxs Manager, to do it all without a terminal: open the desktop or a program from a list, and make, copy,
+  update and remove profiles.
+- Separate environments (profiles): `--env NAME` is a Windows with its own disk, programs and accounts. Several can run at
   the same time, each with one desktop and up to 15 more terminals.
 - Several terminals can use one running Windows: run `tools/liberoxs` again in another. Each has a
   console of its own, and with the desktop open it is the desktop's user. Joining takes a moment, not a start.
@@ -109,6 +111,7 @@ tools/liberoxs --pwsh            # PowerShell 7 (unpacked in build/pwsh)
 tools/liberoxs --update          # newer Windows files on your disk; the rest stays
 tools/liberoxs --compact         # give the room of deleted files back to the Mac
 tools/liberoxs --env work --desktop   # another, separate Windows, made when first used
+tools/liberoxs --manager         # the app for all of this: build/Liberoxs Manager.app, which can stay in the Dock
 tools/liberoxs --envs            # the ones there are
 tools/liberoxs --fresh           # start again from the built disk image: erases your disk
 ```
