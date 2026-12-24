@@ -12,7 +12,8 @@ Run 24 Dec 2026: every test of every `*_apitest.exe` (235 programs, 4,105 tests)
 | Of those, **pass when File Explorer is running** first, as in a desktop | 38 |
 | Still not passing | 215 |
 | Of those, pass on plain LiberNT, so **ours** | 41 |
-| Of ours, two hangs in OpenGL and one in DirectDraw, fixed since ([gpu.md](gpu.md)): **ours now** | 38 |
+| Of ours, two hangs in OpenGL and one in DirectDraw, fixed since ([gpu.md](gpu.md)): **ours then** | 38 |
+| Since: three fixed, and `dosdev` turned out to be the way of running it (below): **ours now** | 34 |
 
 The first run had no desktop. The shell's file change notices, among others, are served by File Explorer, so those tests
 could not pass; that was the way of running them, not a fault.
@@ -40,9 +41,9 @@ The page file itself works: a program used 3 GB on a 2 GB Windows and read all o
 | `explorer` | StartSearchCommand |
 | `fltlib` | FilterCreate |
 | `iphlpapi` | GetExtendedTcpTable |
-| `kernel32` | ConsoleCharInput, ConsoleVirtualTerminal, DeviceIoControl, FindFiles, ProcessorFeatures, SystemFirmwareAcpi, SystemImageCatalog, dosdev |
+| `kernel32` | ConsoleCharInput, ConsoleVirtualTerminal, FindFiles, ProcessorFeatures, SystemFirmwareAcpi |
 | `libernt` | setupfont |
-| `ntdll` | BootLog, ImageRelocation, NtAllocateVirtualMemoryReset, NtQuerySystemEnvironmentValue, NtQuerySystemInformation, NtSystemInformation, SystemTimeAtBoot |
+| `ntdll` | BootLog, ImageRelocation, NtQuerySystemEnvironmentValue, NtQuerySystemInformation, NtSystemInformation, SystemTimeAtBoot |
 | `opengl32` | wgl_front_facing (wants OpenGL 3.2; we give 2.1), wgl_quiet_init (Zink's warning is text where none may be), wgl_render (clipping planes without a shader do nothing) |
 | `psapi` | QueryWorkingSetEx |
 | `sandbox` | AppContainer |
@@ -53,6 +54,22 @@ The page file itself works: a program used 3 GB on a 2 GB Windows and read all o
 | `user32` | AttachThreadInput, RegisterHotKey, desktop |
 | `win32u` | NtGdiDeleteObjectApp |
 | `winrt` | DateTimeFormatting |
+
+## Understood (24 Dec 2026)
+
+- `kernel32` `dosdev` takes the drive letter `M:` for its own use, where the folder shared for the tests is. With the folder
+  taken off that letter it passes.
+- `ntdll` `ImageRelocation` wants the address `0x180000000`, where a program here can have nothing: from 4 GB to 512 GB is
+  the Mac process's, all but `0x140000000`-`0x150000000`. A library linked for such an address, the usual one for 64-bit DLLs,
+  is moved; one that cannot move does not load.
+- `psapi` `QueryWorkingSetEx` finds a page in memory that was never touched: pages are brought in by fours, as the Mac's are
+  16 KB. Meant so.
+- `shlwapi` `PathFindOnPath`: the user's search path names a `WindowsApps` folder that does not exist, which changes the error.
+
+Fixed with them: the shared folder can be opened as a drive (`\\.\M:`); what `MEM_RESET` marked is no longer unmarked by
+pages brought in ahead; our two graphics libraries are on the list of system images. Found on the way: in a terminal,
+`APPDATA` and `LOCALAPPDATA` were SYSTEM's folders while the program ran as Administrator. A program that stored settings
+there before will not find them now; they are under `C:\Windows\system32\config\systemprofile\AppData`.
 
 ## How to run it again
 

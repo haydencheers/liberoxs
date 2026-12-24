@@ -108,6 +108,30 @@ static void ShareDesktop(void)
     ShareObject(((DesktopFn)(PVOID)GetProcAddress(user32, "GetThreadDesktop"))(GetCurrentThreadId()), ((TOKEN_USER *)user)->User.Sid, 0x000F01FF, get, set);
 }
 
+/*
+ * Where the user's programs keep their settings. Winlogon writes this down when it logs a user on;
+ * this logon is not winlogon's, and without it LOCALAPPDATA and APPDATA stay SYSTEM's.
+ */
+static void SetDataFolders(HKEY user, LPCWSTR home)
+{
+    static const WCHAR *const folders[][2] = { { L"APPDATA", L"\\AppData\\Roaming" }, { L"LOCALAPPDATA", L"\\AppData\\Local" } };
+    WCHAR value[MAX_PATH + 32];
+    HKEY key;
+    int i;
+
+    if (RegCreateKeyExW(user, L"Volatile Environment", 0, NULL, REG_OPTION_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &key, NULL))
+        return;
+    for (i = 0; i < 2; i++)
+    {
+        if (!RegQueryValueExW(key, folders[i][0], NULL, NULL, NULL, NULL))
+            continue;
+        lstrcpyW(value, home);
+        lstrcatW(value, folders[i][1]);
+        RegSetValueExW(key, folders[i][0], 0, REG_SZ, (const BYTE *)value, (lstrlenW(value) + 1) * sizeof(WCHAR));
+    }
+    RegCloseKey(key);
+}
+
 /* Token, Profile, Environment and Home are the user's then; secret is wiped */
 static BOOL LogOnAs(WCHAR *name, const WCHAR *domain, WCHAR secret[257])
 {
@@ -135,10 +159,12 @@ static BOOL LogOnAs(WCHAR *name, const WCHAR *domain, WCHAR secret[257])
     profile.lpUserName = name;
     if (((LoadFn)(PVOID)GetProcAddress(userenv, "LoadUserProfileW"))(Token, &profile))
         Profile = profile.hProfile;
-    if (!((BlockFn)(PVOID)GetProcAddress(userenv, "CreateEnvironmentBlock"))(&Environment, Token, FALSE))
-        Environment = NULL;
     if (!((HomeFn)(PVOID)GetProcAddress(userenv, "GetUserProfileDirectoryW"))(Token, Home, &length))
         Home[0] = 0;
+    if (Profile && Home[0])
+        SetDataFolders((HKEY)Profile, Home);
+    if (!((BlockFn)(PVOID)GetProcAddress(userenv, "CreateEnvironmentBlock"))(&Environment, Token, FALSE))
+        Environment = NULL;
     return TRUE;
 }
 

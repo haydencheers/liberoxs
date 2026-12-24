@@ -224,6 +224,10 @@ LxsOpenPath(PCUNICODE_STRING Path, ULONG Disposition, ULONG Flags, PLXREQ Reques
     return Request->Status;
 }
 
+/* what FsContext2 holds for a handle on the drive itself (\\.\M:), which has no FsContext */
+#define LXS_VOLUME_QUERY ((PVOID)1)    /* opened for its name alone */
+#define LXS_VOLUME_DATA  ((PVOID)2)
+
 static
 NTSTATUS
 LxsCreate(PIRP Irp, PIO_STACK_LOCATION Stack)
@@ -240,6 +244,14 @@ LxsCreate(PIRP Irp, PIO_STACK_LOCATION Stack)
 
     if (FileObject->FileName.Length && FileObject->FileName.Buffer[0] == L'\\' && RelatedFcb)
         return STATUS_OBJECT_NAME_INVALID;
+    if (!FileObject->FileName.Length && !RelatedFcb && !(Stack->Flags & SL_OPEN_TARGET_DIRECTORY))
+    {
+        if (Disposition != FILE_OPEN && Disposition != FILE_OPEN_IF) return STATUS_ACCESS_DENIED;
+        if (Options & FILE_DIRECTORY_FILE) return STATUS_NOT_A_DIRECTORY;
+        FileObject->FsContext2 = Access & (FILE_READ_DATA | FILE_WRITE_DATA) ? LXS_VOLUME_DATA : LXS_VOLUME_QUERY;
+        Irp->IoStatus.Information = FILE_OPENED;
+        return STATUS_SUCCESS;
+    }
     Status = LxsJoin(RelatedFcb ? &RelatedFcb->Path : NULL, &FileObject->FileName, &Path);
     if (!NT_SUCCESS(Status)) return Status;
 
@@ -1037,7 +1049,15 @@ LxsDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     UNREFERENCED_PARAMETER(DeviceObject);
     Irp->IoStatus.Information = 0;
     FsRtlEnterFileSystem();
-    switch (Stack->MajorFunction)
+    /* the drive itself has no file to read, list or change */
+    if (FileObject && !Fcb && FileObject->FsContext2 &&
+        Stack->MajorFunction != IRP_MJ_CREATE && Stack->MajorFunction != IRP_MJ_CLEANUP &&
+        Stack->MajorFunction != IRP_MJ_CLOSE && Stack->MajorFunction != IRP_MJ_FILE_SYSTEM_CONTROL &&
+        Stack->MajorFunction != IRP_MJ_QUERY_VOLUME_INFORMATION)
+    {
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+    }
+    else switch (Stack->MajorFunction)
     {
         case IRP_MJ_CREATE:
             Status = LxsCreate(Irp, Stack);
@@ -1084,6 +1104,11 @@ LxsDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 LxsFreeFcb(Fcb);
             }
             Status = STATUS_SUCCESS;
+            break;
+        case IRP_MJ_FILE_SYSTEM_CONTROL:
+            /* "is it still there?" A handle for the name alone does not reach a file system */
+            Status = Stack->Parameters.FileSystemControl.FsControlCode == FSCTL_IS_VOLUME_MOUNTED &&
+                     FileObject->FsContext2 != LXS_VOLUME_QUERY ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_REQUEST;
             break;
         case IRP_MJ_QUERY_EA:
         case IRP_MJ_SET_EA:

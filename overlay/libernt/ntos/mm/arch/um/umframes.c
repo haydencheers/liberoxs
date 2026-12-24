@@ -284,6 +284,11 @@ MiUmFillGroup(PMI_ADDRESS_SPACE Space, ULONG64 VirtualAddress, BOOLEAN UserMode)
 {
     ULONG64 Group = VirtualAddress & ~(ULONG64)(4 * PAGE_SIZE - 1), Va;
 
+    /* Bringing a neighbour in counts as using it, which ends what MEM_RESET marked on it. A program that
+     * marks pages gets only the pages it touches (read without the lock: a count, and either answer is safe) */
+    if (UserMode && Space->ResetRoot.NodeCount != 0)
+        return;
+
     for (Va = Group; Va < Group + 4 * PAGE_SIZE; Va += PAGE_SIZE)
     {
         if (Va != (VirtualAddress & ~(ULONG64)(PAGE_SIZE - 1)))
