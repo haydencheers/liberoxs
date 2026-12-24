@@ -4,7 +4,7 @@ liberoxs runs LiberNT's NT kernel as part of an ordinary Mac process, and
 Windows programs in a Hypervisor.framework VM with no kernel of its own. It is
 the same shape as linoxs, which does this for Linux. This document describes
 what each part does and why. The work plan, with what was measured along the
-way, is [plan.md](plan.md).
+way, is [diary.md](diary.md).
 
 ## The processes
 
@@ -145,8 +145,9 @@ there. The rest of 4 to 512 GiB stays closed to programs.
 
 ## Threads
 
-One Mac thread is Windows' only CPU: LiberNT's scheduler switches threads on
-it, and it enters the VM for user-mode threads (M:1). Other Mac threads are
+Each Windows processor is one Mac thread with a virtual CPU of its own, two
+by default (`--set cpus=N`, 1 to 8): LiberNT's scheduler switches Windows'
+threads on them, and each enters the VM for user-mode threads. Other Mac threads are
 helpers that never run Windows code:
 
 - the timer, which wakes the kernel's thread at deadlines;
@@ -312,8 +313,8 @@ covers it, and windows that are see-through, have a colour key, an alpha for eac
 Windows then draws nothing on its screen, so the host does not look through the screen for changes any more: with an idle Notepad, `kstart` took 1.6 %
 of a processor instead of 18.5 % [V]. Patch 0053: `lxagent` may attach; it draws no frames, so Windows does
 (`gbCompositionPlain`), and programs hear that there is no composition. A Windows disk from before this, or a window beyond the 64th: `lxview` cuts
-the window out of the screen as before (the 65th and later stay black when others have their own). Not done: blur behind windows, and pictures that programs give straight to a compositor (Direct3D, DirectComposition; there is
-no Direct3D here). An idle nearly full-screen window costs its Mac app 6 %: macOS converts the colours of all of it at each blink of the
+the window out of the screen as before (the 65th and later stay black when others have their own). Not done: blur behind windows, and pictures that programs give straight to a compositor (Direct3D, DirectComposition; there is no
+Direct3D 10 or 11 on the GPU here). An idle nearly full-screen window costs its Mac app 6 %: macOS converts the colours of all of it at each blink of the
 text cursor.
 
 From the Dock. A program's app stays in `build/programs` and knows its program's file, its Windows' disk and `tools/liberoxs`

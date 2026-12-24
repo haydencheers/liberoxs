@@ -11,7 +11,7 @@ wrong, why it matters, what we do about it, and how to see it.
 not only with liberoxs's changes.
 
 Bugs in liberoxs's own code are not listed here; they are fixed, and noted in
-[plan.md](plan.md).
+[diary.md](diary.md).
 
 ---
 

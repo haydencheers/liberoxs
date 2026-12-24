@@ -118,8 +118,8 @@ The first `--desktop` lets Windows set itself up, then opens LiberNT's own
 Setup wizard; cancel it to use the desktop.
 
 **The size of the screen.** Windows gets the largest usual size with room on your Mac's screen, up to 1920x1200.
-`--screen 1600x900` sets another, and `--screen full` takes the whole screen, in full screen. The size stays as it is until
-the next start; dragging the window's edge, or its green button (Ctrl-Cmd-F), only scales the picture.
+`--screen 1600x900` sets another, and `--screen full` takes the whole screen, in full screen. Dragging the window's edge,
+or its green button (Ctrl-Cmd-F), gives Windows a screen of the new size.
 
 **Sharpness.** On a Retina screen Windows gets the screen's real pixels (3840x2400 for 1920x1200) and draws everything at
 200%, so text is as sharp as the Mac's. A program that knows nothing of scaling may look small or a little blurred. The

@@ -7,11 +7,12 @@ says otherwise. These parts come from other projects, or are used by it:
 |---|---|---|
 | `host/`, `tools/`, `overlay/libernt/` (new files liberoxs adds to LiberNT) | liberoxs | GPL-3.0-or-later, as each file says |
 | `patches/libernt/` (changes to LiberNT's files), and the kernel, drivers and disk image built from LiberNT with them | [LiberNT](https://github.com/LiberNT/LiberNT) at the commit in `UPSTREAM` | GPL-3.0, as LiberNT's `COPYING` says; parts LiberNT took from ReactOS are GPL-2.0-or-later, and some libraries LGPL, as their files say |
+| `gpu/renderer/virglrenderer/` | [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer), the parts that serve Venus | MIT, as its files say |
+| the rest of `gpu/renderer/` | liberoxs, with [linoxs](https://github.com/haydencheers/linoxs)'s own GPU code, used with its owner's permission | GPL-3.0-or-later |
 | `linoxs-reference/` | Read-only copies of linoxs documents and its trap prototype ([linoxs](https://github.com/haydencheers/linoxs), commit in `linoxs-reference/COPIED-FROM.txt`), for reference; not built into liberoxs | GPL-2.0-only, as linoxs |
 
 Not in this repository: the LiberNT sources (`libernt/`, cloned by
-`tools/upstream.sh`), the ReactOS sources (`reactos/`, a reference clone), and
-everything under `build/`.
+`tools/upstream.sh`) and everything under `build/`.
 
 Used, not included:
 - **PowerShell 7**, for `--pwsh`: MIT, downloaded separately from Microsoft's

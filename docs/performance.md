@@ -211,7 +211,7 @@ When each program starts, in ms from the start of the process:
 | `--core` | 297 | 459 | 558 | 582 | 688 |
 
 A Windows already started and waiting for its command (a trial,
-`LIBEROXS_STANDBY`, see [plan.md](plan.md)) shows the first text after 0.05 s and is done after 0.16 s.
+`LIBEROXS_STANDBY`, see [diary.md](diary.md)) shows the first text after 0.05 s and is done after 0.16 s.
 
 ## Typing
 

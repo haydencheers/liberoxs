@@ -36,8 +36,12 @@ Not tried: a game, Direct3D 8 or DirectDraw on their own. Programs are told the 
 **10 and 11** [V]: LiberNT's own runtime, drawn by its software driver for Arm programs only; Intel programs get "not supported". Arm programs draw correctly off screen, and showing
 the picture fails (`0xd00000a3`), so no window shows anything. Looked at on the way:
 
-- *DXVK* (Direct3D as Vulkan, what Linux games use): current releases need geometry shaders and transform feedback. Apple's GPUs have neither (`tests/gpu/vkfeat.c`), and Vulkan here is 1.3 where DXVK 3 wants 1.4.
-  An older, changed DXVK made for Macs exists (Gcenx/DXVK-macOS) and was not tried [I].
+- *DXVK* (Direct3D as Vulkan, what Linux games use). Checked again on 24 December 2026, and better than it first looked:
+  Mesa's KosmicKrisp has had geometry shaders since 29 October 2026 (emulated; in 27.0 to come, not in the 26.3 here),
+  transform feedback is only needed for stream output, and DXVK 3 checks for Vulkan 1.3, which is our own cap, not 1.4.
+  With today's driver DXVK 2.7.1 lacks only `geometryShader`, `fillModeNonSolid` and `VK_KHR_pipeline_library`: a trial
+  that claims them, with programs that use none of the first two, would tell whether the rest works. Not tried (a download
+  that needs a yes). Gcenx/DXVK-macOS is deprecated.
 - *Mesa's own driver for them on Zink* (`d3d10zink`) builds from LiberNT's sources, at most to Direct3D 10, and would still meet the showing that fails.
 
 **12** was not looked at.

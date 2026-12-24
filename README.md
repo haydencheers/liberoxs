@@ -8,9 +8,9 @@ fork of ReactOS, directly on your Mac, the way
 [linoxs](https://github.com/haydencheers/linoxs) runs the Linux kernel. Windows
 programs run inside a small Hypervisor.framework VM that the kernel controls.
 There is no virtual machine with its own firmware, no Windows licence and no
-installation: Windows starts in about 3 seconds.
+installation: Windows starts in about a second.
 
-**Status: research project.** Arm64 Windows programs only. Expect things to
+**Status: research project.** Arm64 and Intel Windows programs. Expect things to
 break; no support is promised.
 
 This project was written by an AI (Claude) under the direction of its owner,
@@ -31,7 +31,7 @@ system drive](docs/first-desktop.png)
   desktop is up in under 10 s. With `--core`, which leaves out services and the logon, a
   command takes about 0.7 s, starting Windows included.
 - Programs compute and draw at about the speed of LiberNT in QEMU. System calls
-  and messages between programs are slower, up to about 20 times
+  and messages between programs are slower, system calls up to about 15 times
   ([docs/performance.md](docs/performance.md)).
 - `cmd.exe` and command-line programs run in your Mac terminal, which is their
   console.
@@ -73,19 +73,16 @@ system drive](docs/first-desktop.png)
   Windows' own volume control. There is no microphone.
 - Windows' clock and time zone are the Mac's, also after the Mac has slept.
 - Of the 330 `kernel32_apitest` tests that report a result, 321 pass with no
-  failures. The rest are listed in [docs/plan.md](docs/plan.md); most are down
-  to how liberoxs is set up (programs run as SYSTEM, an unusual console).
+  failures. What else was run, and what still fails, is in [docs/tests.md](docs/tests.md).
 
 ## What doesn't (yet)
 
-- Intel (x64 and x86) Windows programs, beyond a few: Python 3.15 (with a
-  window), Java 21, the Go compiler and the game 0 A.D. run (x64). They compute at close to full
-  speed; a tiny one starts in 0.05 s (x64) or 0.11–0.14 s (x86). No real x86 (32-bit) software has been tried.
+- Direct3D 10, 11 and 12; OpenGL beyond 2.1.
+- Intel programs run (Python 3.15, Java 21, the Go compiler, the game 0 A.D.),
+  but no real 32-bit x86 software has been tried.
 - Without a desktop, terminals and `--window` run as Windows' user, but as SYSTEM when that user has a password
   (`--login` asks for it, in terminals only) and before the desktop's first start.
-- Direct3D 10, 11 and 12; OpenGL beyond 2.1.
-- A rare hang during start-up was found and fixed on 22 Dec 2026. Too few runs
-  have happened since to call it gone.
+- YouTube, downloads in a browser and long sessions have not been tried.
 
 ## Why
 
@@ -162,8 +159,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   series (`patches/libernt/`, small hooks in LiberNT's files) plus new files
   (`overlay/libernt/`).
 - The aim is to stay as close to upstream as possible. `tools/upstream.sh`
-  applies the patches, saves them and moves the pin.
-- The fork is kept in sync by AI.
+  applies the patches and saves them.
+- Moving to a newer LiberNT is done by an AI session with `tools/sync.sh`,
+  following [docs/updating.md](docs/updating.md).
 
 ## Licence
 

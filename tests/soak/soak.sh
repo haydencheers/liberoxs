@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# liberoxs kept busy for a long time, on a copy of a disk image (see docs/plan.md).
+# liberoxs kept busy for a long time, on a copy of a disk image (see docs/diary.md).
 #   tests/soak/soak.sh term NAME CPUS MINUTES DISK    a terminal: memory, files, Arm/x64/x86 programs, each pass checked
 #   tests/soak/soak.sh web  NAME CPUS MINUTES DISK    Firefox (DISK has it): checked computing, video, pages
 # build/soak/NAME.txt has a line each minute (processor time and memory of the host); NAME.out, NAME.err its output.
