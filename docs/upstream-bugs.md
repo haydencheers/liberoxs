@@ -422,3 +422,9 @@ either may be ours meeting theirs. Not reported.
   `user32` `DisplayTopology` and `RemoteDisplayContent` fail and `RemoteDisplayModeRemoval` hangs.
 - `237b9e998f`, floating-point status on the CRT maths shortcuts: after it `ucrtbase` `C99Math` (handler called
   twice) and `erf_special` fail. It may depend on the optimisation level, which is ours (`OPTIMIZE=5`).
+
+## Mesa: red and blue swapped in a window with a red-first swapchain (25 Dec 2026)
+
+`wsi_common_win32.cpp` offers `VK_FORMAT_R8G8B8A8_UNORM` for windows, but its software path copies the picture into a
+blue-first bitmap unchanged. Seen with DXVK, which picked that format. Worked around in `gpu/venus/venus.cmake` by not
+offering it. Not reported.

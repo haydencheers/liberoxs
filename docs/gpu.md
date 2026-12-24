@@ -36,12 +36,7 @@ Not tried: a game, Direct3D 8 or DirectDraw on their own. Programs are told the 
 **10 and 11** [V]: LiberNT's own runtime, drawn by its software driver for Arm programs only; Intel programs get "not supported". Arm programs draw correctly off screen, and showing
 the picture fails (`0xd00000a3`), so no window shows anything. Looked at on the way:
 
-- *DXVK* (Direct3D as Vulkan, what Linux games use). Checked again on 24 December 2026, and better than it first looked:
-  Mesa's KosmicKrisp has had geometry shaders since 29 October 2026 (emulated; in 27.0 to come, not in the 26.3 here),
-  transform feedback is only needed for stream output, and DXVK 3 checks for Vulkan 1.3, which is our own cap, not 1.4.
-  With today's driver DXVK 2.7.1 lacks only `geometryShader`, `fillModeNonSolid` and `VK_KHR_pipeline_library`: a trial
-  that claims them, with programs that use none of the first two, would tell whether the rest works. Not tried (a download
-  that needs a yes). Gcenx/DXVK-macOS is deprecated.
+- *DXVK* (Direct3D as Vulkan, what Linux games use): **works in a trial** (25 December 2026, below).
 - *Mesa's own driver for them on Zink* (`d3d10zink`) builds from LiberNT's sources, at most to Direct3D 10, and would still meet the showing that fails.
 
 **12** was not looked at.
@@ -108,3 +103,22 @@ Firefox 162 for Arm, unchanged, draws with Direct3D 11 by LiberNT's software dri
 So only heavy 3D has much to gain. Tried [V]: `webgl.disable-angle` (WebGL by OpenGL). Firefox's sandbox keeps its graphics process from the GPU
 device, and the processor's OpenGL gives 0.3 frames/s; with that sandbox off (a throwaway disk) the GPU was reached and the page stopped at its start.
 It would be WebGL 1 only. Not tried: DXVK under Firefox.
+
+## Trial: Direct3D 11 through DXVK (25 December 2026)
+
+DXVK 2.7.1's `d3d11.dll` and `dxgi.dll` beside the test programs (64-bit and 32-bit Intel; DXVK ships none for Arm), and
+a copy of the renderer that claims what the Mac's driver does not have (`geometryShader`, `fillModeNonSolid`,
+`VK_KHR_pipeline_library`) and leaves them out again when it makes the real device.
+
+| | Feature level | Wrong pixels | Frames a second |
+|---|---|---|---|
+| 64-bit Intel | 11_0 | 0 | 2,476 |
+| 32-bit Intel | 11_0 | 0 | 2,315 |
+
+Without the claims DXVK makes no device (`80004005`). The same small scene in Direct3D 9 here: about 1,400 to 1,550.
+
+This is not something to use: a program that draws with a geometry shader or in wireframe would be told it can and then
+fail. What it would take to be real: a Mac driver with geometry shaders (Mesa's KosmicKrisp has them for 27.0, expected
+early 2027), a newer renderer protocol, and an answer for wireframe. Mesa 27.0 would also allow DXVK 3.
+
+The trial's files are not in the repository (`build/dxvk/`).

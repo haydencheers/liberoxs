@@ -54,7 +54,9 @@ function(liberoxs_venus)
         "(uint32_t)win_rect.bottom - (uint32_t)win_rect.top\n" "MAX2((uint32_t)win_rect.bottom - (uint32_t)win_rect.top, 1u)\n"
         # two pictures at least: OpenGL drawing on the front of a window holds one while it asks for the next
         "wsi_vk_kmt_ready() ? 3 : 1" "wsi_vk_kmt_ready() ? 3 : 2"
-        "      caps->surfaceCapabilities.minImageCount = 1" "      caps->surfaceCapabilities.minImageCount = 2")
+        "      caps->surfaceCapabilities.minImageCount = 1" "      caps->surfaceCapabilities.minImageCount = 2"
+        # no red-first pictures for windows: they reach the window by a copy that takes them for blue-first
+        "   { VK_FORMAT_R8G8B8A8_UNORM },\n" "")
     string(REGEX REPLACE "[^;]*wsi_common_win32\\.cpp" "${_win32}" _runtime "${_runtime}")
 
     file(GLOB _files "${_vn}/vn_*.c")

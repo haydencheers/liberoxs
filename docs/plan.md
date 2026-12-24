@@ -45,7 +45,7 @@ Sizes are guesses: small is an evening, large is many.
 | What | Why it matters | Size | Needs the owner |
 |---|---|---|---|
 | Keep up with LiberNT every two weeks or so ([updating.md](updating.md)) | fixes and features from upstream; conflicts grow with the gap | small each time | yes: `--update` of the disks |
-| Direct3D 10 and 11, first a trial with DXVK 2.7.1 | most games since about 2010 | trial small, then large | yes: a 10 MB download |
+| Direct3D 10 and 11 through DXVK, for real: the trial worked ([gpu.md](gpu.md)); waits for geometry shaders in the Mac's driver (Mesa 27.0, early 2027) | most games since about 2010 | large | yes: downloads |
 | Locks and sharing modes on the Mac-folder drive | two programs can overwrite each other's files | medium | |
 | A new Windows runs terminal programs as SYSTEM until its desktop has been opened once | surprising on a new environment | small | |
 | LiberNT's tests that fail because of us ([tests.md](tests.md)) | wrong behaviour in real programs, probably | medium, one at a time | |
