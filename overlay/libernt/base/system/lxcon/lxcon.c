@@ -30,8 +30,14 @@
 #define HOST_DONE    37
 #define HOST_USER    38
 #define HOST_NEW     39
+#define HOST_STREAMS 40
+#define HOST_ERROR   41
+#define IN_PIPE      1      /* the Mac's input is a pipe or file */
+#define OUT_PIPE     2      /* its output is */
+#define ERR_APART    4      /* and its errors go elsewhere */
 
 static ULONG64 Terminal;
+static ULONG Streams;
 
 static LONG64 host(ULONG64 op, ULONG64 a, ULONG64 b, ULONG64 *second)
 {
@@ -46,11 +52,11 @@ static LONG64 host(ULONG64 op, ULONG64 a, ULONG64 b, ULONG64 *second)
 }
 
 /* a terminal that is held up (Ctrl+S, a pager) takes nothing for a while */
-static void Write(const char *text, DWORD bytes)
+static void Send(ULONG64 op, const char *text, DWORD bytes)
 {
     while (bytes)
     {
-        LONG64 taken = host(HOST_WRITE, (ULONG64)text, bytes, NULL);
+        LONG64 taken = host(op, (ULONG64)text, bytes, NULL);
 
         if (taken < 0)
             return;
@@ -59,6 +65,11 @@ static void Write(const char *text, DWORD bytes)
         text += taken;
         bytes -= (DWORD)taken;
     }
+}
+
+static void Write(const char *text, DWORD bytes)
+{
+    Send(HOST_WRITE, text, bytes);
 }
 
 static void say(const char *text)
@@ -98,8 +109,60 @@ static DWORD WINAPI Output(PVOID unused)
     DWORD got;
 
     while (ReadFile(OutputRead, buffer, sizeof(buffer), &got, NULL) && got)
-        Write(buffer, got);
+        if (!(Streams & OUT_PIPE))  /* else only drained: what counts comes by the pipes */
+            Write(buffer, got);
     return 0;
+}
+
+/* a program's own output or errors, byte for byte */
+typedef struct
+{
+    HANDLE read, write;     /* ours, and the program's */
+    ULONG64 op;
+    HANDLE thread;
+    char buffer[16384];
+} PIPE_OUT;
+
+static DWORD WINAPI Copy(PVOID argument)
+{
+    PIPE_OUT *pipe = argument;
+    DWORD got;
+
+    while (ReadFile(pipe->read, pipe->buffer, sizeof(pipe->buffer), &got, NULL) && got)
+        Send(pipe->op, pipe->buffer, got);
+    return 0;
+}
+
+static BOOL MakeOut(PIPE_OUT *pipe, ULONG64 op)
+{
+    pipe->op = op;
+    pipe->buffer[0] = 0;
+    pipe->buffer[sizeof(pipe->buffer) - 1] = 0;
+    if (!CreatePipe(&pipe->read, &pipe->write, NULL, 0))
+        return FALSE;
+    SetHandleInformation(pipe->write, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    return TRUE;
+}
+
+static void StartOut(PIPE_OUT *pipe)
+{
+    CloseHandle(pipe->write);   /* the program has it: the end comes with its end */
+    pipe->thread = CreateThread(NULL, 0, Copy, pipe, 0, NULL);
+}
+
+/* keys typed while the output is a pipe: Ctrl+C is the console's, Enter ends a line */
+static BOOL Typed(HANDLE to, HANDLE console, const char *keys, DWORD bytes)
+{
+    DWORD i, wrote;
+
+    for (i = 0; i < bytes; i++)
+    {
+        if (keys[i] == 3)
+            WriteFile(console, keys + i, 1, &wrote, NULL);
+        else if (!WriteFile(to, keys[i] == '\r' ? "\r\n" : keys + i, keys[i] == '\r' ? 2 : 1, &wrote, NULL))
+            return FALSE;
+    }
+    return TRUE;
 }
 
 /* the host may keep the system volume as a file: write out what the file
@@ -246,6 +309,13 @@ static BOOL LogOn(HANDLE event, BOOL interactive)
     return TRUE;
 }
 
+static BOOL StartProgram(WCHAR *command, BOOL inherit, STARTUPINFOW *startup, PROCESS_INFORMATION *process)
+{
+    return Token ? StartAsUser(command, EXTENDED_STARTUPINFO_PRESENT, inherit, startup, process)
+                 : CreateProcessW(NULL, command, NULL, NULL, inherit, EXTENDED_STARTUPINFO_PRESENT,
+                                  NULL, NULL, startup, process);
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int show)
 {
     typedef HRESULT (WINAPI *CreateFn)(COORD, HANDLE, HANDLE, DWORD, HPCON *);
@@ -254,6 +324,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
     typedef LONG (NTAPI *OpenFn)(PHANDLE, ACCESS_MASK, OBJECT_ATTRIBUTES *);
     static WCHAR command[32768];    /* Windows' longest command line, and its 0 */
     static char keys[4096];
+    static PIPE_OUT out, errors;
+    HANDLE programInput = NULL;
     HANDLE inputRead = NULL, inputWrite = NULL, outputWrite = NULL, reader;
     STARTUPINFOEXW startup = { { sizeof(startup) } };
     PROCESS_INFORMATION process = { 0 };
@@ -297,6 +369,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
     keys[0] = 0;
     if (!Terminal && host(HOST_CORE, 0, 0, NULL) == 1)
         MakeDesktop();
+    /* (in core mode a program given pipes does not start: there everything stays a console's) */
+    if (host(HOST_CORE, 0, 0, NULL) != 1 && (given = host(HOST_STREAMS, 0, 0, NULL)) > 0)
+        Streams = (ULONG)given;     /* a host from before says -1 */
     size.X = (SHORT)host(HOST_SIZE, 0, 0, &rows);
     size.Y = (SHORT)rows;
     /* a Windows started ahead of time (LIBEROXS_STANDBY) waits here for its command */
@@ -345,13 +420,48 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
     if (!startup.lpAttributeList ||
         !InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &length) ||
         !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-                                   pseudo, sizeof(pseudo), NULL, NULL) ||
-        !(Token ? StartAsUser(command, EXTENDED_STARTUPINFO_PRESENT, &startup.StartupInfo, &process)
-                : CreateProcessW(NULL, command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
-                                 NULL, NULL, &startup.StartupInfo, &process)))
+                                   pseudo, sizeof(pseudo), NULL, NULL))
     {
         say("lxcon: could not start the program\r\n");
         goto done;
+    }
+    if (Streams & OUT_PIPE)
+    {
+        /* pipes carry bytes in the console's code page, and the Mac reads UTF-8 */
+        WCHAR chcp[] = L"chcp.com 65001";
+        PROCESS_INFORMATION first = { 0 };
+        HANDLE read = NULL;
+
+        if (StartProgram(chcp, FALSE, &startup.StartupInfo, &first))
+        {
+            WaitForSingleObject(first.hProcess, 10000);
+            CloseHandle(first.hProcess);
+            CloseHandle(first.hThread);
+        }
+        if (!CreatePipe(&read, &programInput, NULL, 0) || !MakeOut(&out, HOST_WRITE) ||
+            ((Streams & ERR_APART) && !MakeOut(&errors, HOST_ERROR)))
+        {
+            say("lxcon: could not make the pipes\r\n");
+            goto done;
+        }
+        SetHandleInformation(read, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        startup.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = read;
+        startup.StartupInfo.hStdOutput = out.write;
+        startup.StartupInfo.hStdError = (Streams & ERR_APART) ? errors.write : out.write;
+    }
+    if (!StartProgram(command, (Streams & OUT_PIPE) != 0, &startup.StartupInfo, &process))
+    {
+        say("lxcon: could not start the program\r\n");
+        goto done;
+    }
+
+    if (Streams & OUT_PIPE)
+    {
+        CloseHandle(startup.StartupInfo.hStdInput);
+        StartOut(&out);
+        if (Streams & ERR_APART)
+            StartOut(&errors);
     }
 
     /* keys from the terminal to the program, until it exits */
@@ -377,7 +487,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
             ((volatile char *)keys)[0] = 0;
             ((volatile char *)keys)[sizeof(keys) - 1] = 0;
             got = input ? host(HOST_READ, (ULONG64)keys, sizeof(keys), NULL) : 0;
-            if (got > 0 && !WriteFile(inputWrite, keys, (DWORD)got, &wrote, NULL))
+            if (got > 0 && !(!(Streams & OUT_PIPE) ? WriteFile(inputWrite, keys, (DWORD)got, &wrote, NULL) :
+                             !programInput ? FALSE :
+                             (Streams & IN_PIPE) ? WriteFile(programInput, keys, (DWORD)got, &wrote, NULL) :
+                             Typed(programInput, inputWrite, keys, (DWORD)got)))
                 got = 0;
         } while (got > 0);
         if (got == -2)
@@ -396,7 +509,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
             const char *end = lstrcmpiW(command, L"cmd.exe") ? "\x1a\r" : "exit\r";
 
             input = FALSE;
-            WriteFile(inputWrite, end, lstrlenA(end), &wrote, NULL);
+            if (!(Streams & OUT_PIPE))
+                WriteFile(inputWrite, end, lstrlenA(end), &wrote, NULL);
+            else if (programInput)
+            {
+                CloseHandle(programInput);
+                programInput = NULL;
+            }
         }
         /* the time limit is for a page of the buffer that went away just then */
         if (WaitForMultipleObjects(wait[1] ? 2 : 1, wait, FALSE, wait[1] ? 1000 : 10) == WAIT_OBJECT_0)
@@ -405,6 +524,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, LPWSTR line, int sho
     GetExitCodeProcess(process.hProcess, &code);
 
     /* the rest of the output, then the end */
+    if (out.thread)
+        WaitForSingleObject(out.thread, 5000);
+    if (errors.thread)
+        WaitForSingleObject(errors.thread, 5000);
     if (!left)
         close(pseudo);
     pseudo = NULL;

@@ -1580,7 +1580,7 @@ static BOOL AsUser(DWORD *code)
     GetModuleFileNameW(NULL, command + 1, MAX_PATH);
     lstrcatW(command, L"\" -r");
     startup.lpDesktop = (LPWSTR)L"WinSta0\\Default";
-    if (!StartAsUser(command, 0, &startup, &process))
+    if (!StartAsUser(command, 0, FALSE, &startup, &process))
     {
         LogOff();
         return FALSE;

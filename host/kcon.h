@@ -21,6 +21,8 @@ int kcon_is_raw(void);
 void kcon_ready(void);
 void kcon_tell(const char *text);
 int64_t kcon_write(const void *p, size_t n);
+int64_t kcon_write_error(const void *p, size_t n);
+int kcon_streams(void);
 void kcon_stopped(void);
 extern int kcon_old;	/* this disk's lxcon is from before there could be several terminals */
 extern long kcon_reads, kcon_read_bytes;

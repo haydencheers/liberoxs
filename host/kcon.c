@@ -35,6 +35,17 @@
 
 static struct termios saved;
 static int out_fd = 1;	/* the terminal, for the console's text */
+static int err_fd = 2;	/* where a program's errors go when its output is not a terminal */
+
+/* what of this process is not a terminal: 1 the input, 2 the output, 4 the errors go elsewhere than the output */
+int kcon_streams(void)
+{
+	struct stat o, e;
+	int n = isatty(0) ? 0 : 1;
+	if (!isatty(out_fd)) n |= 2;
+	if ((n & 2) && !fstat(out_fd, &o) && !fstat(err_fd, &e) && (o.st_dev != e.st_dev || o.st_ino != e.st_ino)) n |= 4;
+	return n;
+}
 static int raw;		/* 1: raw with Ctrl+C still the host's; 2: every key Windows's */
 
 static void restore(void)
@@ -48,11 +59,12 @@ int kcon_old;
 /* at a terminal, the host's own messages go to a file, not into the console */
 void kcon_log(int terminal)
 {
-	if (!isatty(terminal)) return;
+	/* LIBEROXS_QUIET (tools/liberoxs): in a pipe too, the host's messages are not the program's */
+	if (!isatty(terminal) && !getenv("LIBEROXS_QUIET")) return;
 	const char *log = getenv("LIBEROXS_HOSTLOG") ? getenv("LIBEROXS_HOSTLOG") : "build/liberoxs.log";
 	int lf = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (lf < 0) return;
-	dprintf(terminal, "liberoxs: starting Windows; the host's messages go to %s\r\n", log);
+	if (isatty(terminal)) dprintf(terminal, "liberoxs: starting Windows; the host's messages go to %s\r\n", log);
 	dup2(lf, 2);
 	close(lf);
 }
@@ -72,6 +84,7 @@ void kcon_init(void)
 	int fd = dup(1);
 	if (fd < 0) return;
 	out_fd = fd;
+	if ((fd = dup(2)) >= 0) err_fd = fd;
 	kcon_log(out_fd);
 	dup2(2, 1);
 	if (!isatty(0) || tcgetattr(0, &saved)) return;
@@ -92,7 +105,7 @@ static void make_raw(void)
 	if (tcgetattr(0, &t)) return;
 	t.c_lflag &= ~ISIG;
 	if (!tcsetattr(0, TCSANOW, &t)) raw = 2;
-	dprintf(out_fd, "liberoxs: the console is ready; Ctrl+] stops liberoxs\r\n");
+	if (isatty(out_fd)) dprintf(out_fd, "liberoxs: the console is ready; Ctrl+] stops liberoxs\r\n");
 }
 
 static const char *command(void)
@@ -150,7 +163,7 @@ void kcon_size(uint16_t *columns, uint16_t *rows)
 int kcon_is_raw(void) { return raw; }
 void kcon_ready(void) { make_raw(); }
 void kcon_tell(const char *text) { dprintf(isatty(out_fd) ? out_fd : 2, "\r\nliberoxs: %s\r\n", text); }
-int64_t kcon_write(const void *p, size_t n)	/* as much as fits now: a terminal that is held up must not hold up Windows */
+static int64_t write_some(int out_fd, const void *p, size_t n)	/* as much as fits now: a terminal that is held up must not hold up Windows */
 {
 	struct pollfd f = { .fd = out_fd, .events = POLLOUT };
 	struct stat st;
@@ -162,6 +175,8 @@ int64_t kcon_write(const void *p, size_t n)	/* as much as fits now: a terminal t
 	ssize_t w = write(out_fd, p, n);
 	return w < 0 ? errno == EINTR || errno == EAGAIN ? 0 : -1 : w;
 }
+int64_t kcon_write(const void *p, size_t n) { return write_some(out_fd, p, n); }
+int64_t kcon_write_error(const void *p, size_t n) { return write_some(err_fd, p, n); }
 void kcon_stopped(void)
 {
 	kcon_tell("stopped with Ctrl+]");

@@ -169,9 +169,9 @@ static BOOL LogOnAs(WCHAR *name, const WCHAR *domain, WCHAR secret[257])
 }
 
 /* the program as the user, in their folder */
-static BOOL StartAsUser(WCHAR *command, DWORD flags, STARTUPINFOW *startup, PROCESS_INFORMATION *process)
+static BOOL StartAsUser(WCHAR *command, DWORD flags, BOOL inherit, STARTUPINFOW *startup, PROCESS_INFORMATION *process)
 {
-    return CreateProcessAsUserW(Token, NULL, command, NULL, NULL, FALSE,
+    return CreateProcessAsUserW(Token, NULL, command, NULL, NULL, inherit,
                                 flags | (Environment ? CREATE_UNICODE_ENVIRONMENT : 0),
                                 Environment, Home[0] ? Home : NULL, startup, process);
 }

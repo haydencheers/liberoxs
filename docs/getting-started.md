@@ -111,6 +111,10 @@ tools/liberoxs --desktop           # the desktop, in a Mac window
 `--core` starts only what command-line programs need. Programs that use a Windows
 service get an error, and the disk is not checked for errors, so start without it now and then.
 
+When the output is not a terminal (`| grep`, `> file`), the program gets ordinary pipes: its bytes and nothing else, errors
+on the Mac's standard error, the input's end when the Mac's ends. cmd's own letters beyond ASCII come in the old Windows
+encoding ([upstream-bugs.md](upstream-bugs.md)). liberoxs' own messages go to its log.
+
 A terminal, or a program with `--window`, runs as Windows' user, in their folder. If that user has a password it runs as SYSTEM; in a terminal `--login` asks for the
 password and runs as them. `--system` always runs as SYSTEM.
 

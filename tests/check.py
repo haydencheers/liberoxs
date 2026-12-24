@@ -54,6 +54,7 @@ step('terminals-desk', ['python3', 'tests/terms.py', disk, 'desktop'])
 step('login', ['python3', 'tests/login.py', disk])
 step('files', ['python3', 'tests/files.py', disk])
 step('locks', ['python3', 'tests/locks.py', disk])
+step('pipes', ['python3', 'tests/pipes.py', disk])
 step('intel', ['sh', 'tools/test-intel.sh'])
 graphics()
 if sys.argv[1] == 'full':

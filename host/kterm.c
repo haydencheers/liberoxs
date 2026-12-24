@@ -16,6 +16,8 @@
  *   x0 = 36  the command, as kcon.c's 4
  *   x0 = 37  the program ended with code x1. For terminal 0, x0 = 1: others are still there, wait for the event
  *   x0 = 38  who the program runs as: 0 Windows' user if Windows logs them on by itself, 1 SYSTEM, 2 the user, with a password typed
+ *   x0 = 40  what of the Mac's side is not a terminal (kcon.c's kcon_streams); such a program gets pipes
+ *   x0 = 41  as 33, to the Mac's standard error
  *   x0 = 39  terminal 0 only: the number of a terminal that waits for its lxcon; 0: none
  *
  * On the socket, both ways: a byte (below), a 32-bit length, that many bytes.
@@ -46,9 +48,9 @@
 #include "kterm.h"
 
 enum { T_HELLO = 1, T_KEYS, T_SIZE, T_EOF,		/* to Windows */
-	T_OUTPUT = 16, T_EXIT, T_SAY, T_READY };	/* from it */
-struct hello { uint32_t version, window; uint16_t columns, rows; uint32_t who; };	/* then the command and the folder to share, each with a 0 */
-#define VERSION 2
+	T_OUTPUT = 16, T_EXIT, T_SAY, T_READY, T_ERROR };	/* from it */
+struct hello { uint32_t version, window; uint16_t columns, rows; uint32_t who, streams; };	/* then the command and the folder to share, each with a 0 */
+#define VERSION 3
 static uint32_t who(void)	/* LIBEROXS_USER, tools/liberoxs --system and --login */
 {
 	const char *w = getenv("LIBEROXS_USER");
@@ -63,6 +65,7 @@ struct term {
 	int gone, done;		/* the Mac's side has left; Windows' side has ended. Free again when both */
 	uint16_t columns, rows;
 	uint32_t who;
+	uint8_t streams, piped, last;	/* kcon_streams; its lxcon makes pipes of them */
 	char *command;
 	uint8_t ring[RING];	/* the keys not yet read */
 	unsigned head, count;
@@ -137,9 +140,9 @@ static int address(const char *disk, struct sockaddr_un *a)
 /* ---- in the kstart that is Windows ---- */
 
 /* input that is not typed, a pipe or a file: its line ends become the Enter key */
-static size_t enters(uint8_t *b, size_t n)
+static size_t enters(uint8_t *b, size_t n, uint8_t *lastp)
 {
-	static uint8_t last;
+	uint8_t last = *lastp;
 	size_t to = 0;
 	for (size_t i = 0; i < n; i++) {
 		uint8_t c = b[i];
@@ -147,6 +150,7 @@ static size_t enters(uint8_t *b, size_t n)
 		else if (last != '\r') b[to++] = '\r';
 		last = c;
 	}
+	*lastp = last;
 	return to;
 }
 
@@ -218,7 +222,7 @@ static void *serve_one(void *arg)
 	for (int i = 1; i < TERMS && !t; i++) if (!terms[i].used) t = &terms[i];
 	if (t) {
 		memset(t, 0, sizeof *t);
-		*t = (struct term){ .used = 1, .fd = fd, .waits = 1, .columns = h.columns, .rows = h.rows, .who = h.who, .command = strdup(command) };
+		*t = (struct term){ .used = 1, .fd = fd, .waits = 1, .columns = h.columns, .rows = h.rows, .who = h.who, .streams = (uint8_t)h.streams, .command = strdup(command) };
 	}
 	pthread_mutex_unlock(&lock);
 	if (!t) { say(fd, full); goto end; }
@@ -327,7 +331,6 @@ static void *own_keys(void *arg)
 		uint8_t *q = kcon_is_raw() ? memchr(b, 0x1D, (size_t)got) : NULL;	/* Ctrl+] */
 		kcon_reads++;
 		kcon_read_bytes += got;
-		if (!kcon_is_raw()) got = (ssize_t)enters(b, (size_t)got);
 		if (q != b) keys(t, b, q ? (size_t)(q - b) : (size_t)got);
 		if (q) {
 			if (q != b) usleep(200000);	/* the keys before it first */
@@ -349,13 +352,19 @@ int kterm_call(uint64_t *x)
 		pthread_t p;
 		t->used = 1;
 		kcon_size(&t->columns, &t->rows);
+		t->streams = (uint8_t)kcon_streams();
 		pthread_create(&p, NULL, own_keys, NULL);
 	}
 	switch (op) {
+	case 40:
+		t->piped = (t->streams & 2) != 0;
+		x[0] = t->streams;
+		return 1;
 	case 33:
+	case 41:
 		if (n > sizeof buf - 5) n = sizeof buf - 5;
 		if (!km_rw(va, buf + 5, n, 0)) return 1;
-		if (!id) { x[0] = (uint64_t)kcon_write(buf + 5, n); return 1; }
+		if (!id) { x[0] = (uint64_t)(op == 33 ? kcon_write(buf + 5, n) : kcon_write_error(buf + 5, n)); return 1; }
 		pthread_mutex_lock(&lock);
 		if (t->fd >= 0) {	/* never wait for a slow terminal here: all of Windows would */
 			struct pollfd p = { .fd = t->fd, .events = POLLOUT };
@@ -369,7 +378,7 @@ int kterm_call(uint64_t *x)
 			else {
 				if (n > (uint64_t)space) n = (uint64_t)space;
 				if (t->ready == 2) { t->ready = 1; send_frame(t->fd, T_READY, NULL, 0); }
-				x[0] = send_frame(t->fd, T_OUTPUT, buf + 5, (uint32_t)n) ? n : (uint64_t)-1;
+				x[0] = send_frame(t->fd, op == 33 ? T_OUTPUT : T_ERROR, buf + 5, (uint32_t)n) ? n : (uint64_t)-1;
 			}
 		}
 		pthread_mutex_unlock(&lock);
@@ -386,11 +395,16 @@ int kterm_call(uint64_t *x)
 		if (n > sizeof buf) n = sizeof buf;
 		if (n > t->count) n = t->count;
 		for (uint64_t i = 0; i < n; i++) buf[i] = t->ring[(t->head + i) % RING];
+		uint64_t taken = n;
+		uint8_t last = t->last;
+		/* lines of a pipe or file typed into a console end with Enter */
+		if ((t->streams & 1) && !t->piped) n = enters(buf, n, &last);
 		if (t->gone) x[0] = (uint64_t)-2;
-		else if (!n) x[0] = t->eof ? (uint64_t)-1 : 0;
-		else if (km_rw(va, buf, n, 1)) {
-			t->head = (t->head + (unsigned)n) % RING;
-			t->count -= (unsigned)n;
+		else if (!taken) x[0] = t->eof ? (uint64_t)-1 : 0;
+		else if (!n || km_rw(va, buf, n, 1)) {
+			t->head = (t->head + (unsigned)taken) % RING;
+			t->count -= (unsigned)taken;
+			t->last = last;
 			x[0] = n;
 			pthread_cond_broadcast(&room);
 		} else x[0] = 0;
@@ -480,7 +494,10 @@ int kterm_join(const char *disk)
 	struct winsize ws = { 0 };
 	int tty = !window && isatty(0), out = isatty(1);
 	if (ioctl(1, TIOCGWINSZ, &ws) && ioctl(0, TIOCGWINSZ, &ws)) ws.ws_col = 0;
-	struct hello h = { VERSION, (uint32_t)window, ws.ws_col, ws.ws_row, who() };
+	struct stat os, es;
+	int streams = window ? 0 : (isatty(0) ? 0 : 1) | (out ? 0 : 2);
+	if ((streams & 2) && !fstat(1, &os) && !fstat(2, &es) && (os.st_dev != es.st_dev || os.st_ino != es.st_ino)) streams |= 4;
+	struct hello h = { VERSION, (uint32_t)window, ws.ws_col, ws.ws_row, who(), (uint32_t)streams };
 	size_t rl = strlen(run) + 1, sl = strlen(share) + 1;
 	if (sizeof h + rl + sl > RING) { fprintf(stderr, "liberoxs: the command is too long\n"); return 1; }
 	memcpy(b, &h, sizeof h);
@@ -513,6 +530,7 @@ int kterm_join(const char *disk)
 			uint32_t n;
 			if (!take_frame(s, &type, b, RING, &n)) { cooked(); fprintf(stderr, "\nliberoxs: Windows has ended\n"); return dock ? ENDING : 1; }
 			if (type == T_OUTPUT) for (uint32_t w = 0; w < n;) { ssize_t r = write(1, b + w, n - w); if (r < 0 && errno != EINTR) return 1; if (r > 0) w += (uint32_t)r; }
+			else if (type == T_ERROR) for (uint32_t w = 0; w < n;) { ssize_t r = write(2, b + w, n - w); if (r < 0 && errno != EINTR) break; if (r > 0) w += (uint32_t)r; }
 			else if (type == T_SAY) fprintf(stderr, "liberoxs: %s%s\n", b, is_raw ? "\r" : "");
 			else if (type == T_READY) { if (out) fprintf(stderr, "liberoxs: the console is ready; Ctrl+] leaves, Windows goes on\r\n"); }
 			else if (type == T_EXIT && n == 4) {
@@ -520,7 +538,7 @@ int kterm_join(const char *disk)
 				memcpy(&code, b, 4);
 				cooked();
 				if (dock && !code) return JOINED;
-				if (!window) fprintf(stderr, "\nliberoxs: %s exited with code %u\n", run, code);
+				if (!window && (out || isatty(2))) fprintf(stderr, "\nliberoxs: %s exited with code %u\n", run, code);
 				return (int)(code & 0xFF);
 			}
 		}
@@ -530,7 +548,6 @@ int kterm_join(const char *disk)
 			if (!r) { input = 0; send_frame(s, T_EOF, NULL, 0); continue; }
 			uint8_t *q = is_raw ? memchr(b, 0x1D, (size_t)r) : NULL;
 			if (q) r = q - b;
-			if (!is_raw) r = (ssize_t)enters(b, (size_t)r);
 			if (r) send_frame(s, T_KEYS, b, (uint32_t)r);
 			if (q) {
 				if (r) usleep(200000);

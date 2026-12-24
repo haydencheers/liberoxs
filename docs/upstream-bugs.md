@@ -428,3 +428,10 @@ either may be ours meeting theirs. Not reported.
 `wsi_common_win32.cpp` offers `VK_FORMAT_R8G8B8A8_UNORM` for windows, but its software path copies the picture into a
 blue-first bitmap unchanged. Seen with DXVK, which picked that format. Worked around in `gpu/venus/venus.cmake` by not
 offering it. Not reported.
+
+## cmd writes redirected output in the OEM code page, whatever the console's is (25 Dec 2026)
+
+`chcp 65001` and then `echo` of a letter beyond ASCII into a pipe still gives the OEM byte (é as `82`). Windows' cmd
+uses the console's code page. Matters for `liberoxs` output in a pipe: cmd's own messages and `echo` with such letters.
+Programs that go by the console's code page write UTF-8. Not worked around: what comes out of a pipe is the program's
+bytes. Not reported.

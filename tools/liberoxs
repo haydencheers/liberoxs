@@ -247,7 +247,7 @@ LIBEROXS_DISK=$disk
 LIBEROXS_DISK_KEEP=1
 LIBEROXS_STARTER=$here/tools/liberoxs	# for the programs' icons in the Dock (host/lxview.m)
 export LIBEROXS_TIMEOUT LIBEROXS_LOG LIBEROXS_DISK LIBEROXS_DISK_KEEP LIBEROXS_STARTER
-if [ -n "$LIBEROXS_RUN" ]; then exec "$here/tools/run-kstart.sh"; fi
+if [ -n "$LIBEROXS_RUN" ]; then export LIBEROXS_QUIET=1; exec "$here/tools/run-kstart.sh"; fi
 # the desktop: Restart in Windows ends that process and leaves this file, then another starts
 LIBEROXS_AGAIN=$here/build/again.$$
 export LIBEROXS_AGAIN
