@@ -51,7 +51,10 @@ function(liberoxs_venus)
     # without a size cannot be made, and Zink makes what the window's size says
     liberoxs_changed(_win32 src/vulkan/wsi/wsi_common_win32.cpp
         "(uint32_t)win_rect.right - (uint32_t)win_rect.left," "MAX2((uint32_t)win_rect.right - (uint32_t)win_rect.left, 1u),"
-        "(uint32_t)win_rect.bottom - (uint32_t)win_rect.top\n" "MAX2((uint32_t)win_rect.bottom - (uint32_t)win_rect.top, 1u)\n")
+        "(uint32_t)win_rect.bottom - (uint32_t)win_rect.top\n" "MAX2((uint32_t)win_rect.bottom - (uint32_t)win_rect.top, 1u)\n"
+        # two pictures at least: OpenGL drawing on the front of a window holds one while it asks for the next
+        "wsi_vk_kmt_ready() ? 3 : 1" "wsi_vk_kmt_ready() ? 3 : 2"
+        "      caps->surfaceCapabilities.minImageCount = 1" "      caps->surfaceCapabilities.minImageCount = 2")
     string(REGEX REPLACE "[^;]*wsi_common_win32\\.cpp" "${_win32}" _runtime "${_runtime}")
 
     file(GLOB _files "${_vn}/vn_*.c")
@@ -60,6 +63,11 @@ function(liberoxs_venus)
     liberoxs_changed(_instance src/virtio/vulkan/vn_instance.c
         ".KHR_surface = true," ".KHR_surface = true, .KHR_win32_surface = true,")
     list(APPEND _files "${_instance}")
+    # Pictures are shown by the thread that asks: handed to Venus' own thread for it, a window's second picture
+    # could wait without end (the wgl_render test)
+    liberoxs_changed(_present src/virtio/vulkan/vn_wsi.c "!VN_PERF(NO_ASYNC_PRESENT)" "false")
+    list(FILTER _files EXCLUDE REGEX "/vulkan/vn_wsi\\.c$")
+    list(APPEND _files "${_present}")
 
     set(_dx "${PROJECT_BINARY_DIR}/liberoxs-dx/include")
     file(WRITE "${_dx}/directx/d3d12.h" "#pragma once\n#include <d3d12.h>\n")
@@ -105,9 +113,13 @@ function(liberoxs_venus)
     # when there is one; without, it does its partial pictures another way.
     liberoxs_changed(_formats src/gallium/frontends/wgl/stw_pixelformat.c
         "pfi->pfd.dwFlags |= flags" "pfi->pfd.dwFlags |= stw_dev->zink && (flags & PFD_SWAP_COPY) ? (flags & ~PFD_SWAP_COPY) | PFD_SWAP_EXCHANGE : flags")
+    # A hidden window is shown its pictures too: Zink has taken one of the window's few to draw in, and has it
+    # back only by showing it. Skipped, the second or third picture was waited for without end.
+    liberoxs_changed(_framebuffer src/gallium/frontends/wgl/stw_framebuffer.c
+        "if (hwnd && !IsWindowVisible(hwnd))" "if (hwnd && !IsWindowVisible(hwnd) && !stw_dev->zink)")
     get_target_property(_wglsources wgl SOURCES)
-    list(FILTER _wglsources EXCLUDE REGEX "/stw_pixelformat\\.c$")
-    set_target_properties(wgl PROPERTIES SOURCES "${_wglsources};${_formats}")
+    list(FILTER _wglsources EXCLUDE REGEX "/stw_(pixelformat|framebuffer)\\.c$")
+    set_target_properties(wgl PROPERTIES SOURCES "${_wglsources};${_formats};${_framebuffer}")
     # LiberNT's build tells only the last step about Zink; without this no window is ever a swap chain
     target_compile_definitions(wgl PRIVATE GALLIUM_ZINK VK_USE_PLATFORM_WIN32_KHR)
     target_include_directories(mesa_gallium PRIVATE "${PROJECT_SOURCE_DIR}/src/gallium/targets/wgl")

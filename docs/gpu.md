@@ -42,6 +42,16 @@ the picture fails (`0xd00000a3`), so no window shows anything. Looked at on the 
 
 **12** was not looked at.
 
+## Waiting for ever for a picture
+
+Three of LiberNT's tests stopped at a window's second or third picture, fixed in `gpu/venus/venus.cmake` [V, 24 Dec 2026]:
+
+- A window that is not shown was not given its pictures. Zink had taken one of the window's few to draw in, and has it back only by showing it.
+- A window had one picture only. Drawing on the front of a window (DirectDraw's blit to the screen) holds one while it asks for the next. Now two.
+- Handing a picture to Venus' own thread to show could wait without end (`wgl_render`). The thread that asks shows it now. Why the other one stuck was not found.
+
+After the three, the OpenGL, Direct3D 9 and Vulkan test programs draw every pixel right, Arm and both Intel, no slower than below [V].
+
 ## Building it
 
 `tools/gpu.sh arm64 arm64ec x86` builds the drivers from LiberNT's Mesa, which stays unchanged: `gpu/venus` has our parts and the few changed lines.
@@ -77,6 +87,7 @@ Not tried: a long match with hundreds of units, more than one player, and whethe
 - No `VK_EXT_custom_border_color`: some edges of textures may be the wrong colour. Zink says so once per program.
 - A picture is copied twice on its way to the screen.
 - No geometry shaders and no transform feedback: Apple's GPUs have none.
+- Clipping planes set without a shader (`glClipPlane`, old programs) cut nothing off. With a shader they do (`wgl_render`).
 
 ## Browsers
 

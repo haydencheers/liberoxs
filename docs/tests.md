@@ -12,6 +12,7 @@ Run 24 Dec 2026: every test of every `*_apitest.exe` (235 programs, 4,105 tests)
 | Of those, **pass when File Explorer is running** first, as in a desktop | 38 |
 | Still not passing | 215 |
 | Of those, pass on plain LiberNT, so **ours** | 41 |
+| Of ours, two hangs in OpenGL and one in DirectDraw, fixed since ([gpu.md](gpu.md)): **ours now** | 38 |
 
 The first run had no desktop. The shell's file change notices, among others, are served by File Explorer, so those tests
 could not pass; that was the way of running them, not a fault.
@@ -36,14 +37,13 @@ The page file itself works: a program used 3 GB on a 2 GB Windows and read all o
 |---|---|
 | `advapi32` | ServiceNetwork |
 | `crypt32` | SystemStoreLowIntegrity |
-| `ddraw` | PrimaryBltLatency (hangs) |
 | `explorer` | StartSearchCommand |
 | `fltlib` | FilterCreate |
 | `iphlpapi` | GetExtendedTcpTable |
 | `kernel32` | ConsoleCharInput, ConsoleVirtualTerminal, DeviceIoControl, FindFiles, ProcessorFeatures, SystemFirmwareAcpi, SystemImageCatalog, dosdev |
 | `libernt` | setupfont |
 | `ntdll` | BootLog, ImageRelocation, NtAllocateVirtualMemoryReset, NtQuerySystemEnvironmentValue, NtQuerySystemInformation, NtSystemInformation, SystemTimeAtBoot |
-| `opengl32` | wgl_front_facing, wgl_quiet_init, wgl_render (hangs), wgl_streaming (hangs) |
+| `opengl32` | wgl_front_facing (wants OpenGL 3.2; we give 2.1), wgl_quiet_init (Zink's warning is text where none may be), wgl_render (clipping planes without a shader do nothing) |
 | `psapi` | QueryWorkingSetEx |
 | `sandbox` | AppContainer |
 | `setupapi` | AcpiDeviceCapabilities, DisableableParents, HostBridgeStart, PciDeviceIds, ProcessorDeviceIds |
