@@ -919,7 +919,7 @@ LiberNT's own console tests pass.
 | 4.6 | Named environments: each a named APFS clone of the base disk image (for example `~/.liberoxs/envs/<name>/disk.img`), with an optional setup folder or script run on first boot and a small config (start command, shared Mac folder, memory); commands like `liberoxs env new/reset/rm` and `liberoxs run --env <name>`. No layers: a rebuilt base image does not reach existing environments (a disk layered on a read-only base would, later, if needed) | Claude | 4.3, 4.4 | to do |
 | 4.7 | Layered environments (later, if needed): like a container image, an environment is a stack of layers (files plus registry changes) over a read-only LiberNT base, so a rebuilt base reaches every environment and layers (a tool set, a configuration) can be shared between environments. Our own layers only: Windows container images are Microsoft's files, licensed for Windows hosts, and against LiberNT's clean-room practice | Claude | 4.6 | idea |
 | 4.8 | Environment variables and the current folder from the Mac: `tools/liberoxs <command>` in a Mac folder runs in that folder (as a drive from 4.4) with the Mac's variables passed in | Claude | 4.4 | to do |
-| 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | doing: console 31/32; kernel32 275 of ~301 clean, none hang |
+| 4.5 | Run LiberNT's user-mode tests (rostests apitests) in liberoxs; record what fails and why | Claude | 4.2 | all 4,105 run 24 Dec 2026 and compared with plain LiberNT (`tests.md`); ours left to fix |
 
 ## R6: windows on the Mac screen (before R5)
 

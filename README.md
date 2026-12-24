@@ -125,6 +125,7 @@ A disk made before 23 December 2026 stays as it was: `X:`, 3 or 4 GB. Only a new
 
 **[Set up and build](docs/getting-started.md)** ·
 **[How it works](docs/architecture.md)** ·
+**[Tested](docs/tests.md)** ·
 **[How fast](docs/performance.md)** ·
 **[The plan](docs/plan.md)**
 

@@ -157,6 +157,20 @@ What went:
 What is left for x86: the emulator's allocator (rpmalloc in FEX) gives back
 each 64 KiB as soon as it is empty and asks for it again, about 600 times a start.
 
+### Intel threads and starts again (24 Dec 2026, evening)
+
+The table above is from before "Threads, memory and every system call". Now, on an idle Mac with two processors:
+
+| | Arm | x64 | x86 |
+|---|---|---|---|
+| Starting and ending a thread, microseconds (3,000) | 93 | 240 | 540 |
+| A tiny program from start to end, milliseconds (200) | 2.7 | 11.2 | 39.2 |
+
+An x86 start still makes about 750 allocations and 650 frees: FEX's allocator (rpmalloc) gives memory back the moment
+it is empty. A trial that kept a little (`global_page_free_overflow` `{16, 8, 4, 2}`, retain `{8, 4, 2, 1}`): x86
+starts 40 to 34 ms, x64 threads 235 to 222 us, x86 threads no change (three runs each). **Left out:** it would be a
+patch to a third project's code to keep up with, for 6 ms.
+
 ## Start-up
 
 `/usr/bin/time -p tools/liberoxs cmd /c "echo hello" < /dev/null`, from
