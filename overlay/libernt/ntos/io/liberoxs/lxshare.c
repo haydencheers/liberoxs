@@ -20,6 +20,10 @@
  * the kernel: reads and writes, paging ones included, go to the host, so the
  * Mac sees writes at once. Two opens of one file do not share mapped pages.
  *
+ * Who may open a file beside whom, and byte-range locks, are Windows' rules
+ * and kept here, in one record for each file that is open, however it is
+ * named. Programs on the Mac are not held to them.
+ *
  * A request to the host is `brk #0x5ec9` with x1 = an LXREQ in non-paged
  * pool; data moves between the Mac file and locked (MDL) or non-paged
  * buffers, which the host reaches through the kernel's page tables.
@@ -51,6 +55,18 @@ typedef struct _LXREQ
 } LXREQ, *PLXREQ;
 C_ASSERT(sizeof(LXREQ) == 112 + 4 * LXS_NAME_CHARS);
 
+typedef struct _LXS_FILE
+{
+    LIST_ENTRY Link;
+    ULONG64 Id;                 /* the Mac's number for the file */
+    ULONG Opens;
+    SHARE_ACCESS Share;
+    FILE_LOCK Locks;
+} LXS_FILE, *PLXS_FILE;
+
+static LIST_ENTRY LxsFiles;
+static FAST_MUTEX LxsFilesMutex;    /* the list, the share counts, and opening */
+
 typedef struct _LXS_FCB
 {
     FSRTL_ADVANCED_FCB_HEADER Header;
@@ -65,6 +81,8 @@ typedef struct _LXS_FCB
     ULONG64 DirIndex;
     UNICODE_STRING Pattern;     /* upcased; empty: everything */
     UNICODE_STRING Path;        /* from the folder, with a leading '\' */
+    PLXS_FILE File;
+    BOOLEAN Shared;             /* counted in File->Share */
 } LXS_FCB, *PLXS_FCB;
 
 static PDEVICE_OBJECT LxsDevice;
@@ -224,6 +242,63 @@ LxsOpenPath(PCUNICODE_STRING Path, ULONG Disposition, ULONG Flags, PLXREQ Reques
     return Request->Status;
 }
 
+/* the record for a file, made if it has none; LxsFilesMutex is held */
+static
+PLXS_FILE
+LxsFindFile(ULONG64 Id, BOOLEAN Make)
+{
+    PLIST_ENTRY Entry;
+    PLXS_FILE File;
+
+    for (Entry = LxsFiles.Flink; Entry != &LxsFiles; Entry = Entry->Flink)
+    {
+        File = CONTAINING_RECORD(Entry, LXS_FILE, Link);
+        if (File->Id == Id) return File;
+    }
+    if (!Make) return NULL;
+    File = ExAllocatePoolZero(NonPagedPool, sizeof(*File), LXS_TAG);
+    if (!File) return NULL;
+    File->Id = Id;
+    FsRtlInitializeFileLock(&File->Locks, NULL, NULL);
+    InsertTailList(&LxsFiles, &File->Link);
+    return File;
+}
+
+static
+VOID
+LxsReleaseFile(PLXS_FILE File)
+{
+    ExAcquireFastMutex(&LxsFilesMutex);
+    if (!--File->Opens)
+    {
+        RemoveEntryList(&File->Link);
+        FsRtlUninitializeFileLock(&File->Locks);
+        ExFreePoolWithTag(File, LXS_TAG);
+    }
+    ExReleaseFastMutex(&LxsFilesMutex);
+}
+
+/* Would the sharing rules let this open be? Asked before the Mac opens the file,
+ * which may empty it. LxsFilesMutex is held */
+static
+NTSTATUS
+LxsMayOpen(PCUNICODE_STRING Path, ULONG Disposition, ACCESS_MASK Access, ULONG ShareAccess,
+           PFILE_OBJECT FileObject, PLXREQ Request)
+{
+    PLXS_FILE File;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (Disposition == FILE_CREATE) return STATUS_SUCCESS;
+    if (!NT_SUCCESS(LxsOpenPath(Path, FILE_OPEN, 0, Request))) return STATUS_SUCCESS;
+    LxsSimple(LxOpClose, &(LXS_FCB){ .Handle = Request->Handle }, 0);
+    /* emptying a file is writing it */
+    if (Disposition == FILE_SUPERSEDE) Access |= DELETE;
+    if (Disposition == FILE_OVERWRITE || Disposition == FILE_OVERWRITE_IF) Access |= FILE_WRITE_DATA;
+    File = LxsFindFile(Request->FileId, FALSE);
+    if (File) Status = IoCheckShareAccess(Access, ShareAccess, FileObject, &File->Share, FALSE);
+    return Status;
+}
+
 /* what FsContext2 holds for a handle on the drive itself (\\.\M:), which has no FsContext */
 #define LXS_VOLUME_QUERY ((PVOID)1)    /* opened for its name alone */
 #define LXS_VOLUME_DATA  ((PVOID)2)
@@ -241,6 +316,8 @@ LxsCreate(PIRP Irp, PIO_STACK_LOCATION Stack)
     PLXS_FCB Fcb;
     PLXREQ Request;
     NTSTATUS Status;
+    ULONG ShareAccess = Stack->Parameters.Create.ShareAccess;
+    BOOLEAN Shared = FALSE;
 
     if (FileObject->FileName.Length && FileObject->FileName.Buffer[0] == L'\\' && RelatedFcb)
         return STATUS_OBJECT_NAME_INVALID;
@@ -262,6 +339,7 @@ LxsCreate(PIRP Irp, PIO_STACK_LOCATION Stack)
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    ExAcquireFastMutex(&LxsFilesMutex);
     if (Stack->Flags & SL_OPEN_TARGET_DIRECTORY)
     {
         /* for a rename: open the parent, say whether the last part exists, and
@@ -300,6 +378,9 @@ LxsCreate(PIRP Irp, PIO_STACK_LOCATION Stack)
             Status = STATUS_INVALID_PARAMETER;
             goto Done;
         }
+        Shared = TRUE;
+        Status = LxsMayOpen(&Path, Disposition, Access, ShareAccess, FileObject, Request);
+        if (!NT_SUCCESS(Status)) goto Done;
         Status = LxsOpenPath(&Path, Disposition, Flags, Request);
         if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
         {
@@ -315,8 +396,10 @@ LxsCreate(PIRP Irp, PIO_STACK_LOCATION Stack)
     }
 
     Fcb = ExAllocatePoolZero(NonPagedPool, sizeof(*Fcb), LXS_TAG);
-    if (!Fcb)
+    if (Fcb) Fcb->File = LxsFindFile(Request->FileId, TRUE);
+    if (!Fcb || !Fcb->File)
     {
+        if (Fcb) ExFreePoolWithTag(Fcb, LXS_TAG);
         LxsSimple(LxOpClose, &(LXS_FCB){ .Handle = Request->Handle }, 0);
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto Done;
@@ -336,12 +419,24 @@ LxsCreate(PIRP Irp, PIO_STACK_LOCATION Stack)
     Path.Buffer = NULL;
     LxsUpdateSizes(Fcb, Request);
 
+    Fcb->File->Opens++;
+    Fcb->Shared = Shared;
+    if (Shared)
+    {
+        /* counts it; it was found allowed above, or the file is new */
+        if (!Fcb->File->Share.OpenCount)
+            IoSetShareAccess(Access, ShareAccess, FileObject, &Fcb->File->Share);
+        else
+            IoCheckShareAccess(Access, ShareAccess, FileObject, &Fcb->File->Share, TRUE);
+    }
+
     FileObject->FsContext = Fcb;
     FileObject->FsContext2 = NULL;
     FileObject->SectionObjectPointer = &Fcb->Sections;
     Status = STATUS_SUCCESS;
 
 Done:
+    ExReleaseFastMutex(&LxsFilesMutex);
     if (Path.Buffer) ExFreePoolWithTag(Path.Buffer, LXS_TAG);
     ExFreePoolWithTag(Request, LXS_TAG);
     return Status;
@@ -468,6 +563,17 @@ LxsReadWrite(PIRP Irp, PIO_STACK_LOCATION Stack, BOOLEAN Write)
             return STATUS_SUCCESS;
         }
         Length = (ULONG)min((ULONG64)Length, (ULONG64)(Fcb->Header.FileSize.QuadPart - Offset.QuadPart));
+    }
+
+    if (!Paging)
+    {
+        LARGE_INTEGER Count;
+        ULONG Key = Write ? Stack->Parameters.Write.Key : Stack->Parameters.Read.Key;
+        PEPROCESS Process = IoGetRequestorProcess(Irp);
+        Count.QuadPart = Length;
+        if (!(Write ? FsRtlFastCheckLockForWrite(&Fcb->File->Locks, &Offset, &Count, Key, FileObject, Process)
+                    : FsRtlFastCheckLockForRead(&Fcb->File->Locks, &Offset, &Count, Key, FileObject, Process)))
+            return STATUS_FILE_LOCK_CONFLICT;
     }
 
     Status = LxsTransfer(Irp, Fcb, Write, Offset.QuadPart, Length, &Done);
@@ -1085,9 +1191,27 @@ LxsDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             Status = Fcb ? LxsSimple(LxOpFlush, Fcb, 0) : STATUS_SUCCESS;
             break;
         case IRP_MJ_LOCK_CONTROL:
-            Status = STATUS_SUCCESS;    /* byte-range locks are not kept */
-            break;
+            if (!Fcb || Fcb->IsDirectory)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            /* this completes the request, at once or when the range is free */
+            Status = FsRtlProcessFileLock(&Fcb->File->Locks, Irp, NULL);
+            FsRtlExitFileSystem();
+            return Status;
         case IRP_MJ_CLEANUP:
+            if (Fcb)
+            {
+                FsRtlFastUnlockAll(&Fcb->File->Locks, FileObject, IoGetRequestorProcess(Irp), NULL);
+                if (Fcb->Shared)
+                {
+                    ExAcquireFastMutex(&LxsFilesMutex);
+                    IoRemoveShareAccess(FileObject, &Fcb->File->Share);
+                    ExReleaseFastMutex(&LxsFilesMutex);
+                    Fcb->Shared = FALSE;
+                }
+            }
             if (Fcb && (Fcb->DeleteOnClose || (FileObject->Flags & FO_DELETE_ON_CLOSE)))
             {
                 if (Fcb->Sections.ImageSectionObject) MmFlushImageSection(&Fcb->Sections, MmFlushForDelete);
@@ -1101,6 +1225,7 @@ LxsDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             {
                 LxsSimple(LxOpClose, Fcb, 0);
                 FileObject->FsContext = NULL;
+                LxsReleaseFile(Fcb->File);
                 LxsFreeFcb(Fcb);
             }
             Status = STATUS_SUCCESS;
@@ -1136,6 +1261,8 @@ LxsDriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     ULONG Index;
 
     UNREFERENCED_PARAMETER(RegistryPath);
+    InitializeListHead(&LxsFiles);
+    ExInitializeFastMutex(&LxsFilesMutex);
     for (Index = 0; Index <= IRP_MJ_MAXIMUM_FUNCTION; Index++)
         DriverObject->MajorFunction[Index] = LxsDispatch;
 
