@@ -39,17 +39,11 @@ The page file itself works: a program used 3 GB on a 2 GB Windows and read all o
 
 | Program | Tests |
 |---|---|
-| `advapi32` | ServiceNetwork |
-| `crypt32` | SystemStoreLowIntegrity |
 | `explorer` | StartSearchCommand |
-| `fltlib` | FilterCreate |
-| `iphlpapi` | GetExtendedTcpTable |
-| `kernel32` | ConsoleCharInput, ConsoleVirtualTerminal, FindFiles, ProcessorFeatures, SystemFirmwareAcpi |
-| `libernt` | setupfont |
-| `ntdll` | BootLog, ImageRelocation, NtQuerySystemEnvironmentValue, NtQuerySystemInformation, NtSystemInformation, SystemTimeAtBoot |
+| `kernel32` | ConsoleCharInput, ConsoleVirtualTerminal, ProcessorFeatures, SystemFirmwareAcpi |
+| `ntdll` | ImageRelocation, NtQuerySystemEnvironmentValue, NtQuerySystemInformation, NtSystemInformation, SystemTimeAtBoot |
 | `opengl32` | wgl_front_facing (wants OpenGL 3.2; we give 2.1), wgl_quiet_init (Zink's warning is text where none may be), wgl_render (clipping planes without a shader do nothing) |
 | `psapi` | QueryWorkingSetEx |
-| `sandbox` | AppContainer |
 | `setupapi` | AcpiDeviceCapabilities, DisableableParents, HostBridgeStart, PciDeviceIds, ProcessorDeviceIds |
 | `shlwapi` | PathFindOnPath |
 | `usbclass` | Devices |
@@ -87,6 +81,21 @@ Not faults of ours:
 - `win32u` `NtGdiDeleteObjectApp`: the test takes a kernel address that is not "negative" for none. Ours are in the low
   half, the Mac process's.
 - `winrt` `DateTimeFormatting`: wants a time zone near UTC; its date is already 1 March east of UTC+11.
+
+The last unexplained ones (25 December 2026):
+
+- Fixed: `kernel32` `FindFiles` and `ntdll` `BootLog` pass, and `NtQuerySystemInformation` has its boot entry's name.
+  Windows' file system filter manager (`fltmgr`) and network path provider (`mup`) had never started: the host loads
+  the drivers that start with Windows from a list of its own, which lacked them.
+- Pass as SYSTEM (`--system`), and need its rights: `crypt32` `SystemStoreLowIntegrity`, `sandbox` `AppContainer`.
+- `fltlib` `FilterCreate`: 1 failure left of 3. It looks for `FileInfo`, a filter Windows has and LiberNT does not.
+- `advapi32` `ServiceNetwork`, `iphlpapi` `GetExtendedTcpTable`: LiberNT's TCP table
+  ([upstream-bugs.md](upstream-bugs.md)).
+- `libernt` `setupfont`: wants a list on Setup's first page, which now has drop-down boxes; from a terminal it
+  reads a screen that is not there. Text on the desktop is smoothed.
+- `ntdll` `NtQuerySystemEnvironmentValue`: asks for the firmware's variables; there is no firmware here.
+- `ntdll` `NtQuerySystemInformation`, what is left: 16 page faults for 64 new pages. Memory comes four pages at a
+  time, as the Mac's pages are 16 KB.
 
 ## How to run it again
 

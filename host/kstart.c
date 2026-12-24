@@ -63,7 +63,7 @@ typedef struct {
 	void *RegistryBase;
 	uint64_t RegistryLength;
 	uint32_t RunCount, Reserved2;
-	km_run Runs[32];
+	km_run Runs[KM_RUNS];
 	const char *ArcBootDevice;	/* "ramdisk(0)" with a disk in RAM */
 	uint32_t ModuleCount, Reserved3;
 	struct {	/* after the kernel: the HAL and the boot drivers, in load order */
@@ -995,7 +995,7 @@ int main(int argc, char **argv)
 	*ksys_reg(KSYS_ENC(3, 0, 0, 5, 0)) = 0x00100106ULL;	/* ID_AA64DFR0_EL1: Armv8 debug, 2 breakpoints and watchpoints */
 	ksys_caches();
 	static liberoxs_boot boot;
-	boot.Version = 9;
+	boot.Version = 10;
 	ktime_zone_get(&boot.Zone);
 	{	/* the clock: the Mac's local time, as a PC's clock holds it for Windows */
 		struct timeval tv;
@@ -1218,6 +1218,9 @@ int main(int argc, char **argv)
 			{ "drivers/storage/class/disk/disk.sys", "disk.sys", "Disk", "SCSI Class", 1 },
 			{ "drivers/storage/class/ramdisk/ramdisk.sys", "ramdisk.sys", "RamDisk", NULL, 2 },
 			{ "drivers/filesystems/ntfs_new/ntfs.sys", "ntfs.sys", "Ntfs", "Boot File System" },
+			/* the file system filters' manager, and what answers \\server paths: Start 0 too */
+			{ "drivers/filters/fltmgr/fltmgr.sys", "fltmgr.sys", "fltmgr", "FSFilter Infrastructure" },
+			{ "drivers/filesystems/mup/mup.sys", "mup.sys", "Mup", "Network" },
 			/* boot drivers (Start 0) whose DriverEntry others rely on: loaded later as
 			 * a mere import, ndis.sys would never set up its lists. TODO: every Start 0
 			 * service in the hive, as a boot loader does (plan 3.x). */
@@ -1313,9 +1316,9 @@ int main(int argc, char **argv)
 	boot.KernelBase = (uint64_t)k.base;
 	boot.KernelSize = k.size;
 	boot.KernelEntry = k.entry;
-	boot.LoadOptions = getenv("LIBEROXS_OPTIONS") ? getenv("LIBEROXS_OPTIONS") : "";
+	boot.LoadOptions = getenv("LIBEROXS_OPTIONS") ? getenv("LIBEROXS_OPTIONS") : "NOEXECUTE=OPTIN";	/* as Windows has it */
 	ktrap_verbose = getenv("LIBEROXS_VERBOSE") != NULL;
-	boot.RunCount = km_runs(boot.Runs, 32);
+	boot.RunCount = km_runs(boot.Runs, KM_RUNS);
 	for (uint32_t i = 0; i < boot.RunCount; i++)
 		printf("  RAM 0x%09llx-0x%09llx %s\n", (unsigned long long)boot.Runs[i].base_page << 12,
 		       (unsigned long long)(boot.Runs[i].base_page + boot.Runs[i].page_count) << 12,

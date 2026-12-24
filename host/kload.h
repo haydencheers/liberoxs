@@ -4,7 +4,7 @@
 #include "pe.h"
 #include <stdlib.h>
 
-#define KL_MAX 16
+#define KL_MAX 32
 typedef struct kl_module {
 	pe_image img;
 	uint64_t first_page;	/* in RAM */

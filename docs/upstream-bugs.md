@@ -435,3 +435,11 @@ offering it. Not reported.
 uses the console's code page. Matters for `liberoxs` output in a pipe: cmd's own messages and `echo` with such letters.
 Programs that go by the console's code page write UTF-8. Not worked around: what comes out of a pipe is the program's
 bytes. Not reported.
+
+## LiberNT: the connecting end of a TCP connection is listed as closed (25 Dec 2026)
+
+`GetExtendedTcpTable` with owner process: after a `connect` over loopback the listener and the accepted end are
+right, and the connecting socket is a row in state 1 (closed) with no addresses or ports. `iphlpapi`
+`GetExtendedTcpTable` fails on it; `advapi32` `ServiceNetwork` (a service not finding its own listening socket) may be
+the same code, not looked into. We change none of LiberNT's network code; plain LiberNT was not tried. Not worked
+around. Not reported.

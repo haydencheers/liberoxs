@@ -3,7 +3,8 @@
 """Is this build of liberoxs sound? Everything on copies of disks made from the built image.
 
   check.py quick   about 10 minutes: starts, terminals, log on, files, Intel programs, graphics
-  check.py full    quick, then LiberNT's own tests against the baseline (about an hour more)
+  check.py full    quick, then LiberNT's own tests against the baseline (about an hour more),
+                   then 20 minutes of the long run (soak/soak.py)
 
 Run tools/run-kstart.sh once first (it builds the host). Exit 0: all passed. build/tests/*.log has each part."""
 import os, subprocess, sys, time
@@ -61,5 +62,6 @@ graphics()
 if sys.argv[1] == 'full':
     step('libernt-run', ['python3', 'tests/libernt/run.py', 'run'])
     step('libernt-compare', ['python3', 'tests/libernt/run.py', 'compare'])
+    step('soak', ['python3', 'tests/soak/soak.py', '20'])
 print('FAILED: ' + ', '.join(bad) if bad else 'all passed')
 sys.exit(bool(bad))

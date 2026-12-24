@@ -61,8 +61,8 @@ long gap makes conflicts much harder.
 
 ## Not covered
 
-- The long-run test (`tests/soak/`) needs programs that are not built by any
-  script yet. Run it by hand after changes to memory or scheduling.
+- The long-run test's Firefox part: `tests/soak/soak.py --web DISK` wants a disk that has
+  Firefox and logs on by itself; none is made by a script.
 - LiberNT's source feeds (Mesa, FEX, FFmpeg) are kept at what we have. Moving
   them is a separate piece of work; `gpu/venus` changes Mesa and would need
   checking.

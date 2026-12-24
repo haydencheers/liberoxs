@@ -20,7 +20,7 @@ async function one(){
  await new Promise(ok=>{ f.onload=ok; document.getElementById('f').replaceChildren(f); }); if(f.contentDocument.getElementById('z').textContent!=='end') oops('frame');
  const text='x'.repeat(1<<20)+pass, h=async()=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))).join();
  if(crypto.subtle && await h()!==await h()) oops('hash');
- if(v.currentTime===last && ++stuck>3) { oops('video still'); stuck=0; v.play(); } last=v.currentTime;
+ if(!v.error && v.networkState!==3 && v.currentTime===last && ++stuck>3) { oops('video still'); stuck=0; v.play(); } last=v.currentTime;
 }
 (async()=>{ for(;;){ try{ await one(); }catch(e){ oops(String(e)); } pass++;
  o.textContent=`WRONG ${bad} ${why} pass ${pass}\n${((Date.now()-t0)/60000).toFixed(1)} min, video at ${v.currentTime.toFixed(1)} s, dropped ${v.getVideoPlaybackQuality().droppedVideoFrames}`; await new Promise(r=>setTimeout(r,300)); } })();

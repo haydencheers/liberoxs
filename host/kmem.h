@@ -53,6 +53,7 @@ void km_set_kseg0(uint64_t page, uint64_t pages, uint64_t attrs);
 /* map one 4 KiB page in the boot tables */
 void km_map(uint64_t va, uint64_t page, uint64_t attrs);
 /* the descriptors: what the host took, then the rest as free */
+#define KM_RUNS 64	/* as LIBEROXS_BOOT has room for */
 int km_runs(km_run *out, int max);
 /* a fault at va: 1 if kmem mirrored it and the access can be retried, 2 if the
  * group cannot be mirrored and the access must be done through km_xlate, 0 if

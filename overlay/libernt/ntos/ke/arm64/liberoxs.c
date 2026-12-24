@@ -45,7 +45,7 @@ KiLiberoxsStartProcessor(_In_ ULONG64 Pc, _In_ ULONG64 Sp, _In_ PVOID Argument)
 }
 
 /* What the host tells the kernel. Version 9. Keep in step with host/kstart.c and host/kmem.h. */
-#define LIBEROXS_MAX_MODULES 16
+#define LIBEROXS_MAX_MODULES 32
 #define LIBEROXS_NAME_CHARS 160
 
 typedef struct _LIBEROXS_BOOT
@@ -75,7 +75,7 @@ typedef struct _LIBEROXS_BOOT
         ULONG Reserved;
         ULONG64 BasePage;
         ULONG64 PageCount;
-    } Runs[32];
+    } Runs[64];
     PCSTR ArcBootDevice;    /* "ramdisk(0)" when the host put a disk in RAM; NULL for none */
     ULONG ModuleCount;
     ULONG Reserved3;
@@ -163,7 +163,7 @@ extern PVOID KiArm64P0BootStack;
 DECLSPEC_NORETURN VOID KiArm64SwitchToBootStack(ULONG_PTR InitialStack,
                                                 PLOADER_PARAMETER_BLOCK LoaderBlock);
 
-#define LIBEROXS_MAX_DESCRIPTORS 32
+#define LIBEROXS_MAX_DESCRIPTORS 96
 #define LIBEROXS_STACK_SIZE (64 * 1024)
 
 static LOADER_PARAMETER_BLOCK LiberoxsLoaderBlock;
@@ -656,10 +656,10 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         LiberoxsLoadOptions[i] = Boot->LoadOptions[i];
     Lpb->LoadOptions = LiberoxsLoadOptions;
 
-    if (Boot->Version != 9)
+    if (Boot->Version != 10)
     {
-        DbgPrint("liberoxs: the host speaks version %lu, the kernel 9\n", Boot->Version);
-        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 9, 0);
+        DbgPrint("liberoxs: the host speaks version %lu, the kernel 10\n", Boot->Version);
+        KeBugCheckEx(PHASE0_INITIALIZATION_FAILED, 'LXOS', Boot->Version, 10, 0);
     }
     LiberoxsLocalTime = Boot->LocalTime;
     LiberoxsZone = Boot->Zone;
@@ -693,6 +693,9 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         Fb->Dpi = LOADER_PARAMETER_FRAMEBUFFER_DPI_DEFAULT;
     }
     if (Boot->SmbiosPage) LiberoxsLoaderExtension.SMBiosEPSHeader = (PVOID)(ULONG_PTR)(Boot->SmbiosPage * PAGE_SIZE);
+    /* the boot entry's name, which programs may ask for: there is one entry, always the same */
+    static const GUID BootEntry = { 0x6c69626f, 0x726f, 0x7873, { 0x9d, 0x1a, 0x62, 0x6f, 0x6f, 0x74, 0x00, 0x01 } };
+    LiberoxsLoaderExtension.BootIdentifier = BootEntry;
     Lpb->Extension = &LiberoxsLoaderExtension;
 
     Lpb->u.Arm64.PcrPage = (ULONG_PTR)LiberoxsPcrPage;

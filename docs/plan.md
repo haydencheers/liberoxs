@@ -47,7 +47,6 @@ Sizes are guesses: small is an evening, large is many.
 | Keep up with LiberNT every two weeks or so ([updating.md](updating.md)) | fixes and features from upstream; conflicts grow with the gap | small each time | yes: `--update` of the disks |
 | Direct3D 10 and 11 through DXVK, for real: the trial worked ([gpu.md](gpu.md)); works with a hand-built Mac driver, else waits for Mesa 27.0 (early 2027) | most games since about 2010 | large | yes: downloads |
 | Commands run in the Mac's current folder, with its variables | terminal integration | medium | |
-| Script the long-run test's programs (`tests/soak/`) so an update can run it | catches what short tests miss | small | |
 | `--app`: Mac title bars or not; then no longer a trial | looks | medium | their choice |
 
 Made a choice against, or low: speed of system calls, threads and windows

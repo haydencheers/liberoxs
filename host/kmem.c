@@ -20,7 +20,7 @@ int km_last_kind;	/* why the last access went one by one: 1 scattered, 2 missing
 struct km_stats km_stats;
 
 static uint64_t ram_first, ram_pages, next_free;	/* physical pages */
-static km_run runs[32];
+static km_run runs[KM_RUNS];
 static int nruns;
 static uint64_t tables_next, tables_end, root;	/* the pool the tables come from */
 
@@ -64,6 +64,7 @@ uint64_t km_take(uint64_t pages, uint64_t align_pages, uint32_t type)
 	uint64_t at = (next_free + align_pages - 1) & ~(align_pages - 1);
 	pages = (pages + 3) & ~3ULL;
 	if (at + pages > ram_first + ram_pages) { fprintf(stderr, "kmem: out of RAM\n"); exit(1); }
+	if (nruns + 2 >= KM_RUNS) { fprintf(stderr, "kmem: too many pieces of RAM to describe\n"); exit(1); }
 	if (at > next_free) {	/* the alignment gap stays free */
 		runs[nruns++] = (km_run){ KM_FREE, 0, next_free, at - next_free };
 	}
