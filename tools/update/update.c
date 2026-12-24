@@ -177,6 +177,101 @@ static int tidy(void)
 	return left;
 }
 
+static const WCHAR *wide(const char *s, WCHAR *w, int room)
+{
+	if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, w, room)) w[0] = 0;
+	return w;
+}
+
+/* "type:hex" or "-": FALSE for "-" */
+static BOOL value_of(const char *text, DWORD *type, BYTE *data, DWORD *size)
+{
+	if (!strcmp(text, "-")) return FALSE;
+	char *p;
+	*type = strtoul(text, &p, 10);
+	*size = 0;
+	for (p += *p == ':'; p[0] && p[1]; p += 2) {
+		unsigned byte;
+		sscanf(p, "%2x", &byte);
+		data[(*size)++] = (BYTE)byte;
+	}
+	return TRUE;
+}
+
+/*
+ * SOURCE\registry.txt (defaults.py): what a newer build's registry has that the disk's build had not.
+ * A value is changed only where the disk still has the old one: what the user set stays.
+ */
+static int registry(const WCHAR *source)
+{
+	static char line[1 << 21];
+	static BYTE was[1 << 20], now[1 << 20], have[1 << 20];
+	static WCHAR path[MAXP + 64], key[MAXP], name[MAXP];
+	int count = 0;
+	swprintf(path, MAXP, L"%ls\\registry.txt", source);
+	FILE *f = _wfopen(path, L"rb");
+	if (!f) return 0;
+	while (fgets(line, sizeof line, f)) {
+		char *field[5], *p = line;
+		int i;
+		line[strcspn(line, "\r\n")] = 0;
+		for (i = 0; i < 5 && p; i++) {
+			field[i] = p;
+			if ((p = strchr(p, '\t'))) *p++ = 0;
+		}
+		if (i != 5) continue;
+		HKEY root = !strcmp(field[0], "default") ? HKEY_USERS : HKEY_LOCAL_MACHINE, k;
+		swprintf(path, MAXP + 64, L"%ls\\%ls", !strcmp(field[0], "software") ? L"SOFTWARE" : !strcmp(field[0], "system") ? L"SYSTEM" : L".DEFAULT",
+			 wide(field[1], key, MAXP));
+		BOOL alone = !strcmp(field[2], "*") && !strcmp(field[4], "+"), made = FALSE;
+		DWORD disposition = 0, type = 0, size = 0, old_type, old_size, new_type, new_size;
+		BOOL goes = !strcmp(field[4], "-");
+		LONG e = goes ? RegOpenKeyExW(root, path, REG_OPTION_BACKUP_RESTORE, KEY_ALL_ACCESS, &k)
+			      : RegCreateKeyExW(root, path, 0, NULL, REG_OPTION_BACKUP_RESTORE, KEY_ALL_ACCESS, NULL, &k, &disposition);
+		if (e) { if (!goes) tell("update: a setting cannot be written (%ld): %s", e, field[1]); continue; }
+		made = disposition == REG_CREATED_NEW_KEY;
+		if (alone) {
+			count += made;
+		} else {
+			wide(field[2], name, MAXP);
+			size = sizeof have;
+			BOOL there = !RegQueryValueExW(k, name, NULL, &type, have, &size);
+			BOOL before = value_of(field[3], &old_type, was, &old_size);
+			BOOL after = value_of(field[4], &new_type, now, &new_size);
+			if (there == before && (!there || (type == old_type && size == old_size && !memcmp(have, was, size)))) {
+				if (after ? !RegSetValueExW(k, name, 0, new_type, now, new_size) : !RegDeleteValueW(k, name)) count++;
+			}
+		}
+		RegCloseKey(k);
+	}
+	fclose(f);
+	return count;
+}
+
+/* SOURCE\removed.txt: files the disk's build had and this one has not */
+static int removed(const WCHAR *source, const WCHAR *target, int check)
+{
+	char line[MAXP];
+	WCHAR path[MAXP], name[MAXP], old[MAXP + 32];
+	int count = 0;
+	swprintf(path, MAXP, L"%ls\\removed.txt", source);
+	FILE *f = _wfopen(path, L"rb");
+	if (!f) return 0;
+	while (fgets(line, sizeof line, f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if (!line[0]) continue;
+		swprintf(path, MAXP, L"\\\\?\\%ls\\%ls", target, wide(line, name, MAXP));
+		if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) continue;
+		if (check) { tell("update: not removed: %ls", path); fclose(f); return -1; }
+		swprintf(old, MAXP + 32, L"%ls\\gone%d", old_dir, count);
+		if (!rename_to(path, old)) { fail("cannot remove", path); fclose(f); return -1; }
+		delete_file(old);
+		count++;
+	}
+	fclose(f);
+	return count;
+}
+
 /* what new files need in the registry, which the update otherwise leaves alone: the Vulkan driver (docs/gpu.md) */
 static void settings(const WCHAR *target)
 {
@@ -235,11 +330,19 @@ int wmain(int argc, WCHAR **argv)
 		if (done * 20 / total != shown) { shown = done * 20 / total; printf("\r%s %3d%%", check ? "checking" : "updating", shown * 5); }
 	}
 	fclose(f);
+	int gone = removed(argv[1], argv[2], check);
+	if (gone < 0) return 1;
 	int left = tidy();
 	if (check) {
 		if (left) { tell("update: %d old files cannot be deleted", left); return 1; }
 		RemoveDirectoryW(old_dir);
 		tell("UPDATE CHECKED %d files", total);
-	} else settings(argv[2]), tell("UPDATE DONE %d of %d files replaced, %d old ones in use until the restart", changed, total, left);
+	} else {
+		settings(argv[2]);
+		int values = registry(argv[1]);
+		if (!changed && !gone && !values) tell("UPDATE DONE NOTHING");
+		else tell("UPDATE DONE %d of %d files replaced, %d removed, %d new default settings, %d old files in use until the restart",
+			  changed, total, gone, values, left);
+	}
 	return 0;
 }

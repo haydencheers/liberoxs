@@ -83,7 +83,9 @@ disk, `ninja liberntimg`, then one of:
   minute. It works on a copy, starts it, checks every file and only then swaps it in;
   if anything goes wrong your disk is as it was. The disk from before stays as
   `build/disk.img.before-update` until the next update that changes something; delete
-  it when all is well. New default settings in a build do not reach an updated disk.
+  it when all is well. A new or changed default setting
+  in a build reaches your disk too, unless you have changed it yourself, and files a build no longer has are removed.
+  A disk from before 25 December 2026 has no note of what it was made from, so its first update only takes one.
 - `tools/liberoxs --env NAME …` uses another Windows, kept apart from the first: its own disk in
   `build/envs/NAME`, made when first used. Everything here works with it, `--update` too. `--env NEW --from OTHER`
   makes one as a copy (`default` is the one without `--env`; the copied one must be closed), `--envs` lists them,

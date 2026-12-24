@@ -184,6 +184,7 @@ case $action in
 --compact) exec "$here/tools/compact/compact.sh" "$disk" ;;
 --fresh)
 	running "$disk" && fail "Windows is running from $shown; close it first"
+	rm -rf "${disk:?}.defaults"
 	rm -f "$disk" "$disk.setup.log" "$disk.pwsh" "$disk.built" "$disk.programs" "$disk.pin" ;;
 esac
 if [ -n "$from" ]; then
@@ -192,6 +193,7 @@ if [ -n "$from" ]; then
 	mkdir -p "$(dirname "$disk")" || exit 1
 	cp -c "$from" "$disk" 2>/dev/null || cp "$from" "$disk" || exit 1
 	for x in built pwsh programs settings pin; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
+	[ -d "$from.defaults" ] && rm -rf "${disk:?}.defaults" && cp -R "$from.defaults" "$disk.defaults"
 	echo "liberoxs: $env is a copy of $(basename "$(dirname "$from")" | sed 's/^build$/default/')" >&2
 	[ "$action" != --new ] || exit 0
 	[ $# -gt 0 ] || [ -n "$desktop$LIBEROXS_GUI$pwsh" ] || exit 0
@@ -201,6 +203,7 @@ if [ ! -f "$disk" ]; then
 	cp -c "$image" "$disk" 2>/dev/null || cp "$image" "$disk" || exit 1	# -c: an APFS clone, instant
 	image_state > "$disk.built"
 	echo "$pin" > "$disk.pin"
+	python3 "$here/tools/update/defaults.py" save "$image" "$disk.defaults" 2>/dev/null
 	echo "liberoxs: a new disk, $shown, from the built image" >&2
 	new=1
 elif [ "$(pin_of "$disk")" != "$pin" ] && [ "$action" != --new ]; then

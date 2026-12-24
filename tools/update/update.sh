@@ -14,6 +14,7 @@ state() { stat -f '%i %m %z' "$1"; }
 stamp() {	# what the disk's files are from: this build, of this LiberNT (tools/liberoxs looks)
 	state "$image" >"$disk.built"
 	awk '$1 == "libernt" { print $3 }' "$here/UPSTREAM" >"$disk.pin"
+	python3 "$here/tools/update/defaults.py" save "$image" "$disk.defaults" || say "the build's defaults could not be kept; the next update brings no new ones"
 }
 
 [ -f "$disk" ] || { say "there is no $disk yet; tools/liberoxs makes one from the built image"; exit 1; }
@@ -32,6 +33,12 @@ mkdir "$stage" && echo $$ >"$stage/pid" || give_up "no room for the new files"
 "$HOME/.local/opt/rosbe/llvm-mingw/bin/aarch64-w64-mingw32-clang" -O2 -Wall -static -municode -s \
 	-o "$stage/update.exe" "$here/tools/update/update.c" -ladvapi32 || give_up "the updater did not compile"
 count=$(python3 "$here/tools/update/stage.py" "$list" "$stage") || give_up "the new files could not be gathered"
+# what this build changed in a new disk's registry and files since the one this disk has
+if [ -d "$disk.defaults" ]; then
+	python3 "$here/tools/update/defaults.py" save "$image" "$stage/defaults" &&
+		python3 "$here/tools/update/defaults.py" changes "$disk.defaults" "$stage/defaults" &&
+		cp "$stage/defaults/registry.txt" "$stage/defaults/removed.txt" "$stage/" || give_up "the changed settings could not be worked out"
+fi
 cp -c "$disk" "$new" 2>/dev/null || cp "$disk" "$new" || give_up "no copy could be made"
 
 windows() {	# windows ARGS...: run update.exe on the copy; its result in $line
@@ -52,7 +59,7 @@ windows() {	# windows ARGS...: run update.exe on the copy; its result in $line
 cpus=${LIBEROXS_CPUS-}
 LIBEROXS_CPUS=1; export LIBEROXS_CPUS	# the old Windows may not know several processors
 windows && case $line in "UPDATE DONE"*) : ;; *) false ;; esac || give_up "the update failed: ${line:-see $log}"
-case $line in "UPDATE DONE 0 of"*)	# keep the backup of an earlier update
+case $line in "UPDATE DONE NOTHING"*)	# keep the backup of an earlier update
 	rm -f "$new"; rm -rf "$stage"; stamp
 	say "Windows on $disk is already up to date; nothing was changed"; exit 0 ;;
 esac
