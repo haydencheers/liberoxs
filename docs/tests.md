@@ -74,6 +74,20 @@ pages brought in ahead; our two graphics libraries are on the list of system ima
 `APPDATA` and `LOCALAPPDATA` were SYSTEM's folders while the program ran as Administrator. A program that stored settings
 there before will not find them now; they are under `C:\Windows\system32\config\systemprofile\AppData`.
 
+## Looked into again (25 December 2026)
+
+Fixed: `ntdll` `SystemTimeAtBoot` (the boot time less its bias was off by the Mac's time zone), `kernel32`
+`ProcessorFeatures` and `ntdll` `NtSystemInformation` (registers and cache sizes that Windows reads and got as zero).
+
+Not faults of ours:
+
+- `user32` `desktop`, `AttachThreadInput`, `RegisterHotKey`, `explorer` `StartSearchCommand`, `kernel32`
+  `ConsoleCharInput` and `ConsoleVirtualTerminal` pass when run by a program on the desktop. The test run starts them
+  from a terminal, which is a service's session, as over SSH.
+- `win32u` `NtGdiDeleteObjectApp`: the test takes a kernel address that is not "negative" for none. Ours are in the low
+  half, the Mac process's.
+- `winrt` `DateTimeFormatting`: wants a time zone near UTC; its date is already 1 March east of UTC+11.
+
 ## How to run it again
 
 `tests/check.py quick` (a few minutes) or `full` (an hour more, with LiberNT's tests against

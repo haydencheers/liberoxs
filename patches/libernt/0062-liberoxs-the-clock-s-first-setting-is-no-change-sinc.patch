@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Fri, 25 Dec 2026 06:21:09 +1100
+Subject: [PATCH] liberoxs: the clock's first setting is no change since boot
+
+The HAL's clock sets the system time as it registers, before the time zone is
+known; the correction after that counted into the boot time bias, so the boot
+time less its bias was off by the zone's offset.
+---
+ ntos/ex/exinit.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/ntos/ex/exinit.c b/ntos/ex/exinit.c
+index 547ae92a..f518cf7c 100644
+--- a/ntos/ex/exinit.c
++++ b/ntos/ex/exinit.c
+@@ -1263,6 +1263,9 @@ Phase1InitializationDiscard(
+         /* Whether daylight saving holds was decided above before there was a date: again, now that there is */
+         ExRefreshTimeZoneInformation(&BootTime);
+         ExUpdateSystemTimeFromCmos(FALSE, 0);
++        /* The HAL's clock set the time first, as if it were UTC. Putting that right was no
++         * change of the clock since boot, or the boot time less its bias is hours off */
++        KeBootTimeBias = 0;
+ #endif
+     }
+ 

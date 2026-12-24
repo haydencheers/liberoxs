@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ucontext.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 struct ksys_stats ksys_stats;
@@ -36,6 +37,27 @@ uint64_t *ksys_reg_of(int cpu, uint32_t enc)
 	return (enc & 0x7800) == 0x4000 ? &kcpus[cpu].el1[enc & 2047] : &rest[cpu][enc];
 }
 uint64_t *ksys_reg(uint32_t enc) { return ksys_reg_of(kcpu_me()->no, enc); }
+/* the Mac's caches, as CLIDR_EL1 and CCSIDR_EL1 tell of them: level 1 data and code, level 2 both */
+static uint64_t ccsidr[2][2];	/* [level - 1][code] */
+void ksys_caches(void)
+{
+	static const struct { const char *size; int ways, level, code; } c[] = {
+		{ "l1dcachesize", 8, 0, 0 }, { "l1icachesize", 6, 0, 1 }, { "l2cachesize", 12, 1, 0 } };
+	uint64_t line = 0;
+	size_t l = sizeof line;
+	if (sysctlbyname("hw.cachelinesize", &line, &l, NULL, 0) || !line) return;
+	for (int i = 0; i < 3; i++) {
+		uint64_t size = 0;
+		char name[64];
+		l = sizeof size;
+		snprintf(name, sizeof name, "hw.perflevel0.%s", c[i].size);
+		if (sysctlbyname(name, &size, &l, NULL, 0) || size < c[i].ways * line) return;
+		ccsidr[c[i].level][c[i].code] = (uint64_t)__builtin_ctzll(line / 16) | (uint64_t)(c[i].ways - 1) << 3 |
+						(size / (c[i].ways * line) - 1) << 13;
+	}
+	*ksys_reg(KSYS_ENC(3, 1, 0, 0, 1)) = 3 | 4 << 3 | 1ULL << 21 | 2ULL << 24 | 1ULL << 27;	/* CLIDR_EL1 */
+}
+
 uint64_t *ksys_daif(void) { return &daif; }
 uint64_t ksys_pc(void) { return pcs[kcpu_me()->no]; }
 void ksys_like_first(int cpu)	/* a new processor begins with the first one's settings */
@@ -109,6 +131,10 @@ static void ill(void *ctx)
 		ksys_stats.mrs++;
 		uint64_t v = *ksys_reg(enc);
 		if (enc == KSYS_ENC(3, 3, 4, 2, 1)) v = daif;	/* DAIF */
+		else if (enc == KSYS_ENC(3, 1, 0, 0, 0)) {	/* CCSIDR_EL1: of the cache CSSELR_EL1 names */
+			uint64_t which = *ksys_reg(KSYS_ENC(3, 2, 0, 0, 0));
+			v = (which >> 1 & 7) < 2 ? ccsidr[which >> 1 & 7][which & 1] : 0;
+		}
 		else if (enc == KSYS_ENC(3, 3, 14, 3, 1)) {	/* CNTV_CTL_EL0: ISTATUS is the counter reaching CVAL */
 			v &= 3;
 			if ((v & 1) && ksys_counter() >= *ksys_reg(KSYS_ENC(3, 3, 14, 3, 2))) v |= 4;

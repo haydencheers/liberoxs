@@ -13,6 +13,7 @@ void ksys_like_first(int cpu);	/* its settings as the first one's, before it sta
 void ksys_stack(void);	/* this thread's stack for signal handlers */
 /* the virtual PSTATE.DAIF (bits 9:6) */
 uint64_t *ksys_daif(void);
+void ksys_caches(void);
 #define KSYS_ENC(op0, op1, crn, crm, op2) ((((op0) - 2) << 14) | ((op1) << 11) | ((crn) << 7) | ((crm) << 3) | (op2))
 struct ksys_stats { long mrs, msr, msr_imm, sys, wfi, eret, brk_print, brk_other; };
 extern struct ksys_stats ksys_stats;

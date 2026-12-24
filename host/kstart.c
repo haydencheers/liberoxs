@@ -989,6 +989,11 @@ int main(int argc, char **argv)
 	*ksys_reg(KSYS_ENC(3, 0, 0, 4, 0)) = (1ULL << 60) | (1ULL << 56) | (1ULL << 48) | 0x11;	/* ID_AA64PFR0_EL1 */
 	*ksys_reg(KSYS_ENC(3, 0, 0, 6, 0)) = (2ULL << 20) | (1ULL << 16) | (1ULL << 12) | (1ULL << 8) | (2ULL << 4);	/* ID_AA64ISAR0_EL1 */
 	*ksys_reg(KSYS_ENC(3, 0, 0, 7, 0)) = 5 | (2ULL << 4) | (1ULL << 20) | (0xFULL << 24);	/* ID_AA64MMFR0_EL1 */
+	/* what a loader has set before the kernel, and what the VM runs with (kuser.c): programs see these in the registry */
+	*ksys_reg(KSYS_ENC(3, 0, 1, 0, 0)) = 0x1005;	/* SCTLR_EL1: MMU and caches on */
+	*ksys_reg(KSYS_ENC(3, 0, 10, 2, 0)) = 0x444400FF444400FFULL;	/* MAIR_EL1: ARM64_NT_MAIR_VALUE, kuser.c's NT_MAIR */
+	*ksys_reg(KSYS_ENC(3, 0, 0, 5, 0)) = 0x00100106ULL;	/* ID_AA64DFR0_EL1: Armv8 debug, 2 breakpoints and watchpoints */
+	ksys_caches();
 	static liberoxs_boot boot;
 	boot.Version = 9;
 	ktime_zone_get(&boot.Zone);
