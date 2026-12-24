@@ -398,3 +398,16 @@ nothing gets to the window.
 their setting names the software driver `softgpud3d.dll`, which is built for Arm only.
 
 **What we do.** Nothing yet (`gpu.md`).
+
+## LiberNT: aborting a service exception on a frame with no service header (24 Dec 2026)
+
+`KiAbortServiceException` (`ntos/include/internal/arm64/ke.h`) decides by the exception frame's address whether to
+detach a service context, and that is also the address used when nothing was attached. Then it writes through a null
+pointer. Seen with `NtRaiseException` given a record it refuses, on liberoxs; plain LiberNT in QEMU passed the test.
+Worked around in patch 0058. Not reported.
+
+## LiberNT: commit granted for pictures that cannot be written out (24 Dec 2026)
+
+A win32k section view larger than memory is granted by growing the page file, and drawing on it then stops Windows
+with an unresolved kernel page fault. Seen on liberoxs; that plain LiberNT with a large disk does the same is our
+guess, not tried. Worked around in patch 0059. Not reported.

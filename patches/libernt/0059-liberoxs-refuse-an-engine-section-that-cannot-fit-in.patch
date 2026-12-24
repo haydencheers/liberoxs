@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Thu, 24 Dec 2026 21:35:24 +1100
+Subject: [PATCH] liberoxs: refuse an engine section that cannot fit in memory
+
+Commit is granted for one larger than memory, but the pages of these views are
+not written out, so drawing on it stops Windows (user32_apitest
+LayeredWindowAlpha, 30000 x 30000). Refuse above half of memory.
+---
+ subsystems/win/win32k/gdi/eng/mapping.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/subsystems/win/win32k/gdi/eng/mapping.c b/subsystems/win/win32k/gdi/eng/mapping.c
+index 9d58eaa0..0e140b26 100644
+--- a/subsystems/win/win32k/gdi/eng/mapping.c
++++ b/subsystems/win/win32k/gdi/eng/mapping.c
+@@ -294,6 +294,13 @@ EngAllocSectionMem(
+     if (cjSize == 0) return NULL;
+ 
+ #ifdef LIBEROXS
++    /* The pages of these views cannot be written out to the page file, though
++     * commit is granted as if they could: one larger than memory stops Windows
++     * when it is drawn on (user32_apitest LayeredWindowAlpha asks for 3.4 GiB).
++     * Refuse what cannot fit */
++    if (cjSize / PAGE_SIZE > SharedUserData->NumberOfPhysicalPages / 2)
++        return NULL;
++
+     /* whole 16 KiB groups: the liberoxs host can map a group into the kernel's
+      * view only when all four of its pages are there (see also below) */
+     if (cjSize <= MAXULONG - 4 * PAGE_SIZE)
