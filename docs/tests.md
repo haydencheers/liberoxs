@@ -1,5 +1,8 @@
 # LiberNT's tests on liberoxs
 
+**Now, on LiberNT `630b088994` (25 Dec 2026): 3,902 of 4,113 pass**, run once and the failures once more with File
+Explorer started. The tables below are the fuller look at the version before.
+
 Run 24 Dec 2026: every test of every `*_apitest.exe` (235 programs, 4,105 tests), then each failure again on plain LiberNT
 (the same source and tests, built without `LIBEROXS`) in QEMU on the same Mac.
 
@@ -73,6 +76,6 @@ there before will not find them now; they are under `C:\Windows\system32\config\
 
 ## How to run it again
 
-The runners are in `build/apt/` (not in the repository): `run.py` on liberoxs, `shell.py` again with a desktop,
-`q/qemu.py` on plain LiberNT. They need
-a build with `ENABLE_ROSTESTS=TRUE`; turn it off again afterwards.
+`tests/check.py quick` (a few minutes) or `full` (an hour more, with LiberNT's tests against
+`tests/libernt/baseline.tsv`); the latter needs a build with `ENABLE_ROSTESTS=TRUE`, which an update
+([updating.md](updating.md)) makes by itself.

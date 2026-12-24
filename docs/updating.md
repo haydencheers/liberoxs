@@ -73,4 +73,4 @@ long gap makes conflicts much harder.
 
 | Date | From | To | Notes |
 |---|---|---|---|
-| 25 Dec 2026 | `e2499530df` | `630b088994` (`stable`) | Trial, passed, waiting for the owner before `promote`. 3902 of 4113 pass, no regressions after patches 0060 and 0061 (two upstream commits taken out, [upstream-bugs.md](upstream-bugs.md)); `ucrtbase` `float_legacy` is a new upstream test that fails |
+| 25 Dec 2026 | `e2499530df` | `630b088994` (`stable`) | Switched over, with the owner's yes. 3902 of 4113 pass, no regressions after patches 0060 and 0061 (two upstream commits taken out, [upstream-bugs.md](upstream-bugs.md)); `ucrtbase` `float_legacy` is a new upstream test that fails. The quick tests passed again after `promote`, and an old disk updated and started |

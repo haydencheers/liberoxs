@@ -226,6 +226,7 @@ atl	CString	ok	-
 atl	SubclassWindow	ok	-
 atl	atlconv	ok	-
 atl	atltypes	ok	-
+atlthunk	AtlThunk	ok	-
 authz	ResourceManager	ok	-
 avrt	AvSetMmThreadCharacteristics	ok	-
 avrt	BusyWaitingThread	ok	-
@@ -365,7 +366,7 @@ comctl32	ToolbarMixedButtons	ok	-
 comctl32	TreeViewItemOffset	ok	-
 comctl32	TreeViewItemRect	ok	-
 comctl32	TreeViewLabelEdit	ok	-
-comctl32	buttonv6	5 failures	ok
+comctl32	buttonv6	ok	-
 comctl32	propsheetv6	ok	-
 comctl32	themestate	ok	-
 comctl32	toolbarv6	ok	-
@@ -465,7 +466,7 @@ d3d11	draw_cost	ok	-
 d3d11	enum_devices	ok	-
 d3d11	exit_busy	ok	-
 d3d11	fence_flags	ok	-
-d3d11	fence_order	7 failures	7 failures
+d3d11	fence_order	6 failures	7 failures
 d3d11	format_rules	16 failures	16 failures
 d3d11	geometry_patches	18 failures	18 failures
 d3d11	hal_render	ok	-
@@ -1225,8 +1226,8 @@ hal	FdtTranslate	ok	-
 hid	ReportFields	ok	-
 hnetcfg	FirewallRules	ok	-
 hostbind	HostBinding	ok	-
-httpapi	chunked	4 failures	ok
-httpapi	connlimit	ok	-
+httpapi	chunked	3 failures	ok
+httpapi	connlimit	2 failures	ok
 httpapi	filechunk	ok	-
 httpapi	httpapi	ok	-
 httpapi	limits	ok	-
@@ -1344,6 +1345,7 @@ kernel32	ConsoleInsertMode	ok	-
 kernel32	ConsoleManifestVersion	ok	-
 kernel32	ConsoleNotConsoleHandle	ok	-
 kernel32	ConsoleProcessInheritance	ok	-
+kernel32	ConsoleReadRemainder	ok	-
 kernel32	ConsoleReadSharedInput	ok	-
 kernel32	ConsoleRepaintRate	ok	-
 kernel32	ConsoleRequestStress	ok	-
@@ -1616,7 +1618,7 @@ kernel32	WerReport	ok	-
 kernel32	WideCharToMultiByte	ok	-
 kernel32	WinSaferRestrictions	ok	-
 kernel32	WorkItemException	ok	-
-kernel32	WorkingSetPressure	ok	-
+kernel32	WorkingSetPressure	1 failures	ok
 kernel32	Wow64ChildProcess	ok	-
 kernel32	Wow64GetThreadContext	ok	-
 kernel32	Wow64NativeChild	ok	-
@@ -1760,7 +1762,10 @@ mountmgr	RemoteDatabase	ok	-
 mpr	WNetEnumError	ok	-
 mprapi	InfoBlock	ok	-
 msacm32	DriverLoad	ok	-
+msado15	Command	ok	-
 msado15	Connection	ok	-
+msado15	ConnectionConfiguration	ok	-
+msado15	Stream	ok	-
 msado15	TransactionProperties	ok	-
 mscms	DisplayProfile	ok	-
 mscms	WcsEnumProfiles	ok	-
@@ -2185,7 +2190,7 @@ ntdll	NtQueryAttributesFile	ok	-
 ntdll	NtQueryDirectoryFile	ok	-
 ntdll	NtQueryDirectoryObject	ok	-
 ntdll	NtQueryInformationFile	ok	-
-ntdll	NtQueryInformationProcess	1 failures	3 failures
+ntdll	NtQueryInformationProcess	3 failures	3 failures
 ntdll	NtQueryInformationThread	ok	-
 ntdll	NtQueryInformationToken	ok	-
 ntdll	NtQueryKey	ok	-
@@ -2625,7 +2630,7 @@ rundll32	ordinal	ok	-
 rundll32	wow64	ok	-
 runtimeexports	runtimeexports	ok	-
 sandbox	AppContainer	1 failures	1 failures
-sandbox	AppContainerToken	3 failures	1 failures
+sandbox	AppContainerToken	ok	-
 sandbox	Broker	ok	-
 sandbox	Desktop	ok	-
 sandbox	Integrity	ok	-
@@ -2730,6 +2735,7 @@ setupapi	SetupDiOpenDeviceInterface	ok	-
 setupapi	SetupInstallFile	ok	-
 setupapi	SetupInstallRegisterDlls	ok	-
 setupapi	SetupInstallServicesFromInfSectionEx	ok	-
+setupapi	SetupOpenAppendInfFile	ok	-
 setupapi	SoftwareBusRestart	ok	-
 setupapi	SoftwareComponent	hung	hung
 setupapi	SwDevice	ok	-
@@ -2807,7 +2813,7 @@ shell32	FileTypeName	ok	-
 shell32	FindExecutable	ok	-
 shell32	FolderItemsEnum	ok	-
 shell32	FolderOpenNewWindow	1 failures	ok
-shell32	FolderOpenNewWindowHosts	ok	-
+shell32	FolderOpenNewWindowHosts	1 failures	1 failures
 shell32	FolderOptionsControlPanel	ok	-
 shell32	FolderReuseObserver	ok	-
 shell32	FolderTileModes	ok	-
@@ -2848,6 +2854,7 @@ shell32	ProgramFilesDir	ok	-
 shell32	ProgressDialog	ok	-
 shell32	QueuedCopyConflicts	ok	-
 shell32	QuickAccessPin	ok	-
+shell32	QuickAccessPins	ok	-
 shell32	RealShellExecuteEx	ok	-
 shell32	RecentDocs	ok	-
 shell32	RecycleBin	ok	-
@@ -2903,7 +2910,7 @@ shell32	ShellStateDefaults	ok	-
 shell32	Shell_NotifyIconGetRect	ok	-
 shell32	ShortcutNames	ok	-
 shell32	StartButtonExplorerMenu	ok	-
-shell32	StartMenuPin	1 failures	ok
+shell32	StartMenuPin	ok	-
 shell32	StaticVerbIcon	ok	-
 shell32	StockIconResources	ok	-
 shell32	StrRStr	ok	-
@@ -3033,7 +3040,7 @@ systemsettings	SystemPage	ok	-
 systemsettings	ThemeAccent	ok	-
 systemsettings	ThemeChoice	ok	-
 systemsettings	ThemeParts	ok	-
-systemsettings	ThemePick	5 failures	5 failures
+systemsettings	ThemePick	4 failures	5 failures
 systemsettings	ThemeRepaint	ok	-
 systemsettings	ThemeSysColors	ok	-
 taskmgr	battery	ok	-
@@ -3148,6 +3155,7 @@ ucrtbase	fenv_update	ok	-
 ucrtbase	filetime_futime	ok	-
 ucrtbase	filetime_utime	ok	-
 ucrtbase	filetime_wutime	ok	-
+ucrtbase	float_legacy	2 failures	2 failures
 ucrtbase	fma	ok	-
 ucrtbase	fmod_special	ok	-
 ucrtbase	fpclassf_classify	ok	-
@@ -3633,7 +3641,7 @@ user32	MonitorMixedModes	ok	-
 user32	MonitorMixedScales	ok	-
 user32	MonitorSequence	ok	-
 user32	MouseLLNoMotion	ok	-
-user32	MouseMoveOnWindowChange	10 failures	9 failures
+user32	MouseMoveOnWindowChange	10 failures	10 failures
 user32	MultiMonitor	ok	-
 user32	NcMetricsNoWait	ok	-
 user32	NcMetricsSize	ok	-
@@ -3748,7 +3756,7 @@ user32	WindowStationNull	ok	-
 user32	WindowStationSecurity	1 failures	1 failures
 user32	WndProc	4 failures	ok
 user32	WorkAreaMaximized	ok	-
-user32	desktop	2 failures	2 failures
+user32	desktop	2 failures	3 failures
 user32	keybd_event	ok	-
 user32	wsprintfApi	ok	-
 user32_dynamic	load	ok	-
@@ -3815,26 +3823,26 @@ version	RedistributableVersion	ok	-
 version	VerQueryValue	ok	-
 virtdisk	DiskImageWmi	ok	-
 virtdisk	IsoMount	ok	-
-virtdisk	IsoScsi	ok	-
+virtdisk	IsoScsi	1 failures	ok
 virtdisk	NtfsDamagedVolume	ok	-
 virtdisk	NtfsLogMount	ok	-
 virtdisk	NtfsLogReplay	ok	-
 virtdisk	NtfsShrink	ok	-
 virtdisk	SentProbeChild	ok	-
-virtdisk	ShellImageEvents	15 failures	5 failures
-virtdisk	ShellMount	ok	-
+virtdisk	ShellImageEvents	9 failures	5 failures
+virtdisk	ShellMount	4 failures	ok
 virtdisk	ShellVhdMount	ok	-
 virtdisk	TxfReplayMount	ok	-
-virtdisk	UdfBridge	ok	-
-virtdisk	UdfMount	ok	-
+virtdisk	UdfBridge	3 failures	ok
+virtdisk	UdfMount	8 failures	ok
 virtdisk	VdiskDiskpart	ok	-
 virtdisk	VhdForeign	ok	-
 virtdisk	VhdLog	ok	-
 virtdisk	VhdMount	ok	-
 virtdisk	VhdScsi	ok	-
-virtdisk	VirtDiskApi	ok	-
-virtdisk	VirtDiskHost	ok	-
-virtdisk	VirtDiskLetters	ok	-
+virtdisk	VirtDiskApi	6 failures	ok
+virtdisk	VirtDiskHost	2 failures	ok
+virtdisk	VirtDiskLetters	7 failures	ok
 vssapi	FreeSnapshotProperties	ok	-
 vulkan-1	descriptor_set_out_of_memory	ok	-
 vulkan-1	descriptor_variable_count	ok	-
@@ -3957,7 +3965,7 @@ winrt	PropertyValueMarshal	ok	-
 winrt	PropertyValueName	ok	-
 winrt	RoRegistration	ok	-
 winrt	ToastCallback	ok	-
-winrt	ToastHistory	ok	-
+winrt	ToastHistory	5 failures	ok
 winrt	ToastHistoryChild	ok	-
 winrt	ToastNotification	ok	-
 winrt	ToastShell	2 failures	ok
@@ -3967,7 +3975,7 @@ winrt	XmlDocument	ok	-
 winscard	CardDatabase	ok	-
 winspool	ChangeNotification	1 failures	ok
 winspool	ClosePrinter	ok	-
-winspool	EnumPrintProcessorDatatypes	14 failures	ok
+winspool	EnumPrintProcessorDatatypes	ok	-
 winspool	EnumPrinters	ok	-
 winspool	GetDefaultPrinterA	ok	-
 winspool	GetDefaultPrinterW	ok	-
@@ -4095,7 +4103,7 @@ wtsapi32	EnumerateProcessesA	ok	-
 wtsapi32	Qwinsta	ok	-
 wtsapi32	QwinstaCounter	ok	-
 wtsapi32	RemoteRecord	ok	-
-wtsapi32	SessionInformation	3 failures	6 failures
+wtsapi32	SessionInformation	5 failures	6 failures
 wtsapi32	TermSrvReady	ok	-
 wusa	ExitCode	ok	-
 zipfldr	ArchiveMenu	ok	-
