@@ -12,7 +12,8 @@ moves the pin and puts the patches on again, in a second checkout
   there goes into [upstream-bugs.md](upstream-bugs.md) and the owner is told.
 - A download other than LiberNT's source with `git` needs the owner's yes first.
   The build reuses the archives of the last build; a new version of one is a
-  download (`look` shows changes under `submodules/`).
+  download (`look` shows changes under `submodules/`). After a build,
+  `grep -c Downloading build/sync/build.log` should be 0.
 - No disk of Windows is touched. The owner runs `tools/liberoxs --update`.
 - liberoxs has stopped the whole Mac before (upstream-bugs.md, entries 1 and 2):
   ask the owner to save their work before testing, and do not leave a change to
