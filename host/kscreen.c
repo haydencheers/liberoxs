@@ -828,6 +828,7 @@ static void *scripter(void *arg)
 		double secs;
 		if (sscanf(c, "wait %lf", &secs) == 1) usleep((useconds_t)(secs * 1e6));
 		else if (!strncmp(c, "until ", 6)) while (access(c + 6, F_OK)) usleep(50000);
+		else if (!strcmp(c, "logon")) while (!kagent_here()) usleep(100000);	/* its user is on the desktop */
 		else if (sscanf(c, "drag %d %d %d %d", &x, &y, &x2, &y2) == 4) {
 			mouse_at(x, y, 0); usleep(50000); mouse_at(x, y, 0x0001); usleep(50000);
 			for (int i = 1; i <= 20; i++) { mouse_at(x + (x2 - x) * i / 20, y + (y2 - y) * i / 20, 0); usleep(20000); }

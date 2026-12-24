@@ -99,7 +99,7 @@ plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, 1 f
 		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" $s "$m" "$(du -k "$d" | cut -f1 | tr -d ' ')" "$(used "$d")" $c "$d" "$(setting "$d" cpus 2)" "$(setting "$d" memory 2048)" $g
 	done
 }
-env=default now= sets= action= from= pwsh= desktop= code= publishing=	# not what the shell has under these names
+env=default now= sets= action= from= pwsh= desktop= code= publishing= new=	# not what the shell has under these names
 while :; do
 	case $1 in
 	--env) disk=$(disk_of "$2") || { code=2; fail "--env needs a name of letters, digits, '.', '-' and '_'"; }
@@ -184,7 +184,7 @@ case $action in
 --compact) exec "$here/tools/compact/compact.sh" "$disk" ;;
 --fresh)
 	running "$disk" && fail "Windows is running from $shown; close it first"
-	rm -f "$disk" "$disk.pwsh" "$disk.built" "$disk.programs" "$disk.pin" ;;
+	rm -f "$disk" "$disk.setup.log" "$disk.pwsh" "$disk.built" "$disk.programs" "$disk.pin" ;;
 esac
 if [ -n "$from" ]; then
 	[ ! -e "$disk" ] || fail "$env exists already; --from only makes a new one"
@@ -202,6 +202,7 @@ if [ ! -f "$disk" ]; then
 	image_state > "$disk.built"
 	echo "$pin" > "$disk.pin"
 	echo "liberoxs: a new disk, $shown, from the built image" >&2
+	new=1
 elif [ "$(pin_of "$disk")" != "$pin" ] && [ "$action" != --new ]; then
 	fail "Windows on $shown is from an older LiberNT and would not start: tools/liberoxs $( [ "$env" = default ] || echo "--env $env ")--update first (programs and files stay)"
 elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)" ]; then
@@ -217,6 +218,15 @@ fi
 : "${LIBEROXS_PUBLISH:=$(sed -n 's/^publish=//p' "$disk.settings" 2>/dev/null | tail -1)}"
 export LIBEROXS_PUBLISH
 export LIBEROXS_CPUS LIBEROXS_RAM
+# Windows makes its user at its first desktop. Before a new disk's first program that has to
+# have happened, or the program runs as SYSTEM: so it is done here, without a window
+if [ -n "$new" ] && ! { [ -n "$desktop" ] && [ $# -eq 0 ] && [ "$action" != --new ]; }; then
+	echo "liberoxs: Windows is setting itself up, this once" >&2
+	env -u LIBEROXS_RUN -u LIBEROXS_SHARE LIBEROXS_GUI=headless LIBEROXS_SCRIPT='logon; wait 5; close' LIBEROXS_NOJOIN=1 \
+		LIBEROXS_SOUND=none LIBEROXS_CLIPBOARD=0 LIBEROXS_PUBLISH= LIBEROXS_LOG=0 LIBEROXS_TIMEOUT=300 \
+		LIBEROXS_DISK="$disk" LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" </dev/null >/dev/null 2>"$disk.setup.log" &&
+		rm -f "$disk.setup.log" || echo "liberoxs: that did not finish (see $disk.setup.log); open the desktop once (--desktop)" >&2
+fi
 [ "$action" != --new ] || exit 0
 pwshdir='%SystemDrive%\Program Files\PowerShell\7'
 if [ -n "$pwsh" ]; then
