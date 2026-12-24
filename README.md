@@ -57,6 +57,8 @@ system drive](docs/first-desktop.png)
   written in place.
 - PowerShell 7 and .NET run (`--pwsh`), typed into in your terminal, line
   editor included. PowerShell is downloaded separately.
+- Graphics on the Mac's GPU: Vulkan and OpenGL 2.1, for Arm and Intel
+  programs. The game 0 A.D. plays ([docs/gpu.md](docs/gpu.md)).
 - Networking: Windows is a computer behind a router (libslirp), reaching
   the internet through the Mac's own connections, so the Mac's VPN and DNS
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
@@ -75,12 +77,11 @@ system drive](docs/first-desktop.png)
 ## What doesn't (yet)
 
 - Intel (x64 and x86) Windows programs, beyond a few: Python 3.15 (with a
-  window), Java 21 and the Go compiler run (x64). They compute at close to full
+  window), Java 21, the Go compiler and the game 0 A.D. run (x64). They compute at close to full
   speed; a tiny one starts in 0.05 s (x64) or 0.11–0.14 s (x86). No real x86 (32-bit) software has been tried.
 - Without a desktop, terminals and `--window` run as Windows' user, but as SYSTEM when that user has a password
   (`--login` asks for it, in terminals only) and before the desktop's first start.
-- Each Windows program's windows as Mac windows of their own: the desktop is
-  one Mac window.
+- Direct3D on the Mac's GPU; OpenGL beyond 2.1.
 - A rare hang during start-up was found and fixed on 22 Dec 2026. Too few runs
   have happened since to call it gone.
 

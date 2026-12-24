@@ -346,3 +346,30 @@ moved by as much, as if they were inside a window that was dragged. They should 
 that is only slower; with a Mac window for each program it was not to be seen at all.
 
 **What we do.** The driver takes up to 128 x 128 (patch 0055).
+
+## LiberNT: a device's signal can be dropped when the processor is busy
+
+**Project:** LiberNT (`ntos/hal/armcommon/halarm64.c`, `HalBeginSystemInterrupt`). **Found:** 24 Dec 2026, by a graphics test that waited forever in two of three runs.
+**Confirmed upstream:** by reading only; it needs an interrupt controller that is not Arm's usual one, such as ours.
+
+**What goes wrong.** A signal that comes while more important work runs is put off. For some devices LiberNT does not note it, trusting the device to keep
+signalling. Ours signals once, so it was lost.
+
+**What we do.** Such a signal is always noted and delivered later (patch 0056).
+
+## LiberNT: OpenGL on Vulkan never shows its picture
+
+**Project:** LiberNT (its build of Mesa's `wgl`, `dll/opengl/mesa_gallium`). **Found:** 24 Dec 2026. **Confirmed upstream:** by reading its build files.
+
+**What goes wrong.** The part that connects OpenGL to windows is built without being told that Zink is there, so with Zink it draws, but
+nothing gets to the window.
+
+**What we do.** Our own build of the same source has the setting (`gpu/venus/venus.cmake`).
+
+## LiberNT: a library that newer Intel programs need is not on the Arm image
+
+**Project:** LiberNT (`vcruntime140_1.dll`). **Found:** 24 Dec 2026, by 0 A.D. **Confirmed upstream:** by reading its build files.
+
+**What goes wrong.** It is built for Intel Windows only, but Intel programs on Arm Windows need it too. They end with "VCRUNTIME140_1.dll was not found".
+
+**What we do.** The Intel one is put on the image (patch 0056).

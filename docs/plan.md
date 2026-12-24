@@ -825,7 +825,7 @@ Hayden's test case: 0 A.D. (free; release 28, 64-bit Intel installer, 1.54 GB; W
 **What programs get today** [V, a small test program for each of Arm, x64 and x86]: OpenGL 1.1, drawn by the processor (300 triangles in a 640x480 window:
 86, 70 and 16 frames a second). `vulkan-1.dll` is there, with no driver behind it. So 0 A.D. cannot start its graphics: 6.4 is needed.
 
-**The way** [I, not tried], after linoxs (`docs/gpu.md` there), whose GPU work is done:
+**The way**, after linoxs (`docs/gpu.md` there), whose GPU work is done:
 
 1. *Windows' side:* Mesa's Venus as a Vulkan driver DLL. LiberNT's Mesa tree (`submodules/mesa`, 26.2.2) has its source and already builds other
    Vulkan drivers and Zink for Windows. Venus reaches the outside through one file (`vn_renderer.h`); ours would call a small driver of our own.
@@ -835,7 +835,7 @@ Hayden's test case: 0 A.D. (free; release 28, 64-bit Intel installer, 1.54 GB; W
 4. *Windows on screen:* a finished picture goes to the window's picture slot, by a copy at first.
 5. *Then OpenGL* by Zink on it (linoxs: 2.1 is what KosmicKrisp allows, 3.3 with a trick), and Direct3D later.
 
-First test: `vkcube`-like triangle from an Arm program, then x64, then the game.
+Done the same day, in this way [V]: `gpu.md`. 0 A.D. plays a match on the Mac's GPU.
 
 ### 24 Dec 2026: environments by name
 
@@ -935,7 +935,7 @@ and mouse input, and redraw correctly.
 | 6.2 | Keyboard and mouse from macOS into the Windows input queue | Claude | 6.1 | first version 22 Dec 2026: lxview sends keys (as PC scan codes, US positions; Command and Control both Ctrl, Option Alt) and the mouse (absolute) over its socket; the kernel's input driver (overlay `lxinput.c`, patch 0018) announces a keyboard and a mouse the way win32k finds them (device interfaces) and polls the host every 8 ms (`brk #0x5eca`). Typing [V] (`LIBEROXS_TYPE=text` types into Windows, `docs/first-typing.png`); the mouse to be tried by hand |
 | 6.2a | The whole desktop | Claude | 6.2 | first version 22 Dec 2026: `tools/liberoxs --desktop` starts explorer.exe in the Mac window: desktop icons, taskbar and clock; double-clicking This PC opens File Explorer, double-clicking the drive opens it, and a window dragged by its title bar redraws the desktop behind it (`docs/first-desktop.png`) [V, headless, by `LIBEROXS_SCRIPT`]. `--window PROGRAM` for one program in the window. Differs from LiberNT in QEMU: no wallpaper, File Explorer light with a dark column header and status bar (QEMU: all dark), a list instead of tiles; very likely because liberoxs runs explorer as SYSTEM without a user profile or logon, not drawing faults [I: not yet proved] |
 | 6.3 | One window first; each Windows top-level window as its own macOS window later | Claude, owner decides | 6.2 | trial works [V] 24 Dec 2026: `tools/liberoxs --app notepad` (`architecture.md`, "A Mac window for each of Windows'"). Each program is a Mac app with its own name and icon [V]: Notepad, Paint, Task Manager, Firefox (video plays, 0 errors; its app takes 33% of a processor, one large window 55%). Each window has a picture of its own, whole when covered, also see-through and shaped ones [V]. The keyboard follows between programs, both ways [V]; real clicks and Cmd-Tab are for the owner to try. To do: Mac title bars or not (owner). All of the Mac's screens [V, two of 5K]. A program's icon can stay in the Dock and starts it, and Windows if need be: 1 to 2 s [V] |
-| 6.4 | GPU acceleration: Vulkan first, by Venus and a renderer on the Mac, as linoxs; then OpenGL and Direct3D on it | Claude | 6.3 | next (see "24 Dec 2026: a game, and what it needs") |
+| 6.4 | GPU acceleration: Vulkan first, by Venus and a renderer on the Mac, as linoxs; then OpenGL and Direct3D on it | Claude | 6.3 | Vulkan 1.3 and OpenGL 2.1 done [V], 0 A.D. plays (`gpu.md`); Direct3D open |
 
 ## R5: x64 programs (after R6)
 

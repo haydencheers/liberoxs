@@ -1,0 +1,5 @@
+; liberoxs: the Vulkan driver on the Mac's GPU (docs/gpu.md)
+
+[AddReg]
+HKLM,"SOFTWARE\Khronos\Vulkan\Drivers","%SystemRoot%\System32\liberoxs_icd.json",0x00010001,0
+HKLM,"SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers","%SystemRoot%\System32\liberoxs_icd.json",0x00010001,0

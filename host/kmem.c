@@ -38,6 +38,16 @@ void *km_init(uint64_t first_page, uint64_t pages)
 	return ram;
 }
 
+static uint64_t window_first, window_pages;	/* memory shared with the GPU: a program's pages can be there */
+void *km_window(uint64_t page, uint64_t pages, int fd)
+{
+	void *at = mmap(km_va(page), pages << 12, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+	if (at == MAP_FAILED) return NULL;
+	window_first = page;
+	window_pages = pages;
+	return at;
+}
+
 int km_back_with_file(uint64_t page, uint64_t pages, int fd, uint64_t offset)
 {
 	void *at = mmap(km_va(page), pages << 12, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, (off_t)offset);
@@ -259,7 +269,7 @@ static uint64_t *top_entry(uint64_t va)	/* in the table in use now */
 	uint64_t t = ttbr_root(va);
 	return is_ram(t) ? &table(t)[top(va)] : NULL;
 }
-static int is_ram(uint64_t page) { return page >= ram_first && page < ram_first + ram_pages; }
+static int is_ram(uint64_t page) { return (page >= ram_first && page < ram_first + ram_pages) || page - window_first < window_pages; }
 
 /* the leaf entry for va in the kernel's tables; NULL if there is none */
 static uint64_t *walk(uint64_t va, uint64_t *pa)

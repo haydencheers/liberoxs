@@ -176,6 +176,23 @@ static int tidy(void)
 	return left;
 }
 
+/* what new files need in the registry, which the update otherwise leaves alone: the Vulkan driver (docs/gpu.md) */
+static void settings(const WCHAR *target)
+{
+	static const WCHAR *const keys[] = { L"SOFTWARE\\Khronos\\Vulkan\\Drivers", L"SOFTWARE\\WOW6432Node\\Khronos\\Vulkan\\Drivers" };
+	const WCHAR *driver = L"%SystemRoot%\\System32\\liberoxs_icd.json";
+	WCHAR file[MAXP];
+	swprintf(file, MAXP, L"%ls\\Windows\\System32\\liberoxs_icd.json", target);
+	if (GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES) return;
+	for (int i = 0; i < 2; i++) {
+		DWORD on = 0;
+		HKEY k;
+		LONG e = RegCreateKeyExW(HKEY_LOCAL_MACHINE, keys[i], 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL);
+		if (!e) { e = RegSetValueExW(k, driver, 0, REG_DWORD, (BYTE *)&on, sizeof on); RegCloseKey(k); }
+		if (e) tell("update: the graphics driver cannot be registered (%ld)", e);	/* programs then draw in software */
+	}
+}
+
 int wmain(int argc, WCHAR **argv)
 {
 	int check = argc > 3 && !wcscmp(argv[3], L"/check"), total = 0, done = 0, changed = 0, shown = -1;
@@ -222,6 +239,6 @@ int wmain(int argc, WCHAR **argv)
 		if (left) { tell("update: %d old files cannot be deleted", left); return 1; }
 		RemoveDirectoryW(old_dir);
 		tell("UPDATE CHECKED %d files", total);
-	} else tell("UPDATE DONE %d of %d files replaced, %d old ones in use until the restart", changed, total, left);
+	} else settings(argv[2]), tell("UPDATE DONE %d of %d files replaced, %d old ones in use until the restart", changed, total, left);
 	return 0;
 }

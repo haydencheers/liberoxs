@@ -14,6 +14,8 @@
 #include "kterm.h"
 #include "knet.h"
 #include "ksound.h"
+#include "ksmbios.h"
+#include "kgpu.h"
 #include "kdisk.h"
 #include "kntfs.h"
 #include "kscreen.h"
@@ -75,6 +77,7 @@ typedef struct {
 	uint32_t ScreenWidth, ScreenHeight;	/* 32-bit pixels, rows of ScreenWidth */
 	ktime_zone Zone;	/* the Mac's time zone */
 	uint32_t DiskSignature, DiskCheckSum;	/* the real disk (kdisk.c), as a loader tells the kernel which one it started from; 0, 0: none */
+	uint64_t SmbiosPage;	/* the firmware's table about the computer (ksmbios.c) */
 } liberoxs_boot;
 
 /* an import no module has: a trap that names it when called (only the kernel's, by index) */
@@ -891,6 +894,7 @@ static void report(void)
 		km_stats.mirrored, km_stats.flips, km_stats.copies, km_stats.unmirrored, km_stats.switches, km_stats.dirtied, km_stats.tlbi, kemul_stats.done, kemul_stats.unknown,
 		ktrap_stats.delivered, ktrap_stats.resumed);
 	ksound_report();
+	kgpu_report();
 	kdisk_report();
 	if (knet_stats.sent || knet_stats.received)
 		fprintf(stderr, "net: %llu frames sent, %llu received, %llu dropped (queue full), %llu empty polls\n",
@@ -1057,6 +1061,7 @@ int main(int argc, char **argv)
 	/* accesses that look their page up themselves: with programs' memory not mapped here, or to compare */
 	kfast_off = getenv("LIBEROXS_FAST") ? !atoi(getenv("LIBEROXS_FAST")) : !getenv("LIBEROXS_NOUSERMIRROR");
 	void *ram = km_init(RAM_FIRST_PAGE, RAM_BYTES / 4096);
+	uint64_t gpu_bytes = kgpu_init(RAM_FIRST_PAGE + RAM_BYTES / 4096);	/* the Mac's GPU, for programs */
 	if (real_disk) {
 		if (!keep) {
 			close(disk_fd);
@@ -1160,6 +1165,9 @@ int main(int argc, char **argv)
 	/* KUSER_SHARED_DATA: one page in RAM, mapped in the boot tables like a loader
 	 * would; with the three pages after it, so that macOS can mirror the 16 KiB */
 	uint64_t shared = km_take(4, 4, KM_DATA);
+
+	boot.SmbiosPage = km_take(1, 1, KM_DATA);
+	ksmbios_fill(km_va(boot.SmbiosPage), boot.SmbiosPage << 12, kcpu_count, RAM_BYTES);
 
 	/* LIBEROXS_GUI: a framebuffer in RAM, described to the kernel as the
 	 * firmware's (UEFI GOP); LiberNT's Basic Display driver draws into it
@@ -1325,8 +1333,9 @@ int main(int argc, char **argv)
 	kx_targets.irq_load_debug = sym("KiArm64LoadIrqUserDebugState");
 	kuser_verbose = getenv("LIBEROXS_VERBOSE") != NULL;
 	km_explain = ktrap_verbose;
-	if (strcmp(getenv("LIBEROXS_VM") ? getenv("LIBEROXS_VM") : "", "none"))
-		kuser_init(kfast_off ? ram : (void *)(KM_PHYS_MAP + (RAM_FIRST_PAGE << 12)), RAM_FIRST_PAGE << 12, RAM_BYTES);
+	if (strcmp(getenv("LIBEROXS_VM") ? getenv("LIBEROXS_VM") : "", "none") &&
+	    kuser_init(kfast_off ? ram : (void *)(KM_PHYS_MAP + (RAM_FIRST_PAGE << 12)), RAM_FIRST_PAGE << 12, RAM_BYTES) && gpu_bytes)
+		kuser_map(km_va(KGPU_PAGE), KGPU_PAGE << 12, gpu_bytes);
 	void (*start)(liberoxs_boot *) = (void *)sym("LiberoxsStartKernel");
 	atexit(report);
 	start(&boot);

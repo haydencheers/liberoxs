@@ -107,6 +107,7 @@ typedef struct _LIBEROXS_BOOT
     } Zone;
     ULONG DiskSignature;    /* of the hard disk Windows is on (lxdisk), and what makes its first sector add up to 0 */
     ULONG DiskCheckSum;
+    ULONG64 SmbiosPage;    /* the physical page with the firmware's table about the computer (ksmbios.c) */
 } LIBEROXS_BOOT, *PLIBEROXS_BOOT;
 
 enum { LIBEROXS_RAM_FREE, LIBEROXS_RAM_CODE, LIBEROXS_RAM_DATA, LIBEROXS_RAM_NLS, LIBEROXS_RAM_REGISTRY,
@@ -280,7 +281,13 @@ static ULONG LiberoxsIcAcknowledge(VOID)
 }
 static VOID LiberoxsIcEnd(_In_ ULONG IntId) { UNREFERENCED_PARAMETER(IntId); }
 static volatile LONG *LiberoxsIcEnabledWord(_In_ ULONG IntId) { return IntId < 32 ? &LiberoxsOwnEnabled[KeGetCurrentProcessorNumber()] : &LiberoxsEnabled[IntId / 32]; }
-static VOID LiberoxsIcEnable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) InterlockedOr(LiberoxsIcEnabledWord(IntId), (LONG)(1UL << (IntId % 32))); }
+static VOID LiberoxsIcEnable(_In_ ULONG IntId)
+{
+    if (IntId >= LIBEROXS_INTIDS) return;
+    InterlockedOr(LiberoxsIcEnabledWord(IntId), (LONG)(1UL << (IntId % 32)));
+    /* one that the HAL could not take and has put back (HalBeginSystemInterrupt) */
+    if (IntId >= 32 && (LiberoxsPending[IntId / 32] & (LONG)(1UL << (IntId % 32)))) LX_WRITE(LX_SLOT_CPU, LX_CPU_WAITING, 1);
+}
 static VOID LiberoxsIcDisable(_In_ ULONG IntId) { if (IntId < LIBEROXS_INTIDS) InterlockedAnd(LiberoxsIcEnabledWord(IntId), ~(LONG)(1UL << (IntId % 32))); }
 static VOID LiberoxsIcSetPriority(_In_ ULONG IntId, _In_ ULONG Priority) { if (IntId < LIBEROXS_INTIDS) LiberoxsPriority[IntId] = (UCHAR)Priority; }
 static VOID LiberoxsIcSetTrigger(_In_ ULONG IntId, _In_ BOOLEAN Edge) { UNREFERENCED_PARAMETER(IntId); UNREFERENCED_PARAMETER(Edge); }
@@ -685,6 +692,7 @@ LiberoxsStartKernel(_In_ PLIBEROXS_BOOT Boot)
         Fb->BlueMask = 0x000000FF;
         Fb->Dpi = LOADER_PARAMETER_FRAMEBUFFER_DPI_DEFAULT;
     }
+    if (Boot->SmbiosPage) LiberoxsLoaderExtension.SMBiosEPSHeader = (PVOID)(ULONG_PTR)(Boot->SmbiosPage * PAGE_SIZE);
     Lpb->Extension = &LiberoxsLoaderExtension;
 
     Lpb->u.Arm64.PcrPage = (ULONG_PTR)LiberoxsPcrPage;

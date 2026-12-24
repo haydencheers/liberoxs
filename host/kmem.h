@@ -41,6 +41,8 @@ typedef struct { uint32_t type; uint32_t reserved; uint64_t base_page, page_coun
 /* map RAM (first_page, pages) at KSEG0 and the physical map */
 void *km_init(uint64_t first_page, uint64_t pages);
 /* take pages from the start of free RAM (aligned to 16 KiB); returns the physical page */
+/* the shared memory fd as `pages` pages of the machine from `page` on, beside RAM (kgpu.c); NULL if it does not work */
+void *km_window(uint64_t page, uint64_t pages, int fd);
 uint64_t km_take(uint64_t pages, uint64_t align_pages, uint32_t type);
 static inline void *km_va(uint64_t page) { return (void *)(KM_KSEG0_BASE + (page << 12)); }
 /* build the boot tables: KSEG0 over all RAM, the physical map in 2 MiB blocks,

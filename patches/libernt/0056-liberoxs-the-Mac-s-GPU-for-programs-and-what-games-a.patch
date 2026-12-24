@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Thu, 24 Dec 2026 15:15:43 +1100
+Subject: [PATCH] liberoxs: the Mac's GPU for programs, and what games ask of a
+ PC
+
+---
+ dll/opengl/CMakeLists.txt           |  3 +++
+ ntos/ex/exfirmware.c                | 37 +++++++++++++++++++++++++++++
+ ntos/hal/armcommon/gic/gic_common.c |  8 +++++++
+ ntos/hal/armcommon/halarm64.c       |  8 ++++++-
+ ntos/io/iomgr/ioinit.c              |  3 +++
+ ntos/ke/arm64/kiinit.c              | 23 ++++++++++++++++++
+ ntos/ntos.cmake                     |  1 +
+ sdk/cmake/fex_amd64.cmake           | 12 +++++++++-
+ 8 files changed, 93 insertions(+), 2 deletions(-)
+
+diff --git a/dll/opengl/CMakeLists.txt b/dll/opengl/CMakeLists.txt
+index 450509d0..2a213123 100644
+--- a/dll/opengl/CMakeLists.txt
++++ b/dll/opengl/CMakeLists.txt
+@@ -17,3 +17,6 @@ endif()
+ if((ARCH STREQUAL "arm64") AND RPI5_SUPPORT)
+     add_subdirectory(rpi5vc4ogl)
+ endif()
++if(LIBEROXS)
++    add_subdirectory(lxgpu)
++endif()
+diff --git a/ntos/ex/exfirmware.c b/ntos/ex/exfirmware.c
+index 3ef69f48..39cbe67a 100644
+--- a/ntos/ex/exfirmware.c
++++ b/ntos/ex/exfirmware.c
+@@ -297,6 +297,22 @@ ExpCallAcpiTableInterface(
+     return Status;
+ }
+ 
++#ifdef LIBEROXS
++/* A macOS process has no ACPI, but every PC lists some tables and programs insist on it: one that is valid and
++ * describes nothing, an SSDT without a definition. The checksum is added when it is handed out. */
++static const DESCRIPTION_HEADER ExpLiberoxsTable =
++{
++    .Signature = 'TDSS',
++    .Length = sizeof(DESCRIPTION_HEADER),
++    .Revision = 2,
++    .OEMID = "LIBROX",
++    .OEMTableID = "NOTHING",
++    .OEMRevision = 1,
++    .CreatorID = "LXOS",
++    .CreatorRev = 1,
++};
++#endif
++
+ /* The identifier is the table's signature as it lies in memory, and the first of several with it is the one handed back */
+ static
+ NTSTATUS
+@@ -316,6 +332,20 @@ ExpGetAcpiTable(
+ 
+     *ReturnLength = 0;
+ 
++#ifdef LIBEROXS
++    if (TableId != ExpLiberoxsTable.Signature) return STATUS_NOT_FOUND;
++    *ReturnLength = sizeof(ExpLiberoxsTable);
++    if (Buffer == NULL || BufferLength < sizeof(ExpLiberoxsTable)) return STATUS_BUFFER_TOO_SMALL;
++    {
++        DESCRIPTION_HEADER Copy = ExpLiberoxsTable;
++        UCHAR Sum = 0;
++        for (Length = 0; Length < sizeof(Copy); Length++) Sum += ((PUCHAR)&Copy)[Length];
++        Copy.Checksum = (UCHAR)-Sum;
++        RtlCopyMemory(Buffer, &Copy, sizeof(Copy));
++    }
++    return STATUS_SUCCESS;
++#endif
++
+     RtlCopyMemory(Input.Signature, &TableId, sizeof(Input.Signature));
+     Input.Instance = 1;
+ 
+@@ -372,6 +402,13 @@ ExpEnumerateAcpiTables(
+ 
+     *ReturnLength = 0;
+ 
++#ifdef LIBEROXS
++    *ReturnLength = sizeof(ULONG);
++    if (Buffer == NULL || BufferLength < sizeof(ULONG)) return STATUS_BUFFER_TOO_SMALL;
++    RtlCopyMemory(Buffer, &ExpLiberoxsTable.Signature, sizeof(ULONG));
++    return STATUS_SUCCESS;
++#endif
++
+     for (;;)
+     {
+         Entries = ExAllocatePoolWithTag(PagedPool, Capacity * sizeof(*Entries), EXP_FIRMWARE_TAG);
+diff --git a/ntos/hal/armcommon/gic/gic_common.c b/ntos/hal/armcommon/gic/gic_common.c
+index b27c18fa..74e2226c 100644
+--- a/ntos/hal/armcommon/gic/gic_common.c
++++ b/ntos/hal/armcommon/gic/gic_common.c
+@@ -560,6 +560,14 @@ HalpArm64RependInterrupt(
+          */
+         if (IntId < 16)
+             HalpArm64SendSgiSelf(IntId);
++#ifdef LIBEROXS
++        else if (IntId >= 32)
++        {
++            /* pending again, for when the line is enabled (ntos/ke/arm64/liberoxs.c) */
++            extern VOID LiberoxsRaiseInterrupt(_In_ ULONG IntId);
++            LiberoxsRaiseInterrupt(IntId);
++        }
++#endif
+         return;
+     }
+ 
+diff --git a/ntos/hal/armcommon/halarm64.c b/ntos/hal/armcommon/halarm64.c
+index 5fae355e..da972a9c 100644
+--- a/ntos/hal/armcommon/halarm64.c
++++ b/ntos/hal/armcommon/halarm64.c
+@@ -3771,7 +3771,13 @@ HalBeginSystemInterrupt(
+             }
+             else if ((intid < HalpArm64DeviceIntIdLimit()) && (cpu < MAXIMUM_PROCESSORS))
+             {
+-                if (HalpArm64DeferInterrupt(cpu, intid, Irql))
++                BOOLEAN Again = HalpArm64DeferInterrupt(cpu, intid, Irql);
++
++#ifdef LIBEROXS
++                /* the host raises a line once for each event, whatever its trigger is said to be */
++                Again = Again || intid >= 32;
++#endif
++                if (Again)
+                     HalpArm64RependInterrupt(intid);
+             }
+             else if ((intid >= HAL_ARM64_LPI_BASE) && HalpGicItsEnabled && (cpu < MAXIMUM_PROCESSORS))
+diff --git a/ntos/io/iomgr/ioinit.c b/ntos/io/iomgr/ioinit.c
+index 32cc403c..c3c7f4a3 100644
+--- a/ntos/io/iomgr/ioinit.c
++++ b/ntos/io/iomgr/ioinit.c
+@@ -1074,6 +1074,9 @@ IoInitSystem(
+         /* the Mac window's keyboard and mouse, when there is a window (ntos/io/liberoxs/lxinput.c) */
+         extern VOID NTAPI LiberoxsInputInit(VOID);
+         LiberoxsInputInit();
++        /* programs' Vulkan driver to the Mac's GPU (ntos/io/liberoxs/lxgpu.c) */
++        extern VOID NTAPI LiberoxsGpuInit(VOID);
++        LiberoxsGpuInit();
+     }
+ #endif
+ 
+diff --git a/ntos/ke/arm64/kiinit.c b/ntos/ke/arm64/kiinit.c
+index 666995fa..433ab439 100644
+--- a/ntos/ke/arm64/kiinit.c
++++ b/ntos/ke/arm64/kiinit.c
+@@ -817,6 +817,29 @@ KiArm64SaveProcessorClock(_In_ ULONG ProcessorNumber)
+         CounterFrequency = 62500000ULL;
+     }
+ 
++#ifdef LIBEROXS
++    /* No cycle counter in a macOS process, but dependent additions take a cycle each: the best of a few short runs.
++     * Programs read ~MHz in the registry. KiArm64CpuClockHz stays 0: it promises PMCCNTR_EL0. */
++    if (KiProcessorBlock[ProcessorNumber] != NULL)
++    {
++        ULONG64 Start, Loops, Sum, Best = MAXULONG64;
++        ULONG Run;
++
++        for (Run = 0; Run < 8; Run++)
++        {
++            Loops = 20000;
++            Sum = 0;
++            Start = ARM64_READ_SYSREG(CNTVCT_EL0);
++            __asm__ volatile("1: add %0, %0, #1\n add %0, %0, #1\n add %0, %0, #1\n add %0, %0, #1\n add %0, %0, #1\n"
++                             "add %0, %0, #1\n add %0, %0, #1\n add %0, %0, #1\n subs %1, %1, #1\n b.ne 1b" :
++                             "+r"(Sum), "+r"(Loops) : : "cc");
++            Start = ARM64_READ_SYSREG(CNTVCT_EL0) - Start;
++            if (Start != 0) Best = min(Best, Start);
++        }
++        if (Best != MAXULONG64)
++            KiProcessorBlock[ProcessorNumber]->MHz = (ULONG)(20000ULL * 8 * CounterFrequency / Best / 1000000);
++    }
++#endif
+     CpuClock = KiArm64MeasureCpuClockHz(CounterFrequency);
+     if (CpuClock >= 10000000ULL)
+     {
+diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
+index 04466f80..fa02b7c4 100644
+--- a/ntos/ntos.cmake
++++ b/ntos/ntos.cmake
+@@ -565,6 +565,7 @@ elseif(ARCH STREQUAL "arm64")
+         $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/mm/arch/um/umframes.c>
+         $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/io/liberoxs/lxshare.c>
+         $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/io/liberoxs/lxinput.c>
++        $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/io/liberoxs/lxgpu.c>
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/rtlshim.c
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/smpdbg.c
+         ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/spinlock.c
+diff --git a/sdk/cmake/fex_amd64.cmake b/sdk/cmake/fex_amd64.cmake
+index 87b6fc71..77837cf1 100644
+--- a/sdk/cmake/fex_amd64.cmake
++++ b/sdk/cmake/fex_amd64.cmake
+@@ -118,9 +118,15 @@ endif()
+ 
+ include("${REACTOS_SOURCE_DIR}/sdk/cmake/nested-build.cmake")
+ 
++# liberoxs: Intel programs built with Visual C++ 2019 or later need it, and LiberNT has it for Intel only
++set(_fex_amd64_libraries)
++if(LIBEROXS)
++    set(_fex_amd64_libraries vcruntime140_1)
++endif()
++
+ add_custom_target(fex_amd64_commands ALL
+     ${_fex_amd64_heal}
+-    COMMAND ${REACTOS_NESTED_BUILD} "${FEX_AMD64_BINARY_DIR}" --target ${FEX_AMD64_COMMAND_TARGETS}
++    COMMAND ${REACTOS_NESTED_BUILD} "${FEX_AMD64_BINARY_DIR}" --target ${FEX_AMD64_COMMAND_TARGETS} ${_fex_amd64_libraries}
+     ${_fex_amd64_validate}
+     BYPRODUCTS ${FEX_AMD64_COMMAND_FILES}
+     COMMENT "Building AMD64 graphics commands for FEX"
+@@ -145,5 +151,9 @@ endforeach()
+ add_custom_target(fex_amd64_aliases DEPENDS ${FEX_AMD64_ALIAS_FILES})
+ add_cd_file(TARGET fex_amd64_aliases FILE ${FEX_AMD64_ALIAS_FILES}
+     DESTINATION reactos/system32 FOR all)
++if(LIBEROXS)
++    add_cd_file(TARGET fex_amd64_commands FILE "${FEX_AMD64_BINARY_DIR}/dll/win32/vcruntime140_1/vcruntime140_1.dll"
++        DESTINATION reactos/system32 FOR all)
++endif()
+ 
+ message(STATUS "FEX: building ${_fex_amd64_alias_count} prefixed AMD64 graphics commands")

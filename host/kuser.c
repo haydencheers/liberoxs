@@ -235,6 +235,11 @@ static void svc_show(const char *what, typeof(svc_args[0]) *t)
 	fprintf(stderr, "\n");
 }
 
+void kuser_map(void *at, uint64_t phys, uint64_t bytes)
+{
+	HV(hv_vm_map(at, phys, bytes, HV_MEMORY_READ | HV_MEMORY_WRITE));
+}
+
 static int wide_asid;	/* the VM has 16-bit ASIDs, like the CPU the kernel sees */
 int kuser_init(void *ram, uint64_t ram_phys, uint64_t ram_bytes)
 {

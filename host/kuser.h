@@ -14,6 +14,7 @@ typedef struct {
 /* create the VM with the kernel's RAM (host address, physical address, bytes)
  * at its physical addresses; on the thread that runs the kernel */
 int kuser_init(void *ram, uint64_t ram_phys, uint64_t ram_bytes);
+void kuser_map(void *at, uint64_t phys, uint64_t bytes);	/* more memory, for data only; after kuser_init */
 /* leave for user mode with r: the interrupted context continues in the VM
  * loop, on the host's own stack. kernel_sp is SP_EL1 for the next entry. */
 void kuser_go(void *uc, const kuser_regs *r, uint64_t kernel_sp);

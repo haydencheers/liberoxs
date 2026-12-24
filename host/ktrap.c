@@ -12,6 +12,7 @@
 #include "kcpu.h"
 #include "kshare.h"
 #include "kdisk.h"
+#include "kgpu.h"
 #include "knet.h"
 #include "ksound.h"
 #include "kscreen.h"
@@ -477,6 +478,13 @@ int ktrap_brk(void *ctx, uint32_t imm)
 	if (imm == 0x5ecf) {	/* the hard disk: x0 = operation, x1 to x3 = its arguments (kdisk.c) */
 		uint64_t *x = uc->uc_mcontext->__ss.__x;
 		x[0] = (uint64_t)kdisk_call(x[0], x[1], x[2], x[3]);
+		uc->uc_mcontext->__ss.__pc += 4;
+		return 1;
+	}
+	if (imm == 0x5ed0) {	/* the GPU for programs: x0 = operation, x1 to x5 = its arguments (kgpu.c) */
+		uint64_t a[6];
+		for (int i = 0; i < 6; i++) a[i] = uc->uc_mcontext->__ss.__x[i];
+		uc->uc_mcontext->__ss.__x[0] = (uint64_t)kgpu_call(a);
 		uc->uc_mcontext->__ss.__pc += 4;
 		return 1;
 	}

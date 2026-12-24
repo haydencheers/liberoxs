@@ -10,7 +10,7 @@ kernel is built for Arm64 and runs directly on the CPU).
 |---|---|
 | Mac | Apple silicon, macOS 26 |
 | Xcode command-line tools | `xcode-select --install`: the host is built with the Mac's `cc` |
-| Homebrew packages | `brew install cmake ninja bison flex python libslirp` (LiberNT's build needs newer bison and flex than macOS has; libslirp is the network's router) |
+| Homebrew packages | `brew install cmake ninja bison flex python libslirp` (LiberNT's build needs newer bison and flex than macOS has; libslirp is the network's router). For graphics on the Mac's GPU also `brew install mesa`, and `tools/gpu.sh arm64 arm64ec x86` before the image is built (`gpu.md`) |
 | RosBE | LiberNT's toolchain (Clang for Windows targets), installed in `~/.local/opt/rosbe`: see step 2 |
 | Disk | About 17 GB: LiberNT's sources (about 2 GB), the liberoxs build (12 GB), RosBE (2.3 GB) |
 
