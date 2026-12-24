@@ -77,3 +77,19 @@ Not tried: a long match with hundreds of units, more than one player, and whethe
 - No `VK_EXT_custom_border_color`: some edges of textures may be the wrong colour. Zink says so once per program.
 - A picture is copied twice on its way to the screen.
 - No geometry shaders and no transform feedback: Apple's GPUs have none.
+
+## Browsers
+
+Firefox 162 for Arm, unchanged, draws with Direct3D 11 by LiberNT's software driver: no GPU, and its windows show (the test program's do not, above).
+1280x800, processor time of `kstart` over 20 s, frames by the page's own count, one run each [V, 24 Dec 2026]:
+
+| Page | Frames/s | Processor, % of one core |
+|---|---|---|
+| A long page scrolling | 60 | 38 |
+| A video (made and played by the page) | 30, 7 of 1,238 dropped | 26 |
+| Light 3D (WebGL, 4,000 triangles) | 60 | 117 |
+| Heavy 3D (WebGL, a loop for every pixel) | 10 | 200 |
+
+So only heavy 3D has much to gain. Tried [V]: `webgl.disable-angle` (WebGL by OpenGL). Firefox's sandbox keeps its graphics process from the GPU
+device, and the processor's OpenGL gives 0.3 frames/s; with that sandbox off (a throwaway disk) the GPU was reached and the page stopped at its start.
+It would be WebGL 1 only. Not tried: DXVK under Firefox.
