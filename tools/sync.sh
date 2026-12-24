@@ -56,7 +56,8 @@ build_all() {	# build_all CHECKOUT OLD_OUTPUT TESTS
 		cd libernt
 		# archives the build would otherwise download again; it checks each one's hash
 		if [ -d "$2" ]; then
-			(cd "$2" && find submodules -type f \( -name '*.zip' -o -name '*.tar.gz' \)) | while read -r f; do
+			# (they lie in several places: each part of the build has its own)
+			(cd "$2" && find . -type f \( -name 'libernt-*.zip' -o -name '*.tar.gz' \)) | while read -r f; do
 				mkdir -p "$out/$(dirname "$f")"
 				[ -f "$out/$f" ] || cp "$2/$f" "$out/$f"
 			done
