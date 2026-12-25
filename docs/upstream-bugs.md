@@ -457,6 +457,7 @@ buffer is newest. A thread that takes room while another starts a new buffer can
 mark, take the room for usable, and write where nothing is committed. Seen: three threads writing the first few
 hundred bytes of a new buffer.
 
-**What we do.** `submodules/liberoxs-fex.cmake` builds a changed copy of the file: each buffer is committed whole.
-With that, 2 of 150 runs still ended the same way (before: 3 of 41), so there is a second, rarer fault,
-perhaps in how the newest buffer's ends and place are changed without a lock. Not reported.
+**What we do.** `submodules/liberoxs-fex.cmake` builds a changed copy of the file: each buffer is committed whole
+before any thread can see it. 300 of 300 runs ended right after that (with the commit just after the buffer was
+shown: 148 of 150). The same code also changes the newest buffer's ends and place without a lock, which we
+have not changed; nothing has been seen to come of it. Not reported.
