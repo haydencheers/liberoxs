@@ -1,10 +1,22 @@
 # How liberoxs works
 
-liberoxs runs LiberNT's NT kernel as part of an ordinary Mac process, and
-Windows programs in a Hypervisor.framework VM with no kernel of its own. It is
-the same shape as linoxs, which does this for Linux. This document describes
-what each part does and why. The work plan, with what was measured along the
-way, is [diary.md](diary.md).
+**liberoxs is an NT kernel running in macOS user space.** LiberNT's kernel is
+part of an ordinary, unprivileged Mac process, and Windows programs run in a
+Hypervisor.framework VM with no kernel of its own. It is the same shape as
+linoxs, which does this for Linux. This document describes how each part works;
+[design.md](design.md) says what was decided and why, and [using.md](using.md)
+how to use it.
+
+```
+            macOS user space                          Hypervisor.framework VM
+ ┌──────────────────────────────────────┐          ┌──────────────────────────────┐
+ │ kstart (one process)                 │          │ Windows programs, their DLLs │
+ │   NT kernel, HAL, drivers  ◄─────────┼──traps───┤ and FEX for Intel ones       │
+ │   host/*.c: memory, timer, devices   ├──resume─►│ no kernel inside             │
+ └───────┬──────────────┬───────────────┘          └──────────────────────────────┘
+      lxview         lxsound, lxrender
+   (the window)     (sound, the GPU)
+```
 
 ## The processes
 
@@ -12,6 +24,9 @@ way, is [diary.md](diary.md).
 |---|---|
 | `build/kstart` (`host/*.c`) | The kernel's machine: it loads the kernel and boot drivers, gives them memory, a timer, interrupts and devices, and runs Windows programs in the VM. One process holds all of Windows. |
 | `build/liberoxs.app` (`host/lxview.m`, called `lxview` below) | A small Mac app: the window that shows Windows' screen and sends it the keyboard and mouse, with the Mac's side of the clipboard, dropped files and the pointer. `kstart` starts it when there is a window. |
+| `build/lxsound` (`host/lxsound.c`) | Plays Windows' sound and records the microphone. |
+| `build/lxrender` | Draws on the GPU for one program ([gpu.md](gpu.md)). |
+| `build/Liberoxs Manager.app` (`app/`) | Profiles and programs to click on; runs `tools/liberoxs`. |
 | `tools/liberoxs` | The command you run. It prepares the disk and starts `kstart`. |
 
 ## The kernel in a Mac process
@@ -47,8 +62,8 @@ reads through its interface for controllers without hardware
 
 ## Memory
 
-Windows' "physical" memory is one block of the process's memory (about 2 GB;
-macOS fills it in only where it is touched).
+Windows' "physical" memory is one block of the process's memory (2 GB unless
+set otherwise; macOS fills it in only where it is touched).
 
 The kernel uses its own page tables, but the Mac's CPU uses macOS's page
 tables for the process. So the host **mirrors** kernel addresses: where the
@@ -139,7 +154,9 @@ registers.
 Intel programs (x64 and x86) run through FEX, a translator that LiberNT
 includes; it works inside the VM like any other Windows code. Most x64 programs
 are linked for the address `0x140000000`, in a range macOS uses for itself, and
-some cannot be moved. The host therefore claims `0x140000000`-`0x150000000` as
+some cannot be moved. FEX has a fault, a race over the memory for translated
+code, that liberoxs works round by building a changed copy of one of its files
+(`overlay/libernt/submodules/liberoxs-fex.cmake`). The host claims `0x140000000`-`0x150000000` as
 the first thing it does, and starts itself again if macOS already has something
 there. The rest of 4 to 512 GiB stays closed to programs.
 
@@ -208,7 +225,7 @@ through a `brk` instruction (a call the host answers itself).
 | Device | Windows side | Mac side |
 |---|---|---|
 | Disk | `lxdisk.sys`: a StorPort miniport, with the SCSI half of LiberNT's `vioblk` driver | `host/kdisk.c`: reads and writes between `build/disk.img` and Windows' RAM, with no copy in between; a flush is a write barrier (`F_BARRIERFSYNC`), a trim makes a hole in the file |
-| Disk, made before 23 Dec 2026 | LiberNT's RAM-disk driver; the volume is part of RAM, drive `X:` | The image file mapped into that RAM. The host sees from the registry on the disk which kind it is |
+| Disk, made before 24 Dec 2026 | LiberNT's RAM-disk driver; the volume is part of RAM, drive `X:` | The image file mapped into that RAM. The host sees from the registry on the disk which kind it is. `tools/liberoxs --convert` turns one into a hard disk that keeps the letter `X:` |
 | Console | `lxcon.exe`, one for each Mac terminal: a pseudo-console for the program | `host/kcon.c`: the terminal, raw; `host/kterm.c`: the others |
 | Screen | LiberNT's basic display driver, on a frame buffer the host describes as the firmware's | `host/kscreen.c` and `lxview`. The host asks `lxview` for the Mac's size and pixels, and sets Windows' scale in the registry before the start. Only rows that changed are copied, and the window redraws only then |
 | Keyboard and mouse | `lxinput.c`: a keyboard and a mouse as win32k finds them; the host raises interrupt 48 while events wait | `lxview` sends events to `kstart` |

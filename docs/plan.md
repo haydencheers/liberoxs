@@ -5,8 +5,7 @@ Apple Silicon, Windows programs running in a kernel-less Hypervisor.framework
 VM, the same hybrid as linoxs.
 
 Rewritten 24 December 2026. The history is in [diary.md](diary.md); how it
-works in [architecture.md](architecture.md) and, from before it was built,
-`brainstorm.md`, `foundation.md` and `size-estimate.md`.
+works in [architecture.md](architecture.md), why in [design.md](design.md).
 
 ## Goals
 
@@ -35,7 +34,7 @@ The command line, the desktop, windows as Mac windows (a trial), several
 processors, Arm and Intel programs, networking in both directions, sound both ways,
 clipboard, files, environments with a manager app, and graphics up to Direct3D 9,
 OpenGL 2.1 and Vulkan 1.3 all work. What has been checked and how:
-[tests.md](tests.md), [performance.md](performance.md), [gpu.md](gpu.md),
+[tests.md](tests.md), [gpu.md](gpu.md),
 [README](../README.md).
 
 ## To do
@@ -49,10 +48,8 @@ Sizes are guesses: small is an evening, large is many.
 | Commands run in the Mac's current folder, with its variables | terminal integration | medium | |
 | `--app`: Mac title bars or not; then no longer a trial | looks | medium | their choice |
 
-Made a choice against, or low: speed of system calls, threads and windows
-(5x to 15x behind QEMU in places, [performance.md](performance.md)); an instant
-terminal from a waiting Windows (costs memory and processor all the time);
-OpenGL above 2.1; screens of different sharpness.
+Made a choice against, or low: work on speed while LiberNT is still under development; an instant terminal from a
+waiting Windows (costs memory and processor all the time); OpenGL above 2.1; screens of different sharpness.
 
 ## For the owner to try
 
@@ -68,7 +65,7 @@ output or keyboard, YouTube and downloads in Firefox, a long game.
 - Windows cannot reach services on the Mac's own loopback address; there is no DHCP.
 - UDP published on `127.0.0.1` gets Windows' datagrams but not its answers.
 - Firefox: heavy WebGL is slow (about 10 frames a second); its sandbox blocks the GPU.
-- A disk made before 23 December 2026 (`X:`) stays under 4 GB and cannot grow.
+- A disk made before 24 December 2026 (`X:`) is held in memory and cannot grow until `--convert` makes it a hard disk.
 - `kill -9` loses the last seconds of disk writes.
 - macOS has panicked twice with liberoxs running. Guards are in place; the
   causes are not proven ([upstream-bugs.md](upstream-bugs.md)).

@@ -18,7 +18,7 @@
 #                                   (0.0.0.0:8080:80: for others too; .../udp for UDP). Repeat for more ports.
 #                                   --set publish=8080:80,3389:3389 keeps them for every start
 #   tools/liberoxs --core [...]     a faster start for command-line programs: no services,
-#                                   logon or disk check (docs/performance.md)
+#                                   logon or disk check (docs/using.md)
 #   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
 #                                   --window [program] for one program in it. Closing the window shuts Windows down.
 #   tools/liberoxs --app notepad    a trial: no Windows screen, each window of the program is one of the Mac's
@@ -41,7 +41,7 @@
 #   tools/liberoxs --system [...]   as SYSTEM, not as Windows' user
 # While Windows runs, the same commands in other terminals join it, up to 15 at a time: each gets a console of
 # its own; with the desktop open, as its user, and --window opens the program there. Ctrl+] then only leaves.
-# Windows's disk (C:; X: on a disk made before 23 December 2026) keeps its changes in build/disk.img, a copy of the built
+# Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in build/disk.img, a copy of the built
 # image made the first time. Keys typed while Windows starts are kept. Ctrl+]
 # stops liberoxs at any time (changes not yet written may then be lost).
 # The host's own messages go to build/liberoxs.log (LIBEROXS_HOSTLOG).
