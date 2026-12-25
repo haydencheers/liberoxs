@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Fri, 25 Dec 2026 10:59:51 +1100
+Subject: [PATCH] liberoxs: a hook to build FEX with our fix
+ (submodules/liberoxs-fex.cmake)
+
+---
+ submodules/fex-arm64ec.cmake | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/submodules/fex-arm64ec.cmake b/submodules/fex-arm64ec.cmake
+index 38f1be41..6bac0abe 100644
+--- a/submodules/fex-arm64ec.cmake
++++ b/submodules/fex-arm64ec.cmake
+@@ -128,6 +128,7 @@ ExternalProject_Add(fex-arm64ec-build
+     CMAKE_ARGS
+         -DCMAKE_BUILD_TYPE=${FEX_ARM64EC_BUILD_TYPE}
+         ${_fex_sdk_cmake_args}
++        -DCMAKE_PROJECT_FEX_INCLUDE:FILEPATH=${REACTOS_SOURCE_DIR}/submodules/liberoxs-fex.cmake
+         -DREACTOS_SDK_CRT:STRING=ucrtbase
+         -DREACTOS_SDK_ARCH:STRING=arm64ec
+         -DREACTOS_SDK_TRIPLE:STRING=arm64ec-w64-mingw32
+@@ -183,6 +184,7 @@ ExternalProject_Add(fex-wow64-build
+     CMAKE_ARGS
+         -DCMAKE_BUILD_TYPE=${FEX_ARM64EC_BUILD_TYPE}
+         ${_fex_sdk_cmake_args}
++        -DCMAKE_PROJECT_FEX_INCLUDE:FILEPATH=${REACTOS_SOURCE_DIR}/submodules/liberoxs-fex.cmake
+         -DREACTOS_SDK_CRT:STRING=none
+         -DREACTOS_SDK_ARCH:STRING=aarch64
+         -DREACTOS_SDK_TRIPLE:STRING=aarch64-w64-mingw32

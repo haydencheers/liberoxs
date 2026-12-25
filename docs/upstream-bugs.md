@@ -443,3 +443,20 @@ right, and the connecting socket is a row in state 1 (closed) with no addresses 
 `GetExtendedTcpTable` fails on it; `advapi32` `ServiceNetwork` (a service not finding its own listening socket) may be
 the same code, not looked into. We change none of LiberNT's network code; plain LiberNT was not tried. Not worked
 around. Not reported.
+
+## FEX: a program that makes much code dies now and then (25 Dec 2026)
+
+**Project:** FEX, as LiberNT carries it (`SharedCodeBufferManager`). **Found:** 25 Dec 2026, by the long run.
+**Confirmed upstream:** not tried; by the code it is a race between FEX's own threads.
+
+**What goes wrong.** A 32-bit Intel program with several threads making code (`tests/soak/jit.c`) ends with an
+access violation, about 1 run in 13 on four processors.
+
+**The cause.** A code buffer's memory is made usable piece by piece, with one mark of how far, for whichever
+buffer is newest. A thread that takes room while another starts a new buffer can compare with the old buffer's
+mark, take the room for usable, and write where nothing is committed. Seen: three threads writing the first few
+hundred bytes of a new buffer.
+
+**What we do.** `submodules/liberoxs-fex.cmake` builds a changed copy of the file: each buffer is committed whole.
+With that, 2 of 150 runs still ended the same way (before: 3 of 41), so there is a second, rarer fault,
+perhaps in how the newest buffer's ends and place are changed without a lock. Not reported.
