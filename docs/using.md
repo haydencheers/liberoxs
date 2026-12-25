@@ -97,6 +97,14 @@ only grow, and Windows must be shut down. All of them also work with `--env NAME
 
 ## Looking after the disk
 
+liberoxs is not guaranteed to be stable or free from memory and data corruption. Keep copies of anything you care
+about somewhere it cannot write, including what is in a folder you `--share`. To copy your whole disk, shut Windows
+down first, then:
+
+```sh
+cp -c build/disk.img build/disk.img.copy
+```
+
 Windows must be shut down for all of these.
 
 | | |

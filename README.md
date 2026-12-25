@@ -11,6 +11,11 @@ no kernel extension.
 **Status: research project.** Arm64 and Intel Windows programs. Expect things to
 break; no support is promised.
 
+> **Disclaimer: use it at your own risk.** There is no guarantee that liberoxs is stable, or that it is free from
+> memory corruption or data corruption. Programs or Windows may crash or hang, and files may be damaged or lost,
+> on its disk and in any Mac folder you share with it. Don't keep the only copy of anything you care about where
+> liberoxs can write. It comes with no warranty (see the [licence](LICENSE)).
+
 This project was written by an AI (Claude) under the direction of its owner,
 who is not a systems programmer. Bugs found in other projects along the way
 are written up in [docs/upstream-bugs.md](docs/upstream-bugs.md), but not
