@@ -93,8 +93,10 @@ disk, `ninja liberntimg`, then one of:
 - `tools/liberoxs --fresh` starts from the new image. **It erases Windows' disk**: the
   programs you installed, the accounts and the files on it.
 
-A disk made before 23 December 2026 is a RAM disk with the letter `X:`, 3 or 4 GB in size, and `--update` leaves it
-so: the letter is written all over its registry. Only a new disk is a `C:` of 64 GB.
+A disk made before 24 December 2026 is a RAM disk with the letter `X:`, 3 or 4 GB in size, held in Windows' memory
+beside what `--set memory` gives it (so 2 GB shows as 5 GB), and `--update` leaves it so. `tools/liberoxs --convert`
+makes it a hard disk of 64 GB (`--env NAME --convert` for an environment). The letter stays `X:`, and programs,
+accounts and files stay. Update it first if it has not been. The disk as it was is kept as `disk.img.before-convert`.
 
 Windows' disk grows on the Mac as you fill it, and does not shrink by itself when you delete files in Windows.
 `tools/liberoxs --compact` gives that room back. Close Windows first. It needs a `C:` disk.

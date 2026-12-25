@@ -4,6 +4,7 @@
 #   tools/liberoxs                  cmd.exe
 #   tools/liberoxs ver.exe          any command line, run by Windows
 #   tools/liberoxs cmd /c dir C:\\  ... exits with the program's exit code
+#   tools/liberoxs --convert         an old disk, kept in memory (before 24 December 2026), becomes a hard disk; X: stays
 #   tools/liberoxs --update         bring Windows' own files up to the built image; programs,
 #                                   accounts and files stay (tools/update/update.sh)
 #   tools/liberoxs --compact        give the room of files deleted in Windows back to the Mac
@@ -112,7 +113,7 @@ while :; do
 		action=--set; shift 2 ;;
 	--from) from=$(disk_of "$2") && [ -f "$from" ] || { code=2; fail "--from needs an environment that exists; tools/liberoxs --envs lists them"; }
 		shift 2 ;;
-	--new|--stop|--remove|--fresh|--update|--compact) action=$1; shift ;;
+	--new|--stop|--remove|--fresh|--update|--compact|--convert) action=$1; shift ;;
 	--pwsh) shift; pwsh=1 ;;
 	--system) shift; LIBEROXS_USER=system; export LIBEROXS_USER ;;
 	--login) shift; LIBEROXS_USER=login; export LIBEROXS_USER ;;
@@ -182,6 +183,7 @@ case $action in
 	[ ! -e "$disk" ] || fail "$env exists already" ;;
 --update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
 --compact) exec "$here/tools/compact/compact.sh" "$disk" ;;
+--convert) exec "$here/tools/convert/convert.sh" "$disk" ;;
 --fresh)
 	running "$disk" && fail "Windows is running from $shown; close it first"
 	rm -rf "${disk:?}.defaults"

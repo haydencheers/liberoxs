@@ -1059,7 +1059,8 @@ int main(int argc, char **argv)
 		}
 		/* a Windows with the driver for it (lxdisk) has a hard disk; an older one's disk is put in RAM, as X: */
 		real_disk = disk_off && disk_hive && memmem(disk_hive, disk_hive_len, "lxdisk", 6);
-		name_drive(real_disk ? "C:" : "X:");
+		/* one that was kept in memory and became a hard disk stays X: (tools/convert) */
+		name_drive(real_disk && !memmem(disk_hive, disk_hive_len, "LiberoxsDriveX", 14) ? "C:" : "X:");
 		if (!real_disk) RAM_BYTES += (disk_len + (2 << 20) - 1) & ~((2ULL << 20) - 1);
 	} else if (strcmp(disk, "none"))
 		fprintf(stderr, "kstart: no disk (%s: %s)\n", disk, strerror(errno));
