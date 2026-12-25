@@ -75,7 +75,7 @@ change is how little of LiberNT it touches. Changes to LiberNT's files are small
 must change and is its own source tree, such as the Intel emulator, a changed copy of the one file is built and the
 tree is left alone (`submodules/liberoxs-fex.cmake`).
 
-Nothing is reported or sent upstream, by the owner's decision: he could not explain or defend it, and reports found
+Nothing is reported or sent upstream, by the owner's decision: they could not explain or defend it, and reports found
 by AI tools are widely unwelcome. So the fork must carry every change itself.
 
 ### 5. Privileged work is rewritten or emulated by the host
