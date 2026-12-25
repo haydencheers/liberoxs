@@ -302,6 +302,11 @@ keeps a borderless Mac window for each, at the same place, that shows that windo
 the frames, moves and sizes the windows; a Mac window that gets the keyboard by other ways than a click (the Dock, the Window menu) tells
 Windows to bring it to the front. Test: `tests/windows.c`, with `LIBEROXS_VIEW_SCRIPT="SECONDS windows FOLDER"`.
 
+**Full screen** (Ctrl+Cmd+F, or Window > Full Screen): macOS cannot make these borderless windows full, so `lxview`
+enlarges the window's picture to the screen, in its shape, on black, and places the program's menus and other windows
+to match. Windows knows nothing of it: the program draws as many pixels as before. Test: `full` in
+`LIBEROXS_VIEW_SCRIPT`.
+
 Each program is an app of its own on the Mac. `lxagent` tells the program of each window, by its file: the name in the file's description
 and its icon (`struct agent_program`). The `lxview` that kstart starts (`Hub` in `host/lxview.m`) then has no window and is not in the Dock. It makes an app
 for each program, a copy of itself with that name and that icon on liberoxs' green-blue ground (`build/programs`), and

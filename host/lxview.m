@@ -299,6 +299,11 @@ static void put_pixel(input_event *e, double x, double y)
 	e->y = (int32_t)MIN(65535, ceil(y * 65536 / h));
 }
 
+/* A window in full screen (Pieces): points of the Mac for each of Windows' pixels, 0 when none is; where on
+ * the Mac's screen the top left of that window's picture is, and where it is on Windows' */
+static double zoom;
+static NSPoint zoom_at, zoom_from;
+
 @interface ScreenView : NSView
 @property (strong) NSCursor *pointer;
 @property NSRect piece;		/* apart: the part of the screen it shows, in Windows' pixels */
@@ -318,7 +323,11 @@ static void put_pixel(input_event *e, double x, double y)
 {
 	if (event.keyCode == 0x03 && (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) ==
 	    (NSEventModifierFlagCommand | NSEventModifierFlagControl)) {
-		if (event.type == NSEventTypeKeyDown && !event.isARepeat) { release_keys(); [self.window toggleFullScreen:nil]; }
+		if (event.type == NSEventTypeKeyDown && !event.isARepeat) {
+			release_keys();
+			if (apart) [NSApp sendAction:NSSelectorFromString(@"bigScreen:") to:self.window.delegate from:self.window];
+			else [self.window toggleFullScreen:nil];
+		}
 		return YES;
 	}
 	/* hide, minimise, quit: the Mac's (in Windows: the Ctrl key itself) */
@@ -354,7 +363,8 @@ static void put_pixel(input_event *e, double x, double y)
 {
 	NSRect r = self.picture;
 	double fx = (p.x - r.origin.x) / r.size.width, fy = (p.y - r.origin.y) / r.size.height;
-	if (apart) { put_pixel(e, self.piece.origin.x + p.x * density, self.piece.origin.y + p.y * density); return; }
+	double each = zoom ? 1 / zoom : density;
+	if (apart) { put_pixel(e, self.piece.origin.x + p.x * each, self.piece.origin.y + p.y * each); return; }
 	e->x = (int32_t)(MAX(0, MIN(1, fx)) * 65535);
 	e->y = (int32_t)(MAX(0, MIN(1, fy)) * 65535);
 }
@@ -362,7 +372,8 @@ static void put_pixel(input_event *e, double x, double y)
 {
 	if (apart && event.window) {	/* the window may be moving with the pointer: only the place on the screen counts */
 		NSPoint p = NSEvent.mouseLocation;
-		put_pixel(e, (p.x - area.origin.x) * density, (NSMaxY(area) - p.y) * density);
+		if (zoom) put_pixel(e, zoom_from.x + (p.x - zoom_at.x) / zoom, zoom_from.y + (zoom_at.y - p.y) / zoom);
+		else put_pixel(e, (p.x - area.origin.x) * density, (NSMaxY(area) - p.y) * density);
 		return;
 	}
 	[self put:[self convertPoint:event.locationInWindow fromView:nil] into:e];
@@ -376,7 +387,7 @@ static void put_pixel(input_event *e, double x, double y)
 /* a whole number of the Mac's pixels for each of Windows': sharp; anything else is smoothed */
 - (void)sharpness
 {
-	double s = apart ? self.window.backingScaleFactor / density : self.picture.size.width * self.window.backingScaleFactor / width;
+	double s = apart ? self.window.backingScaleFactor * (zoom ? zoom : 1 / density) : self.picture.size.width * self.window.backingScaleFactor / width;
 	self.layer.magnificationFilter = fabs(s - round(s)) < 0.001 ? kCAFilterNearest : kCAFilterLinear;
 }
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self sharpness]; [self.window invalidateCursorRectsForView:self]; }
@@ -493,11 +504,75 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 @property (strong) NSArray<NSNumber *> *order;	/* Windows', the top one first */
 @property (strong) NSCursor *pointer;
 @property uint32_t front;	/* Windows', if it is one of this program's */
+@property uint32_t big;		/* the window in full screen, 0: none */
+@property (strong) NSWindow *black;	/* behind the full window */
 @property (strong) NSData *waiting;	/* a list from before Windows did what we asked, perhaps */
 @property double quiet;		/* until then */
 @property uint32_t asked;	/* the window we asked to be in front */
 @end
 @implementation Pieces
+/* a place in Windows' pixels as one on the Mac's screen */
+- (NSRect)onMac:(NSRect)c
+{
+	if (zoom) return NSMakeRect(zoom_at.x + (c.origin.x - zoom_from.x) * zoom, zoom_at.y - (c.origin.y - zoom_from.y + c.size.height) * zoom,
+		c.size.width * zoom, c.size.height * zoom);
+	return NSMakeRect(area.origin.x + c.origin.x / density, NSMaxY(area) - (c.origin.y + c.size.height) / density, c.size.width / density, c.size.height / density);
+}
+/* Full screen for one window. These are no windows that macOS can make full: it is made as large as the screen
+ * allows, in its shape, on black; its menus and the program's other windows keep their places beside it.
+ * Windows knows nothing of it. c: where that window is, in Windows' pixels */
+- (void)fill:(NSRect)c
+{
+	NSScreen *screen = self.all[@(self.big)].screen ?: NSScreen.mainScreen;
+	NSRect all = screen.frame, room = all;
+	if (@available(macOS 12.0, *)) room.size.height -= screen.safeAreaInsets.top;	/* not behind the camera */
+	zoom = MIN(room.size.width / c.size.width, room.size.height / c.size.height);
+	zoom_from = c.origin;
+	zoom_at = NSMakePoint(room.origin.x + (room.size.width - c.size.width * zoom) / 2, NSMaxY(room) - (room.size.height - c.size.height * zoom) / 2);
+	[self.black setFrame:all display:YES];
+}
+- (void)replace
+{
+	for (Piece *w in self.all.objectEnumerator) {
+		ScreenView *v = (ScreenView *)w.contentView;
+		NSRect at = [self onMac:v.piece];
+		if (!NSEqualRects(w.frame, at)) [w setFrame:at display:NO];
+		[v sharpness];
+	}
+}
+- (void)behind	/* the black, just behind the full window */
+{
+	Piece *w = self.big ? self.all[@(self.big)] : nil;
+	if (w && w.visible) [self.black orderWindow:NSWindowBelow relativeTo:w.windowNumber];
+}
+- (void)small
+{
+	if (!self.big) return;
+	self.big = 0;
+	zoom = 0;
+	[self.black orderOut:nil];
+	self.black = nil;
+	NSApp.presentationOptions = NSApplicationPresentationDefault;
+	[self replace];
+}
+- (void)bigScreen:(id)from
+{
+	if (self.big) { [self small]; return; }
+	Piece *w = [from isKindOfClass:Piece.class] ? from : (Piece *)NSApp.keyWindow;
+	if (![w isKindOfClass:Piece.class]) w = self.front ? self.all[@(self.front)] : nil;
+	if (!w || w.tip) return;
+	self.big = ((ScreenView *)w.contentView).number;
+	self.black = [[NSWindow alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+	self.black.releasedWhenClosed = NO;
+	self.black.backgroundColor = NSColor.blackColor;
+	self.black.animationBehavior = NSWindowAnimationBehaviorNone;
+	NSApp.presentationOptions = NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar;
+	[self fill:((ScreenView *)w.contentView).piece];
+	[self replace];
+	[self behind];
+	fprintf(stderr, "lxview: full screen: %gx%g pixels of Windows' as %gx%g points\n", ((ScreenView *)w.contentView).piece.size.width,
+		((ScreenView *)w.contentView).piece.size.height, w.frame.size.width, w.frame.size.height);
+}
 - (void)show	/* the screen changed, or the windows did */
 {
 	static CGColorSpaceRef space;
@@ -602,6 +677,12 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 	self.waiting = nil;
 	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(later) object:nil];
 	self.front = front;
+	if (self.big) {	/* the full window's new place and size first: the others go by it */
+		const struct agent_window *a = NULL;
+		for (NSUInteger i = 0; i < n; i++) if (list[i].number == self.big && !(list[i].is & 4)) a = &list[i];
+		if (a) [self fill:NSMakeRect(a->x, a->y, a->w, a->h)];
+		else [self small];
+	}
 	NSMutableArray<NSNumber *> *order = [NSMutableArray new];
 	for (NSUInteger i = 0; i < n; i++) {
 		const struct agent_window *a = &list[i];
@@ -614,7 +695,7 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 			if (!w.minimised) { w.minimised = YES; [w miniaturize:nil]; }
 			continue;
 		}
-		NSRect at = NSMakeRect(area.origin.x + a->x / density, NSMaxY(area) - (a->y + a->h) / density, a->w / density, a->h / density);
+		NSRect at = [self onMac:NSMakeRect(a->x, a->y, a->w, a->h)];
 		if (!w) {
 			w = [[Piece alloc] initWithContentRect:at styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
 			w.releasedWhenClosed = NO;
@@ -651,7 +732,7 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 	NSMutableArray<Piece *> *want = [NSMutableArray new], *have = [NSMutableArray new];
 	for (NSNumber *key in self.order) if (!self.all[key].miniaturized && !self.all[key].minimised) [want addObject:self.all[key]];
 	for (NSWindow *w in NSApp.orderedWindows) if ([want containsObject:(Piece *)w] && w.visible) [have addObject:(Piece *)w];
-	if ([want isEqual:have]) return;
+	if ([want isEqual:have]) { [self behind]; return; }
 	Piece *above = nil;
 	for (Piece *w in want) {
 		BOOL new = !w.visible;
@@ -664,6 +745,7 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 		}
 		above = w;
 	}
+	[self behind];
 }
 - (void)keyboard	/* to the window that has it in Windows */
 {
@@ -769,6 +851,8 @@ static NSString *title(void)	/* with the environment's name (tools/liberoxs --en
 	else [app addItemWithTitle:@"Shut Down Windows" action:@selector(shutDown:) keyEquivalent:@"q"];
 	[app addItemWithTitle:@"Stop Windows Now" action:@selector(stopNow:) keyEquivalent:@""];
 	[view addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"].keyEquivalentModifierMask =
+		NSEventModifierFlagCommand | NSEventModifierFlagControl;
+	if (apart) [window addItemWithTitle:@"Full Screen" action:NSSelectorFromString(@"bigScreen:") keyEquivalent:@"f"].keyEquivalentModifierMask =
 		NSEventModifierFlagCommand | NSEventModifierFlagControl;
 	[window addItemWithTitle:@"Minimize" action:apart ? @selector(miniaturize:) : @selector(performMiniaturize:) keyEquivalent:@"m"];
 	if (!apart) [window addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
@@ -943,6 +1027,7 @@ static int32_t asked_w, asked_h;
 				if (!NSApp.active) [self.pieces tell:((ScreenView *)p.contentView).number];	/* the Mac may be locked: at least what follows from it */
 			} }
 			else if ([w[1] isEqual:@"size"] && w.count == 4) [self.window setContentSize:NSMakeSize(w[2].doubleValue, w[3].doubleValue)];
+			else if ([w[1] isEqual:@"full"] && apart) [self.pieces bigScreen:nil];
 			else if ([w[1] isEqual:@"full"]) [self.window toggleFullScreen:nil];
 			else if ([w[1] isEqual:@"close"]) [self.window performClose:nil];
 			else if ([w[1] isEqual:@"text"] && w.count == 3 && board != NSPasteboard.generalPasteboard) {
@@ -1364,7 +1449,9 @@ static BOOL take_screen(int fd, size_t bytes, double left, double top)
 @property (strong) NSMutableData *in;
 @property (strong) NSMutableDictionary<NSNumber *, Program *> *programs;
 @property (strong) NSData *list, *pointer;	/* the last of each */
-@property uint32_t front;			/* the window in front in Windows */
+@property uint32_t front;
+@property uint32_t big;		/* the window in full screen, 0: none */
+@property (strong) NSWindow *black;			/* the window in front in Windows */
 @property (strong) Program *active;		/* the one in front on the Mac */
 @property (strong) Program *turned;		/* whose window that is */
 @property (strong) Program *raised;		/* it comes to the front because Windows turned to it, not the user */
