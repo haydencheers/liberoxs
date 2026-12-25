@@ -1,7 +1,7 @@
 # How fast liberoxs is
 
-> Notes from development, kept for the record and **not maintained**. Speed is not being tested while LiberNT is
-> still under development; the numbers are from particular days and builds.
+> Comparisons are with the same LiberNT in QEMU on the same Mac, not with Microsoft's Windows. The numbers are from
+> particular days and builds, and LiberNT is still under development.
 
 All figures were measured on 22 and 23 Dec 2026 on an Apple M4 Pro with 24 GB and
 macOS 26.7.3, with debug builds of LiberNT. Up to the morning of 23 Dec that was

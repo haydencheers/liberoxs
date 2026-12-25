@@ -25,7 +25,12 @@ system drive](docs/first-desktop.png)
 
 ## What works
 
-- Windows starts in seconds.
+- Windows starts and runs a command in under 2 s on Apple silicon (M4 Pro); the
+  desktop is up in under 10 s. With `--core`, which leaves out services and the logon, a
+  command takes about 0.7 s, starting Windows included.
+- Programs compute and draw at about the speed of the same LiberNT in a virtual machine (QEMU). System calls
+  and messages between programs are slower, system calls up to about 15 times
+  ([docs/performance.md](docs/performance.md)). Nothing has been compared with Microsoft's Windows.
 - `cmd.exe` and command-line programs run in your Mac terminal, which is their
   console.
 - Windows programs as Mac apps (a trial): `--app notepad` shows each window as one of the Mac's, with the program's
@@ -38,7 +43,7 @@ system drive](docs/first-desktop.png)
   console of its own, and with the desktop open it is the desktop's user. Joining takes a moment, not a start.
 - The desktop runs in a Mac window, with the keyboard and mouse: a real logon
   with a user profile, wallpaper and theme. Programs such as Notepad and File
-  Explorer run in it, or one by itself (`--window`).
+  Explorer run in it, or one by itself (`--window`). A typed key typically shows on screen within 10 ms.
 - The window behaves like a Mac app's: resize it or make it fill the screen, and Windows' screen
   takes its exact size. It has a Dock icon and a menu bar, the Mac draws the pointer, and
   closing it (or Cmd+Q) shuts Windows down properly. Restart starts Windows again.
@@ -54,10 +59,13 @@ system drive](docs/first-desktop.png)
   programs. The game 0 A.D. plays ([docs/gpu.md](docs/gpu.md)).
 - Networking: Windows is a computer behind a router (libslirp), reaching
   the internet through the Mac's own connections, so the Mac's VPN and DNS
-  apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Nothing can connect in to Windows unless
+  apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
+  over 50 MB/s from a nearby server. Nothing can connect in to Windows unless
   you publish a port (`--publish 8080:80`, for this Mac only unless you say
   otherwise).
-- Firefox for Arm browses the web: tried on a handful of sites, with VP9 video; YouTube and
+- Firefox for Arm browses the web: a page is on screen about 4 s after starting
+  liberoxs (8 s the first time). Tried on a handful of sites. VP9 video
+  plays up to 1080p at 60 frames a second without dropped frames; YouTube and
   downloads have not been tried.
 - Sound: what Windows plays comes out of the Mac's current output, with
   Windows' own volume control.
@@ -111,6 +119,7 @@ Everything else is in **[Using liberoxs](docs/using.md)**.
 | [Using liberoxs](docs/using.md) | Starting Windows, windows, files, network, profiles, disks |
 | [Design](docs/design.md) | The decisions and why |
 | [Architecture](docs/architecture.md) | How each part works |
+| [How fast](docs/performance.md) | Measurements, against LiberNT in QEMU |
 | [Graphics](docs/gpu.md) | Drawing on the Mac's GPU |
 | [Tests](docs/tests.md), [plan](docs/plan.md), [updating LiberNT](docs/updating.md) | The state of the work |
 

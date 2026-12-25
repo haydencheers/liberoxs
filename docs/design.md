@@ -30,8 +30,14 @@ The rule when the two pull apart: **keep Windows' behaviour inside the system, a
 (terminal, files, clipboard, windows). Where sharing something with the Mac would make Windows behave unlike
 Windows, it is not shared.
 
-liberoxs is not a product and not a replacement for Parallels, UTM or CrossOver. LiberNT is under development, and
-so is this: speed is not a goal that is being measured.
+liberoxs is not a product and not a replacement for Parallels, UTM or CrossOver.
+
+## How it compares
+
+Against the same LiberNT in a virtual machine (QEMU) on the same Mac ([performance.md](performance.md), 24 December
+2026): computing, memory, drawing, disk and starting programs are about equal; work made of many small calls into
+the kernel is slower (a system call about 15 times, a registry read 3, a thread 5), because each leaves and enters
+the program's VM. That is the standing cost of decision 2. Nothing has been compared with Microsoft's Windows.
 
 ## The decisions
 

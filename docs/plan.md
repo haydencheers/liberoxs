@@ -34,7 +34,7 @@ The command line, the desktop, windows as Mac windows (a trial), several
 processors, Arm and Intel programs, networking in both directions, sound both ways,
 clipboard, files, environments with a manager app, and graphics up to Direct3D 9,
 OpenGL 2.1 and Vulkan 1.3 all work. What has been checked and how:
-[tests.md](tests.md), [gpu.md](gpu.md),
+[tests.md](tests.md), [performance.md](performance.md), [gpu.md](gpu.md),
 [README](../README.md).
 
 ## To do
@@ -48,7 +48,7 @@ Sizes are guesses: small is an evening, large is many.
 | Commands run in the Mac's current folder, with its variables | terminal integration | medium | |
 | `--app`: Mac title bars or not; then no longer a trial | looks | medium | their choice |
 
-Made a choice against, or low: work on speed while LiberNT is still under development; an instant terminal from a
+Made a choice against, or low: speed of system calls, threads and windows (5 to 15 times behind QEMU in places); an instant terminal from a
 waiting Windows (costs memory and processor all the time); OpenGL above 2.1; screens of different sharpness.
 
 ## For the owner to try
