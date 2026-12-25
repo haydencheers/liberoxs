@@ -34,7 +34,7 @@ iconutil -c icns -o "$new/Contents/Resources/liberoxs.icns" "$new/liberoxs.icons
 rm -r "$new/liberoxs.iconset"
 codesign --sign - --force "$new" 2>/dev/null
 # the programs' apps are copies of it. Those the user can start may be in the Dock: they stay, with the new program in them
-for app in build/programs/*/*.app; do
+for app in "${LIBEROXS_HOME:-$HOME/.liberoxs}"/programs/*/*.app; do
 	[ -d "$app" ] || continue
 	if grep -q LiberoxsStarter "$app/Contents/Info.plist" 2>/dev/null; then
 		cp "$new/Contents/MacOS/liberoxs" "$app/Contents/MacOS/new"

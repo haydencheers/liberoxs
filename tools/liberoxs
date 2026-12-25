@@ -12,7 +12,7 @@
 #                                   the programs, accounts and files on it
 #   tools/liberoxs --share DIR [...]  the Mac folder DIR as drive M: (read and
 #                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
-#   tools/liberoxs --pwsh [args]    PowerShell 7 (unpacked in build/pwsh; copied
+#   tools/liberoxs --pwsh [args]    PowerShell 7 (unpacked in ~/.liberoxs/pwsh; copied
 #                                   onto the disk the first time)
 #   tools/liberoxs --publish 8080:80 [...]   the Mac's port 8080 leads to port 80 in Windows, for this Mac only
 #                                   (0.0.0.0:8080:80: for others too; .../udp for UDP). Repeat for more ports.
@@ -27,7 +27,7 @@
 #   tools/liberoxs --screen 1600x900 --desktop   the size of Windows' screen, or full: all of the
 #                                   Mac's; without it, the largest usual size that fits
 #   tools/liberoxs --env NAME [...] another Windows, with a disk, programs and accounts of its own, made when first
-#                                   used (build/envs/NAME). All of the above works with it; several can run at once
+#                                   used (~/.liberoxs/envs/NAME). All of the above works with it; several can run at once
 #   tools/liberoxs --env NAME --from OTHER   make it as a copy of OTHER ("default": the one without --env)
 #   tools/liberoxs --envs           the environments there are
 #   tools/liberoxs --env NAME --new     only make it, do not start it
@@ -41,13 +41,15 @@
 #   tools/liberoxs --system [...]   as SYSTEM, not as Windows' user
 # While Windows runs, the same commands in other terminals join it, up to 15 at a time: each gets a console of
 # its own; with the desktop open, as its user, and --window opens the program there. Ctrl+] then only leaves.
-# Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in build/disk.img, a copy of the built
+# Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in ~/.liberoxs/envs/default/disk.img (LIBEROXS_HOME for another folder), a copy of the built
 # image made the first time. Keys typed while Windows starts are kept. Ctrl+]
 # stops liberoxs at any time (changes not yet written may then be lost).
-# The host's own messages go to build/liberoxs.log (LIBEROXS_HOSTLOG).
+# The host's own messages go to liberoxs.log beside the disk (LIBEROXS_HOSTLOG).
 here=$(cd "$(dirname "$0")/.." && pwd)
 image=$here/libernt/output-Clang-arm64-debug-liberoxs-O2/LiberNT.img
-disk=$here/build/disk.img
+# What is the user's and not built: the environments, the programs' apps for the Dock, PowerShell
+: "${LIBEROXS_HOME:=$HOME/.liberoxs}"; export LIBEROXS_HOME
+disk=$LIBEROXS_HOME/envs/default/disk.img
 # The LiberNT a disk's files are from (DISK.pin; disks made before that file are from the first). A kernel from another
 # may stop its drivers with a blue screen, so such a disk has to be updated before it starts.
 pin=$(awk '$1 == "libernt" { print $3 }' "$here/UPSTREAM")
@@ -57,19 +59,27 @@ fail() { echo "liberoxs: $*" >&2; exit "${code:-1}"; }
 running() { lsof -t -- "$1" >/dev/null 2>&1; }
 disk_of() {	# the disk of an environment
 	case $1 in
-	default) echo "$here/build/disk.img" ;;
 	''|.*|*[!A-Za-z0-9._-]*) return 1 ;;
-	*) echo "$here/build/envs/$1/disk.img" ;;
+	*) echo "$LIBEROXS_HOME/envs/$1/disk.img" ;;
 	esac
 }
 used() {	# seconds: an old disk in memory keeps its date, so the start counts too
 	{ stat -f %m "$1"; stat -f %m "$1.mode" 2>/dev/null; } | sort -n | tail -1
 }
+env_disks() {	# the names of the environments that have a disk, default first (names have no spaces)
+	[ ! -f "$LIBEROXS_HOME/envs/default/disk.img" ] || echo default
+	for d in "$LIBEROXS_HOME"/envs/*/disk.img; do
+		[ -f "$d" ] || continue
+		d=${d%/disk.img}; d=${d##*/}
+		[ "$d" = default ] || echo "$d"
+	done
+}
 list() {
 	printf '%-20s %-9s %-10s %s\n' NAME STATE "ON THE MAC" "LAST USED"
-	for d in "$here/build/disk.img" "$here"/build/envs/*/disk.img; do
+	for d in $(env_disks); do
+		d=$LIBEROXS_HOME/envs/$d/disk.img
 		[ -f "$d" ] || continue
-		n=default; [ "$d" = "$here/build/disk.img" ] || n=$(basename "$(dirname "$d")")
+		n=$(basename "$(dirname "$d")")
 		if running "$d"; then s=running; else s=stopped; fi
 		printf '%-20s %-9s %-10s %s\n' "$n" $s "$(du -h "$d" | cut -f1 | tr -d ' ')" "$(date -r "$(used "$d")" '+%d %b %Y %H:%M')"
 	done
@@ -88,8 +98,8 @@ mode_of() {	# how a running one was started: "pid desktop|apps|window|terminal"
 }
 plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, 1 from the latest build, 0 older, -1 with one processor for that, disk,
 	# processors, MB of memory, GB of its disk (0: an old one, kept in memory)
-	for d in "$here/build/disk.img" "$here"/build/envs/*/disk.img; do
-		n=default; [ "$d" = "$here/build/disk.img" ] || n=$(basename "$(dirname "$d")")
+	for n in default $(env_disks | grep -vx default); do
+		d=$LIBEROXS_HOME/envs/$n/disk.img
 		if [ ! -f "$d" ]; then [ "$n" != default ] || printf 'default\tnone\t\t0\t0\t1\t%s\t2\t2048\t64\n' "$d"; continue; fi
 		s=stopped m=
 		if kill -0 "$(cat "$d.update/pid" 2>/dev/null)" 2>/dev/null; then s=updating
@@ -133,10 +143,10 @@ while :; do
 done
 [ -z "$LIBEROXS_CORE" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--core has no users to log on (--login)"; }
 [ -z "$LIBEROXS_GUI" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--login is for terminals, not for --window or --desktop"; }
-shown=${disk#"$here/"}
+shown=$disk; case $disk in "$HOME"/*) shown="~${disk#"$HOME"}" ;; esac
+: "${LIBEROXS_HOSTLOG:=$(dirname "$disk")/liberoxs.log}"; export LIBEROXS_HOSTLOG
 if [ "$env" != default ]; then
 	LIBEROXS_NAME=$env; export LIBEROXS_NAME	# in the window's title
-	: "${LIBEROXS_HOSTLOG:=$(dirname "$disk")/liberoxs.log}"; export LIBEROXS_HOSTLOG
 fi
 case $action in
 --remove)
@@ -196,7 +206,7 @@ if [ -n "$from" ]; then
 	cp -c "$from" "$disk" 2>/dev/null || cp "$from" "$disk" || exit 1
 	for x in built pwsh programs settings pin; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
 	[ -d "$from.defaults" ] && rm -rf "${disk:?}.defaults" && cp -R "$from.defaults" "$disk.defaults"
-	echo "liberoxs: $env is a copy of $(basename "$(dirname "$from")" | sed 's/^build$/default/')" >&2
+	echo "liberoxs: $env is a copy of $(basename "$(dirname "$from")")" >&2
 	[ "$action" != --new ] || exit 0
 	[ $# -gt 0 ] || [ -n "$desktop$LIBEROXS_GUI$pwsh" ] || exit 0
 fi
@@ -236,9 +246,9 @@ fi
 pwshdir='%SystemDrive%\Program Files\PowerShell\7'
 if [ -n "$pwsh" ]; then
 	if [ ! -f "$disk.pwsh" ]; then
-		[ -f "$here/build/pwsh/pwsh.exe" ] || { echo "liberoxs: --pwsh needs PowerShell unpacked in build/pwsh (PowerShell-*-win-arm64.zip)" >&2; exit 2; }
+		[ -f "$LIBEROXS_HOME/pwsh/pwsh.exe" ] || { echo "liberoxs: --pwsh needs PowerShell unpacked in $LIBEROXS_HOME/pwsh (PowerShell-*-win-arm64.zip)" >&2; exit 2; }
 		echo "liberoxs: copying PowerShell onto Windows' disk (once)" >&2
-		LIBEROXS_NOJOIN=1 LIBEROXS_USER=system LIBEROXS_SHARE=$here/build/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
+		LIBEROXS_NOJOIN=1 LIBEROXS_USER=system LIBEROXS_SHARE=$LIBEROXS_HOME/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
 			LIBEROXS_TIMEOUT=0 LIBEROXS_LOG=0 LIBEROXS_DISK=$disk LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" < /dev/null || exit 1
 		touch "$disk.pwsh"
 	fi
@@ -262,7 +272,7 @@ while :; do
 	"$here/tools/run-kstart.sh"
 	code=$?
 	if [ ! -e "$LIBEROXS_AGAIN" ]; then
-		[ $code -eq 0 ] || [ $code -eq 130 ] || echo "liberoxs: ended with $code; what happened is in ${LIBEROXS_HOSTLOG:-build/liberoxs.log}" >&2
+		[ $code -eq 0 ] || [ $code -eq 130 ] || echo "liberoxs: ended with $code; what happened is in $LIBEROXS_HOSTLOG" >&2
 		exit $code
 	fi
 	rm -f "$LIBEROXS_AGAIN"

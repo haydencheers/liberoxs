@@ -15,7 +15,7 @@ tools/liberoxs --window notepad.exe   # one program, on Windows' screen in a Mac
 tools/liberoxs --app notepad          # a trial: each Windows window is a Mac window
 ```
 
-The first start makes your disk from the built image (`build/disk.img`); changes stay there. The first
+The first start makes your disk from the built image (`~/.liberoxs/envs/default/disk.img`); changes stay there. The first
 `--desktop` lets Windows set itself up, then opens LiberNT's Setup wizard; cancel it to use the desktop.
 
 `--core` starts only what command-line programs need. A program that uses a Windows service gets an error.
@@ -84,6 +84,9 @@ tools/liberoxs --env test --remove              # into the Mac's Trash
 
 The default profile cannot be removed; `--fresh` replaces it.
 
+Profiles are kept in `~/.liberoxs/envs/`, outside the liberoxs folder, with the icons of programs kept in the Dock
+and PowerShell beside them. `LIBEROXS_HOME` names another folder.
+
 **Liberoxs Manager** does all this by clicking: `tools/liberoxs --manager`.
 
 ## Processors, memory and disk
@@ -102,7 +105,7 @@ about somewhere it cannot write, including what is in a folder you `--share`. To
 down first, then:
 
 ```sh
-cp -c build/disk.img build/disk.img.copy
+cp -c ~/.liberoxs/envs/default/disk.img ~/.liberoxs/envs/default/disk.img.copy
 ```
 
 Windows must be shut down for all of these.
@@ -124,7 +127,7 @@ Download `PowerShell-<version>-win-arm64.zip` from
 against the release notes, then:
 
 ```sh
-mkdir -p build/pwsh && unzip -q PowerShell-7.7.1-win-arm64.zip -d build/pwsh
+mkdir -p ~/.liberoxs/pwsh && unzip -q PowerShell-7.7.1-win-arm64.zip -d ~/.liberoxs/pwsh
 tools/liberoxs --pwsh
 ```
 
@@ -132,7 +135,7 @@ The first time copies it onto Windows' disk, which takes a few minutes.
 
 ## When something goes wrong
 
-- The host's messages are in `build/liberoxs.log` (a profile's: `build/envs/NAME/liberoxs.log`).
+- The host's messages are in `liberoxs.log` beside the disk (`~/.liberoxs/envs/default/` or `~/.liberoxs/envs/NAME/`).
   `LIBEROXS_VERBOSE=1` shows them in the terminal instead.
 - "Windows is from an older LiberNT": run `tools/liberoxs --update`.
 - Restarting Windows ends the process and starts another; that is expected.

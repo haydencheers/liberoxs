@@ -224,7 +224,7 @@ through a `brk` instruction (a call the host answers itself).
 
 | Device | Windows side | Mac side |
 |---|---|---|
-| Disk | `lxdisk.sys`: a StorPort miniport, with the SCSI half of LiberNT's `vioblk` driver | `host/kdisk.c`: reads and writes between `build/disk.img` and Windows' RAM, with no copy in between; a flush is a write barrier (`F_BARRIERFSYNC`), a trim makes a hole in the file |
+| Disk | `lxdisk.sys`: a StorPort miniport, with the SCSI half of LiberNT's `vioblk` driver | `host/kdisk.c`: reads and writes between the disk file and Windows' RAM, with no copy in between; a flush is a write barrier (`F_BARRIERFSYNC`), a trim makes a hole in the file |
 | Disk, made before 24 Dec 2026 | LiberNT's RAM-disk driver; the volume is part of RAM, drive `X:` | The image file mapped into that RAM. The host sees from the registry on the disk which kind it is. `tools/liberoxs --convert` turns one into a hard disk that keeps the letter `X:` |
 | Console | `lxcon.exe`, one for each Mac terminal: a pseudo-console for the program | `host/kcon.c`: the terminal, raw; `host/kterm.c`: the others |
 | Screen | LiberNT's basic display driver, on a frame buffer the host describes as the firmware's | `host/kscreen.c` and `lxview`. The host asks `lxview` for the Mac's size and pixels, and sets Windows' scale in the registry before the start. Only rows that changed are copied, and the window redraws only then |
@@ -326,7 +326,7 @@ to match. Windows knows nothing of it: the program draws as many pixels as befor
 
 Each program is an app of its own on the Mac. `lxagent` tells the program of each window, by its file: the name in the file's description
 and its icon (`struct agent_program`). The `lxview` that kstart starts (`Hub` in `host/lxview.m`) then has no window and is not in the Dock. It makes an app
-for each program, a copy of itself with that name and that icon on liberoxs' green-blue ground (`build/programs`), and
+for each program, a copy of itself with that name and that icon on liberoxs' green-blue ground (`~/.liberoxs/programs`), and
 starts it with a socket of its own. It gives each app its windows, and passes on what the apps send. The clipboard, web addresses and
 the keyboard's layout stay with the hub. Quit closes the program's windows as their X does, so the program can ask about what is not
 saved. An app that is forced to quit has its windows closed in Windows. When Windows turns to another program, the app in front gives
@@ -347,7 +347,7 @@ the window out of the screen as before (the 65th and later stay black when other
 Direct3D 10 or 11 on the GPU here). An idle nearly full-screen window costs its Mac app 6 %: macOS converts the colours of all of it at each blink of the
 text cursor.
 
-From the Dock. A program's app stays in `build/programs` and knows its program's file, its Windows' disk and `tools/liberoxs`
+From the Dock. A program's app stays in `~/.liberoxs/programs` and knows its program's file, its Windows' disk and `tools/liberoxs`
 (`Info.plist`, `Liberoxs...`; only when `tools/liberoxs` started that Windows). Clicked, macOS starts it without arguments (`Starter` in
 `host/lxview.m`). It runs `tools/liberoxs --app` for its program, which starts Windows or has the running one start the program
 (`AGENT_RUN`), and waits at a socket. When the program's first window comes, the hub finds it there and hands it the shared memory and

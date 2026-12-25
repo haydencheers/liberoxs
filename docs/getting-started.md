@@ -96,7 +96,7 @@ tools/liberoxs               # cmd.exe in this terminal
 tools/liberoxs --desktop     # the desktop, in a Mac window
 ```
 
-The first run copies `LiberNT.img` to `build/disk.img` (an APFS clone, so it is instant). Each run rebuilds the Mac
+The first run copies `LiberNT.img` to `~/.liberoxs/envs/default/disk.img` (an APFS clone, so it is instant). Each run rebuilds the Mac
 side if it is out of date (`tools/run-kstart.sh`) and signs `kstart` for the Hypervisor framework with an ad-hoc
 signature. No password or system setting is needed.
 

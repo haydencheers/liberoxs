@@ -17,7 +17,7 @@
  *   lxview <memory fd> <its bytes> <socket fd> <pixels in a point> [full | windows]
  *                         windows: the screen itself is not shown; each window in it is one of the Mac's (Pieces, below)
  *   lxview <the same four> program <left> <top> <number>    the Mac app of one program then: Hub, below, starts it
- *   an app of build/programs without arguments: the user clicked it in the Dock (Starter, below)
+ *   an app of ~/.liberoxs/programs without arguments: the user clicked it in the Dock (Starter, below)
  *   lxview size [full | windows]    prints the room for a window's content, or the whole screen, in points, its
  *                         pixels in a point, and the size of the largest screen in points
  *   lxview icon <folder>  draws the app's icon into it (tools/viewer.sh)
@@ -1081,7 +1081,7 @@ static int32_t asked_w, asked_h;
 
 /* ---- an app of the Mac's for each program ----
  * This process then has no window and is not in the Dock. For each program with windows it makes an app with the program's
- * name and icon (build/programs), a copy of this one, and starts it with a socket of its own: what comes from kstart goes to the
+ * name and icon (~/.liberoxs/programs), a copy of this one, and starts it with a socket of its own: what comes from kstart goes to the
  * app it is for, what the apps send goes to kstart. The clipboard, web addresses and the keyboard's layout stay here. */
 @interface Program : NSObject
 @property uint32_t number;
@@ -1190,7 +1190,10 @@ static NSString *make_app(NSData *d)
 	uint64_t hash = hash_of(starts ? [[NSString stringWithFormat:@"%s\n%s\n%@", starter, disk, file.lowercaseString] dataUsingEncoding:NSUTF8StringEncoding]
 		: [d subdataWithRange:NSMakeRange(4, bytes - 4)]);
 	NSString *own = NSBundle.mainBundle.bundlePath, *me = NSBundle.mainBundle.executablePath;
-	NSString *id = [NSString stringWithFormat:@"%016llx", hash], *dir = [NSString stringWithFormat:@"%@/programs/%@", own.stringByDeletingLastPathComponent, id];
+	/* the user's apps are kept with their Windows (tools/liberoxs); a kstart run by hand keeps them beside this one */
+	const char *user = getenv("LIBEROXS_HOME");
+	NSString *home = user ? @(user) : own.stringByDeletingLastPathComponent;
+	NSString *id = [NSString stringWithFormat:@"%016llx", hash], *dir = [NSString stringWithFormat:@"%@/programs/%@", home, id];
 	NSString *app = [NSString stringWithFormat:@"%@/%@.app", dir, name], *exe = [app stringByAppendingString:@"/Contents/MacOS/liberoxs"];
 	if (starts) for (NSString *one in [fm contentsOfDirectoryAtPath:dir error:nil]) if ([one hasSuffix:@".app"]) {
 		/* it is where the Dock knows it, whatever the program calls itself since */
