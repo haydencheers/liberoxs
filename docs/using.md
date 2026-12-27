@@ -41,6 +41,9 @@ desktop. In the rest of this page, `dev` stands for your environment's name.
 Ctrl+] stops liberoxs; changes not yet written may be lost. From elsewhere: `tools/liberoxs --env dev --stop` (programs can
 ask about unsaved work) or `--stop --now`.
 
+With `--app`, `explorer` opens File Explorer's folder window on its own. Started as `explorer.exe` itself, with no
+desktop open, Windows' Explorer would make itself the desktop and bring the taskbar.
+
 ## Terminals
 
 Run `tools/liberoxs` again while Windows is up and that terminal joins it, with a console of its own (up to 15

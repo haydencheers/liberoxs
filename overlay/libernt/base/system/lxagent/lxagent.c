@@ -1049,7 +1049,19 @@ static DWORD ProgramOf(HWND window)
         ProgramCount++;
         program->Number = i;
         NameOf(path, program->Name, ARRAYSIZE(program->Name));
-        if (IconOf(path, 0, program->Icon))
+        /* Explorer's folder windows on their own (tools/liberoxs --app explorer): Explorer to the user */
+        if (!lstrcmpiW(PathFindFileNameW(path), L"filebrowser.exe"))
+        {
+            WCHAR explorer[MAX_PATH];
+            UINT windows = GetWindowsDirectoryW(explorer, MAX_PATH);
+
+            lstrcpyW(program->Name, L"File Explorer");
+            if (windows && windows < MAX_PATH - 16)
+                lstrcatW(explorer, L"\\explorer.exe");
+            if (IconOf(explorer, 0, program->Icon))
+                program->Side = ICON_SIDE;
+        }
+        else if (IconOf(path, 0, program->Icon))
             program->Side = ICON_SIDE;
         bytes = program->Side ? sizeof(*program) : FIELD_OFFSET(PROGRAM, Icon);
         if (handle)    /* then its file, to start it by */

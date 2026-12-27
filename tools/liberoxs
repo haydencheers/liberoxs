@@ -257,6 +257,13 @@ if [ -n "$pwsh" ]; then
 	fi
 	set -- "\"$pwshdir\\pwsh.exe\"" -NoLogo "$@"
 fi
+# Explorer makes itself the desktop, with a taskbar, when there is none. For a folder window on its own there is
+# filebrowser, which takes the same arguments
+if [ -n "$LIBEROXS_WINDOWS" ] && [ $# -gt 0 ]; then
+	command=$*
+	folders=$(printf '%s\n' "$command" | sed -E 's/^("([^"]*\\)?|([^" ]*\\)?)[Ee][Xx][Pp][Ll][Oo][Rr][Ee][Rr](\.[Ee][Xx][Ee])?("| |$)/filebrowser.exe\5/; s/^filebrowser\.exe"/filebrowser.exe/')
+	[ "$folders" = "$command" ] || set -- "$folders"
+fi
 if [ $# -gt 0 ]; then LIBEROXS_RUN="$*"; export LIBEROXS_RUN
 elif [ -n "$desktop" ]; then unset LIBEROXS_RUN; fi
 : "${LIBEROXS_TIMEOUT:=0}"
