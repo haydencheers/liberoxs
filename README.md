@@ -38,7 +38,7 @@ system drive](docs/first-desktop.png)
   ([docs/performance.md](docs/performance.md)). Nothing has been compared with Microsoft's Windows.
 - `cmd.exe` and command-line programs run in your Mac terminal, which is their
   console.
-- Windows programs as Mac apps (a trial): `--app notepad` shows each window as one of the Mac's, with the program's
+- Windows programs as Mac apps: `--app notepad` shows each window as one of the Mac's, with the program's
   name and icon in the Dock. Keep the icon there to start the program with a click.
 - An app, Liberoxs Manager, to do it all without a terminal: open the desktop or a program from a list, and make, copy,
   update and remove environments.

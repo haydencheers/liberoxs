@@ -29,7 +29,7 @@ tools/liberoxs --env dev cmd /c ver             # one command; exits with its ex
 tools/liberoxs --env dev --core cmd /c ver      # starts faster: no services, no logon, no disk check
 tools/liberoxs --env dev --desktop              # the desktop, in a Mac window
 tools/liberoxs --env dev --window notepad.exe   # one program, on Windows' screen in a Mac window
-tools/liberoxs --env dev --app notepad          # a trial: each Windows window is a Mac window
+tools/liberoxs --env dev --app notepad          # each Windows window is a Mac window
 ```
 
 Changes stay on the environment's disk. The first `--desktop` opens LiberNT's Setup wizard; cancel it to use the

@@ -167,7 +167,9 @@ Direct3D in LiberNT, virglrenderer and Vulkan on Metal. Nothing from Microsoft i
 ### 16. Windows' windows as Mac windows, without changing how Windows draws them
 
 **Why.** With `--app`, each Windows window has a Mac window that shows its pixels. Windows still draws the frames
-and decides moving and sizing, so programs behave as they do on Windows. It is a trial.
+and decides moving and sizing, so programs behave as they do on Windows. Mac title bars in place of Windows' were
+tried (25 to 28 December 2026) and turned down by the owner: programs draw their windows too differently from one
+another for it to look right.
 
 ### 17. Named environments, none of them by default
 

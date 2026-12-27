@@ -29,7 +29,7 @@ Environments
 What to open
   --desktop                   the Windows desktop in a Mac window; closing it shuts Windows down
   --window [PROGRAM]          one program, on Windows' screen in a Mac window
-  --app PROGRAM               a trial: each window of the program is a Mac window
+  --app PROGRAM               each window of the program is a Mac window
   --pwsh [ARGS]               PowerShell 7 (unpacked in ~/.liberoxs/pwsh; copied onto the disk the first time)
 
 How to start it

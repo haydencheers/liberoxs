@@ -310,7 +310,7 @@ from there over the socket to `lxview`. `host/kagent.h` lists them.
   starts another: a process with a virtual machine never replaces itself (`upstream-bugs.md`, entry 2).
 - **One Windows for a disk.** `kstart` locks the disk image; a second one is refused.
 
-### A Mac window for each of Windows' (a trial)
+### A Mac window for each of Windows'
 
 `tools/liberoxs --app PROGRAM` (`LIBEROXS_WINDOWS=1`). Windows' screen is as large as the Mac's room beside the menu bar and the
 Dock, and is not shown. `lxagent` listens to Windows' own announcements (`SetWinEventHook`) and after each change
