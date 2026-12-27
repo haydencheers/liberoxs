@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Liberoxs Manager: the Windows there are on this Mac (profiles, tools/liberoxs --env), their programs, and what
+// Liberoxs Manager: the Windows there are on this Mac (environments, tools/liberoxs --env), their programs, and what
 // one does with them, to click on. All of it is done by tools/liberoxs; what is started goes on when this app is quit.
 //
 // For tests, LIBEROXS_MANAGER_SCRIPT: commands separated by ';':
 //   select NAME | open PROGRAM | desktop | stop | stopnow | update | new NAME | copy NAME | remove | search TEXT | sheet new|copy|remove|run|settings | set cpus=N memory=GB disk=GB
 //   click X Y | wait SECONDS | until STATE | snapshot FILE.png | print | quit
-// With it nothing is ever done to the default profile.
+// It does nothing to any environment unless LIBEROXS_HOME names a folder of the test's own.
 import AppKit
 import SwiftUI
 
@@ -64,7 +64,7 @@ enum Tool {
 // MARK: what there is
 
 struct Profile: Identifiable, Equatable {
-    enum State: String { case none, stopped, running, updating, growing }
+    enum State: String { case stopped, running, updating, growing }
     let name: String
     let state: State
     let mode: String        // desktop, apps, window, terminal; "": not known
@@ -76,9 +76,8 @@ struct Profile: Identifiable, Equatable {
     let disk: String
     let cpus: Int, memory: Int, size: Int   // memory in MB; of the disk in GB, 0: an old one, kept in memory
     var id: String { name }
-    var isDefault: Bool { name == "default" }
-    var title: String { isDefault ? "Default" : name }
-    var arguments: [String] { isDefault ? [] : ["--env", name] }
+    var title: String { name }
+    var arguments: [String] { ["--env", name] }
 
     init?(_ line: String) {
         let f = line.components(separatedBy: "\t")
@@ -143,7 +142,7 @@ enum Sheet: Identifiable { case new, copy(Profile), run(Profile), settings(Profi
 final class Model: ObservableObject {
     @Published var profiles: [Profile] = []
     @Published var loaded = false
-    @Published var selected: String? = "default"
+    @Published var selected: String?
     @Published var programs: [String: [Program]] = [:]     // nil: not told yet
     @Published var starting: [String: String] = [:]         // profile: what is on its way
     @Published var stopping: Set<String> = []
@@ -178,19 +177,19 @@ final class Model: ObservableObject {
             if p.state != .running { stopping.remove(p.name) }
         }
         if new != profiles { profiles = new }
-        if current == nil { selected = "default" }
+        if current == nil { selected = profiles.first?.name }
         loaded = true
     }
 
-    /// In a test, the default profile is the user's own: hands off
-    private func allowed(_ p: Profile) -> Bool {
-        if Tool.script == nil || !p.isDefault { return true }
-        print("manager: not with the default profile in a test")
+    /// In a test, the environments in ~/.liberoxs are the user's own: hands off
+    private func allowed() -> Bool {
+        if Tool.script == nil || ProcessInfo.processInfo.environment["LIBEROXS_HOME"] != nil { return true }
+        print("manager: a test needs LIBEROXS_HOME")
         return false
     }
 
     private func start(_ p: Profile, _ what: String, _ args: [String]) {
-        guard allowed(p), starting[p.name] == nil else { return }
+        guard allowed(), starting[p.name] == nil else { return }
         starting[p.name] = what
         Task {
             var tries = 0
@@ -233,7 +232,7 @@ final class Model: ObservableObject {
     }
 
     func stop(_ p: Profile, now: Bool = false) {
-        guard allowed(p) else { return }
+        guard allowed() else { return }
         stopping.insert(p.name)
         Task {
             let r = await Tool.run(p.arguments + ["--stop"] + (now ? ["--now"] : []))
@@ -244,7 +243,7 @@ final class Model: ObservableObject {
     }
 
     func update(_ p: Profile) {
-        guard allowed(p), updating[p.name] == nil else { return }
+        guard allowed(), updating[p.name] == nil else { return }
         updating[p.name] = "Starting the update…"
         Task {
             let r = await Tool.run(p.arguments + ["--update"]) { line in
@@ -257,7 +256,7 @@ final class Model: ObservableObject {
     }
 
     func remove(_ p: Profile) {
-        guard allowed(p), !p.isDefault else { return }
+        guard allowed() else { return }
         Task {
             let r = await Tool.run(p.arguments + ["--remove"])
             if r.code != 0 { problem = Problem(title: "\(p.title) was not removed", text: Tool.reason(r.text) ?? r.text) }
@@ -267,7 +266,7 @@ final class Model: ObservableObject {
 
     /// Processors, GB of memory, GB of disk: what is to change. What went wrong, or nil
     func set(_ p: Profile, _ values: [String]) async -> String? {
-        guard allowed(p) else { return "not in a test" }
+        guard allowed() else { return "not in a test" }
         let r = await Tool.run(p.arguments + values.flatMap { ["--set", $0] })
         await refresh()
         return r.code == 0 ? nil : Tool.reason(r.text) ?? r.text
@@ -275,6 +274,7 @@ final class Model: ObservableObject {
 
     /// what went wrong, or nil
     func make(_ name: String, from: Profile?) async -> String? {
+        guard allowed() else { return "not in a test" }
         let r = await Tool.run(["--env", name] + (from.map { ["--from", $0.name] } ?? []) + ["--new"])
         await refresh()
         if r.code == 0 { selected = name; return nil }
@@ -306,12 +306,21 @@ struct Main: View {
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 220)
             .safeAreaInset(edge: .bottom) {
-                Button { model.sheet = .new } label: { Label("New Profile…", systemImage: "plus") }
+                Button { model.sheet = .new } label: { Label("New Environment…", systemImage: "plus") }
                     .buttonStyle(.borderless).padding(12).frame(maxWidth: .infinity, alignment: .leading)
             }
         } detail: {
             if let p = model.current { Detail(model: model, profile: p) }
             else if !model.loaded { ProgressView() }
+            else {
+                ContentUnavailableView {
+                    Label("No environments yet", systemImage: "macwindow")
+                } description: {
+                    Text("An environment is a Windows with a disk, programs and accounts of its own.")
+                } actions: {
+                    Button("New Environment…") { model.sheet = .new }.buttonStyle(.borderedProminent)
+                }
+            }
         }
         .frame(minWidth: 720, minHeight: 460)
         .sheet(item: $model.sheet) { s in
@@ -335,7 +344,7 @@ struct Row: View {
     let profile: Profile
     var body: some View {
         HStack {
-            Image(systemName: profile.isDefault ? "macwindow" : "square.on.square").foregroundStyle(.secondary).frame(width: 20)
+            Image(systemName: "macwindow").foregroundStyle(.secondary).frame(width: 20)
             Text(profile.title).lineLimit(1)
             Spacer()
             if model.updating[profile.name] != nil || model.stopping.contains(profile.name) || model.starting[profile.name] != nil { ProgressView().controlSize(.mini) }
@@ -355,10 +364,10 @@ struct Actions: View {
         Divider()
         Button("Update Windows") { model.update(profile) }.disabled(off || profile.current)
         Button("Make a Copy…") { model.sheet = .copy(profile) }.disabled(off)
-        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: profile.disk)]) }.disabled(profile.state == .none)
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: profile.disk)]) }
         Divider()
         Button("Shut Down Without Asking") { model.stop(profile, now: true) }.disabled(profile.state != .running)
-        if !profile.isDefault { Button("Remove…", role: .destructive) { model.removing = profile }.disabled(off) }
+        Button("Remove…", role: .destructive) { model.removing = profile }.disabled(off)
     }
 }
 
@@ -370,7 +379,6 @@ struct Detail: View {
         if model.stopping.contains(profile.name) { return "Shutting down…" }
         if let what = model.starting[profile.name] { return "Opening \(what == "The desktop" ? "the desktop" : what)…" }
         switch profile.state {
-        case .none: return "Not made yet. It is made when you first open something."
         case .updating: return "Being updated"
         case .growing: return "Its disk is being made larger"
         case .stopped: return "Off. Last used \(profile.used.formatted(date: .abbreviated, time: .shortened)). \(ByteCountFormatter.string(fromByteCount: profile.bytes, countStyle: .file)) on this Mac"
@@ -411,7 +419,7 @@ struct Detail: View {
                 }
                 if let line = model.updating[profile.name] {
                     Note(symbol: nil, text: "Updating Windows. This can take a minute or two; your programs, accounts and files stay.\n\(line)")
-                } else if !profile.current && profile.state != .none {
+                } else if !profile.current {
                     HStack {
                         Note(symbol: "arrow.down.circle", text: (profile.slow ? "This Windows is from an older build and runs with one processor. " : "There is a newer build of Windows. ") + "The update keeps your programs, accounts and files.")
                         Button("Update") { model.update(profile) }.disabled(profile.state != .stopped).help(profile.state == .running ? "Shut it down first" : "")
@@ -482,7 +490,7 @@ struct NewSheet: View {
     var bad: String? { model.badName(name) }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(from.map { "Copy “\($0.title)”" } ?? "New Profile").font(.title2.bold())
+            Text(from.map { "Copy “\($0.title)”" } ?? "New Environment").font(.title2.bold())
             Text(from == nil ? "Another Windows, fresh, with programs, accounts and files of its own."
                              : "Another Windows with everything that is in this one. After that the two are apart.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -539,7 +547,7 @@ struct SettingsSheet: View {
             Form {
                 Picker("Processors", selection: $cpus) { ForEach(1...8, id: \.self) { Text("\($0)") } }
                 Picker("Memory", selection: $memory) { ForEach(memories, id: \.self) { Text(memoryText($0)) } }
-                if profile.size > 0 && profile.state != .none {
+                if profile.size > 0 {
                     Picker("Disk", selection: $size) { ForEach(sizes, id: \.self) { Text(String($0) + " GB") } }.disabled(state != .stopped)
                 }
             }
@@ -547,7 +555,7 @@ struct SettingsSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("This Mac has \(ProcessInfo.processInfo.processorCount) processors and \(mac) GB of memory. Windows takes memory as it uses it, up to this.")
                 if profile.size > 0 { Text("A disk can only become larger. It takes room on the Mac only for what is on it." + (state == .running ? " Shut Windows down to change it." : "")) }
-                else if profile.state != .none { Text("This Windows is from before 24 December 2026. Its disk is small, kept in memory, and cannot grow. A new profile has 64 GB.") }
+                else { Text("This Windows is from before 24 December 2026. Its disk is small, kept in memory, and cannot grow. A new environment has 64 GB.") }
                 if state == .running { Text("Processors and memory change when Windows is next started.") }
             }
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -618,7 +626,7 @@ struct Manager: App {
         }
         .defaultSize(width: 900, height: 620)
         .commands {
-            CommandGroup(replacing: .newItem) { Button("New Profile…") { model.sheet = .new }.keyboardShortcut("n") }
+            CommandGroup(replacing: .newItem) { Button("New Environment…") { model.sheet = .new }.keyboardShortcut("n") }
             CommandMenu("Windows") {
                 if let p = model.current { Actions(model: model, profile: p) }
             }
@@ -637,7 +645,9 @@ enum Script {
         while !model.loaded { try? await Task.sleep(for: .milliseconds(100)) }
         for one in script.components(separatedBy: ";") {
             let w = one.trimmingCharacters(in: .whitespaces).components(separatedBy: " "), rest = w.dropFirst().joined(separator: " ")
-            guard let p = model.current else { continue }
+            // with no environment yet, only what needs none
+            if model.current == nil && !["new", "wait", "print", "quit", "snapshot", "click"].contains(w[0]) && one.trimmingCharacters(in: .whitespaces) != "sheet new" { continue }
+            let p = model.current ?? Profile("\tstopped\t\t0\t0\t1\t\t2\t2048\t64")!
             switch w[0] {
             case "select": model.selected = rest
             case "open": if let x = model.list(p).first(where: { $0.name == rest }) { model.open(x, in: p) } else { print("manager: no program \(rest)") }

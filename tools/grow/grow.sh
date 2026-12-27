@@ -9,7 +9,7 @@ give_up() { rm -f "$new" "$new.mode"; rm -rf "$stage"; say "$*"; say "nothing wa
 in_use() { lsof -t -- "$disk" >/dev/null 2>&1; }
 in_use && { say "Windows is running from $disk; close it first"; exit 1; }
 # only a disk of its own can grow (kstart: lxdisk); those of before 24 December 2026 have no partition of 64 GB
-[ "$(stat -f %z "$disk")" -ge 68719476736 ] || { say "this Windows is from before 24 December 2026: its disk is kept in memory and cannot grow; a new profile has 64 GB"; exit 1; }
+[ "$(stat -f %z "$disk")" -ge 68719476736 ] || { say "this Windows is from before 24 December 2026: its disk is kept in memory and cannot grow; a new environment has 64 GB"; exit 1; }
 [ "$(stat -f %z "$disk")" -le $((gb << 30)) ] || { say "a disk can only become larger: it has $(($(stat -f %z "$disk") >> 30)) GB"; exit 1; }
 [ "$(stat -f %z "$disk")" -ne $((gb << 30)) ] || exit 0
 mkdir "$stage" 2>/dev/null || { kill -0 "$(cat "$stage/pid" 2>/dev/null)" 2>/dev/null && { say "this disk is being made larger already"; exit 1; }; rm -rf "$stage"; mkdir "$stage" || exit 1; }

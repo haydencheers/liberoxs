@@ -1,47 +1,47 @@
 #!/bin/sh
 # liberoxs: start Windows (LiberNT) in this macOS process and run one program
 # in this terminal, as its console.
-#   tools/liberoxs                  cmd.exe
-#   tools/liberoxs ver.exe          any command line, run by Windows
-#   tools/liberoxs cmd /c dir C:\\  ... exits with the program's exit code
-#   tools/liberoxs --convert         an old disk, kept in memory (before 24 December 2026), becomes a hard disk; X: stays
-#   tools/liberoxs --update         bring Windows' own files up to the built image; programs,
+# A Windows here is an environment: it has a name, its own disk, programs and accounts, and is made before
+# it is used. There is no default one; all but --envs and --manager need --env NAME.
+#   tools/liberoxs --env NAME --new          make one
+#   tools/liberoxs --env NAME                cmd.exe
+#   tools/liberoxs --env NAME ver.exe        any command line, run by Windows
+#   tools/liberoxs --env NAME cmd /c dir C:\\  ... exits with the program's exit code
+#   tools/liberoxs --env NAME --convert         an old disk, kept in memory (before 24 December 2026), becomes a hard disk; X: stays
+#   tools/liberoxs --env NAME --update         bring Windows' own files up to the built image; programs,
 #                                   accounts and files stay (tools/update/update.sh)
-#   tools/liberoxs --compact        give the room of files deleted in Windows back to the Mac
-#   tools/liberoxs --fresh [...]    start again from the built disk image; this erases
+#   tools/liberoxs --env NAME --compact        give the room of files deleted in Windows back to the Mac
+#   tools/liberoxs --env NAME --fresh [...]    start again from the built disk image; this erases
 #                                   the programs, accounts and files on it
-#   tools/liberoxs --share DIR [...]  the Mac folder DIR as drive M: (read and
+#   tools/liberoxs --env NAME --share DIR [...]  the Mac folder DIR as drive M: (read and
 #                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
-#   tools/liberoxs --pwsh [args]    PowerShell 7 (unpacked in ~/.liberoxs/pwsh; copied
+#   tools/liberoxs --env NAME --pwsh [args]    PowerShell 7 (unpacked in ~/.liberoxs/pwsh; copied
 #                                   onto the disk the first time)
-#   tools/liberoxs --publish 8080:80 [...]   the Mac's port 8080 leads to port 80 in Windows, for this Mac only
+#   tools/liberoxs --env NAME --publish 8080:80 [...]   the Mac's port 8080 leads to port 80 in Windows, for this Mac only
 #                                   (0.0.0.0:8080:80: for others too; .../udp for UDP). Repeat for more ports.
 #                                   --set publish=8080:80,3389:3389 keeps them for every start
-#   tools/liberoxs --core [...]     a faster start for command-line programs: no services,
+#   tools/liberoxs --env NAME --core [...]     a faster start for command-line programs: no services,
 #                                   logon or disk check (docs/using.md)
-#   tools/liberoxs --desktop        the Windows desktop in a Mac window, logged on;
+#   tools/liberoxs --env NAME --desktop        the Windows desktop in a Mac window, logged on;
 #                                   --window [program] for one program in it. Closing the window shuts Windows down.
-#   tools/liberoxs --app notepad    a trial: no Windows screen, each window of the program is one of the Mac's
+#   tools/liberoxs --env NAME --app notepad    a trial: no Windows screen, each window of the program is one of the Mac's
 #                                   Keep its icon in the Dock: a click there starts it again, and Windows if need be
-#   tools/liberoxs --no-clipboard --desktop   the Mac's clipboard and Windows' stay apart
-#   tools/liberoxs --screen 1600x900 --desktop   the size of Windows' screen, or full: all of the
+#   tools/liberoxs --env NAME --no-clipboard --desktop   the Mac's clipboard and Windows' stay apart
+#   tools/liberoxs --env NAME --screen 1600x900 --desktop   the size of Windows' screen, or full: all of the
 #                                   Mac's; without it, the largest usual size that fits
-#   tools/liberoxs --env NAME [...] another Windows, with a disk, programs and accounts of its own, made when first
-#                                   used (~/.liberoxs/envs/NAME). All of the above works with it; several can run at once
-#   tools/liberoxs --env NAME --from OTHER   make it as a copy of OTHER ("default": the one without --env)
+#   tools/liberoxs --env NAME --from OTHER --new   make it as a copy of OTHER
 #   tools/liberoxs --envs           the environments there are
-#   tools/liberoxs --env NAME --new     only make it, do not start it
-#   tools/liberoxs [--env NAME] --set cpus=4 --set memory=4 --set disk=128
+#   tools/liberoxs --env NAME --set cpus=4 --set memory=4 --set disk=128
 #                                   how many processors (1 to 8; 2), how much memory (GB; 2) it starts with, and how
 #                                   large its disk is (GB; 64, only larger). Kept in DISK.settings
-#   tools/liberoxs [--env NAME] --stop  shut its Windows down, as from the Start menu; --stop --now without asking its programs
+#   tools/liberoxs --env NAME --stop  shut its Windows down, as from the Start menu; --stop --now without asking its programs
 #   tools/liberoxs --manager        the app with all of this to click on
 #   tools/liberoxs --env NAME --remove       put it into the Mac's Trash
-#   tools/liberoxs --login [...]    as Windows' user when they have a password: asks for it (without one it needs no asking)
-#   tools/liberoxs --system [...]   as SYSTEM, not as Windows' user
+#   tools/liberoxs --env NAME --login [...]    as Windows' user when they have a password: asks for it (without one it needs no asking)
+#   tools/liberoxs --env NAME --system [...]   as SYSTEM, not as Windows' user
 # While Windows runs, the same commands in other terminals join it, up to 15 at a time: each gets a console of
 # its own; with the desktop open, as its user, and --window opens the program there. Ctrl+] then only leaves.
-# Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in ~/.liberoxs/envs/default/disk.img (LIBEROXS_HOME for another folder), a copy of the built
+# Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in ~/.liberoxs/envs/NAME/disk.img (LIBEROXS_HOME for another folder), a copy of the built
 # image made the first time. Keys typed while Windows starts are kept. Ctrl+]
 # stops liberoxs at any time (changes not yet written may then be lost).
 # The host's own messages go to liberoxs.log beside the disk (LIBEROXS_HOSTLOG).
@@ -49,7 +49,6 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 image=$here/libernt/output-Clang-arm64-debug-liberoxs-O2/LiberNT.img
 # What is the user's and not built: the environments, the programs' apps for the Dock, PowerShell
 : "${LIBEROXS_HOME:=$HOME/.liberoxs}"; export LIBEROXS_HOME
-disk=$LIBEROXS_HOME/envs/default/disk.img
 # The LiberNT a disk's files are from (DISK.pin; disks made before that file are from the first). A kernel from another
 # may stop its drivers with a blue screen, so such a disk has to be updated before it starts.
 pin=$(awk '$1 == "libernt" { print $3 }' "$here/UPSTREAM")
@@ -59,27 +58,23 @@ fail() { echo "liberoxs: $*" >&2; exit "${code:-1}"; }
 running() { lsof -t -- "$1" >/dev/null 2>&1; }
 disk_of() {	# the disk of an environment
 	case $1 in
-	''|.*|*[!A-Za-z0-9._-]*) return 1 ;;
+	''|.*|-*|*[!A-Za-z0-9._-]*) return 1 ;;
 	*) echo "$LIBEROXS_HOME/envs/$1/disk.img" ;;
 	esac
 }
 used() {	# seconds: an old disk in memory keeps its date, so the start counts too
 	{ stat -f %m "$1"; stat -f %m "$1.mode" 2>/dev/null; } | sort -n | tail -1
 }
-env_disks() {	# the names of the environments that have a disk, default first (names have no spaces)
-	[ ! -f "$LIBEROXS_HOME/envs/default/disk.img" ] || echo default
+env_names() {	# the environments there are (names have no spaces)
 	for d in "$LIBEROXS_HOME"/envs/*/disk.img; do
 		[ -f "$d" ] || continue
-		d=${d%/disk.img}; d=${d##*/}
-		[ "$d" = default ] || echo "$d"
+		d=${d%/disk.img}; echo "${d##*/}"
 	done
 }
 list() {
 	printf '%-20s %-9s %-10s %s\n' NAME STATE "ON THE MAC" "LAST USED"
-	for d in $(env_disks); do
-		d=$LIBEROXS_HOME/envs/$d/disk.img
-		[ -f "$d" ] || continue
-		n=$(basename "$(dirname "$d")")
+	for n in $(env_names); do
+		d=$LIBEROXS_HOME/envs/$n/disk.img
 		if running "$d"; then s=running; else s=stopped; fi
 		printf '%-20s %-9s %-10s %s\n' "$n" $s "$(du -h "$d" | cut -f1 | tr -d ' ')" "$(date -r "$(used "$d")" '+%d %b %Y %H:%M')"
 	done
@@ -98,9 +93,8 @@ mode_of() {	# how a running one was started: "pid desktop|apps|window|terminal"
 }
 plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, 1 from the latest build, 0 older, -1 with one processor for that, disk,
 	# processors, MB of memory, GB of its disk (0: an old one, kept in memory)
-	for n in default $(env_disks | grep -vx default); do
+	for n in $(env_names); do
 		d=$LIBEROXS_HOME/envs/$n/disk.img
-		if [ ! -f "$d" ]; then [ "$n" != default ] || printf 'default\tnone\t\t0\t0\t1\t%s\t2\t2048\t64\n' "$d"; continue; fi
 		s=stopped m=
 		if kill -0 "$(cat "$d.update/pid" 2>/dev/null)" 2>/dev/null; then s=updating
 		elif running "$d"; then s=running; m=$(mode_of "$d"); fi
@@ -110,7 +104,7 @@ plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, 1 f
 		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" $s "$m" "$(du -k "$d" | cut -f1 | tr -d ' ')" "$(used "$d")" $c "$d" "$(setting "$d" cpus 2)" "$(setting "$d" memory 2048)" $g
 	done
 }
-env=default now= sets= action= from= pwsh= desktop= code= publishing= new=	# not what the shell has under these names
+env= disk= now= sets= action= from= pwsh= desktop= code= publishing= new=	# not what the shell has under these names
 while :; do
 	case $1 in
 	--env) disk=$(disk_of "$2") || { code=2; fail "--env needs a name of letters, digits, '.', '-' and '_'"; }
@@ -143,15 +137,21 @@ while :; do
 done
 [ -z "$LIBEROXS_CORE" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--core has no users to log on (--login)"; }
 [ -z "$LIBEROXS_GUI" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--login is for terminals, not for --window or --desktop"; }
+if [ -z "$env" ]; then
+	code=2
+	fail "which environment? --env NAME ($( [ -n "$(env_names)" ] && echo "there are: $(env_names | paste -sd ' ' -)" || echo "there are none yet; make one with tools/liberoxs --env NAME --new"))"
+fi
+if [ -z "$action" ] || [ "$action" != --new ]; then
+	[ -z "$from" ] || { code=2; fail "--from makes a new environment: add --new"; }
+	[ -f "$disk" ] || fail "there is no environment $env; make it with tools/liberoxs --env $env --new"
+else
+	[ ! -e "$disk" ] || fail "$env exists already"
+fi
 shown=$disk; case $disk in "$HOME"/*) shown="~${disk#"$HOME"}" ;; esac
 : "${LIBEROXS_HOSTLOG:=$(dirname "$disk")/liberoxs.log}"; export LIBEROXS_HOSTLOG
-if [ "$env" != default ]; then
-	LIBEROXS_NAME=$env; export LIBEROXS_NAME	# in the window's title
-fi
+LIBEROXS_NAME=$env; export LIBEROXS_NAME	# in the window's title
 case $action in
 --remove)
-	[ "$env" != default ] || { code=2; fail "--remove needs --env NAME"; }
-	[ -f "$disk" ] || fail "there is no environment $env"
 	running "$disk" && fail "$env is running; close it first"
 	to=$HOME/.Trash/liberoxs-$env-$(date +%Y%m%d-%H%M%S)
 	mv "$(dirname "$disk")" "$to" || exit 1
@@ -173,12 +173,9 @@ case $action in
 		case $one in
 		cpus=*) [ "$v" -ge 1 ] && [ "$v" -le 8 ] || { code=2; fail "processors: 1 to 8"; } ;;
 		memory=*) most=$(($(sysctl -n hw.memsize) >> 30)); [ "$v" -ge 1 ] && [ "$v" -le $((most * 3 / 4)) ] || { code=2; fail "memory: 1 to $((most * 3 / 4)) GB on this Mac"; } ;;
-		disk=*) [ -f "$disk" ] || fail "there is no such Windows yet"
-			[ "$v" -ge 64 ] && [ "$v" -le 2000 ] || { code=2; fail "the disk: 64 to 2000 GB"; } ;;
+		disk=*) [ "$v" -ge 64 ] && [ "$v" -le 2000 ] || { code=2; fail "the disk: 64 to 2000 GB"; } ;;
 		esac
 	done
-	mkdir -p "$(dirname "$disk")" || exit 1
-	[ "$env" = default ] || [ -f "$disk" ] || { rmdir "$(dirname "$disk")" 2>/dev/null; fail "there is no environment $env"; }
 	for one in $sets; do
 		v=${one#*=}
 		case $one in
@@ -189,8 +186,6 @@ case $action in
 	done
 	running "$disk" && echo "liberoxs: from the next start of $env" >&2
 	exit 0 ;;
---new) [ "$env" != default ] || { code=2; fail "--new needs --env NAME"; }
-	[ ! -e "$disk" ] || fail "$env exists already" ;;
 --update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
 --compact) exec "$here/tools/compact/compact.sh" "$disk" ;;
 --convert) exec "$here/tools/convert/convert.sh" "$disk" ;;
@@ -200,15 +195,13 @@ case $action in
 	rm -f "$disk" "$disk.setup.log" "$disk.pwsh" "$disk.built" "$disk.programs" "$disk.pin" ;;
 esac
 if [ -n "$from" ]; then
-	[ ! -e "$disk" ] || fail "$env exists already; --from only makes a new one"
 	running "$from" && fail "the environment to copy is running; close it first"
 	mkdir -p "$(dirname "$disk")" || exit 1
 	cp -c "$from" "$disk" 2>/dev/null || cp "$from" "$disk" || exit 1
 	for x in built pwsh programs settings pin; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
 	[ -d "$from.defaults" ] && rm -rf "${disk:?}.defaults" && cp -R "$from.defaults" "$disk.defaults"
 	echo "liberoxs: $env is a copy of $(basename "$(dirname "$from")")" >&2
-	[ "$action" != --new ] || exit 0
-	[ $# -gt 0 ] || [ -n "$desktop$LIBEROXS_GUI$pwsh" ] || exit 0
+	exit 0
 fi
 if [ ! -f "$disk" ]; then
 	mkdir -p "$(dirname "$disk")" || exit 1
@@ -219,9 +212,9 @@ if [ ! -f "$disk" ]; then
 	echo "liberoxs: a new disk, $shown, from the built image" >&2
 	new=1
 elif [ "$(pin_of "$disk")" != "$pin" ] && [ "$action" != --new ]; then
-	fail "Windows on $shown is from an older LiberNT and would not start: tools/liberoxs $( [ "$env" = default ] || echo "--env $env ")--update first (programs and files stay)"
+	fail "Windows on $shown is from an older LiberNT and would not start: tools/liberoxs --env $env --update first (programs and files stay)"
 elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)" ]; then
-	echo "liberoxs: Windows on $shown is not from the latest build; tools/liberoxs $( [ "$env" = default ] || echo "--env $env ")--update brings it up to date and keeps what is on it" >&2
+	echo "liberoxs: Windows on $shown is not from the latest build; tools/liberoxs --env $env --update brings it up to date and keeps what is on it" >&2
 	if one_only "$disk"; then
 		[ "${LIBEROXS_CPUS:-1}" = 1 ] || fail "with several processors (LIBEROXS_CPUS) Windows has to be updated first"
 		echo "liberoxs: until then with one processor, which is slower" >&2

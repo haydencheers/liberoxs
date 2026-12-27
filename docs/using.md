@@ -4,24 +4,41 @@ liberoxs runs an NT kernel in macOS user space: Windows starts as an ordinary pr
 ([design.md](design.md)). Build it first ([getting-started.md](getting-started.md)). Run these from the liberoxs
 folder.
 
+## Environments
+
+A Windows here is an **environment**: it has a name, and its own disk, programs and accounts. You make it, use it
+and remove it. There is no default one.
+
+```sh
+tools/liberoxs --env dev --new                     # make it (Windows sets itself up, once)
+tools/liberoxs --env test --from dev --new         # a copy (dev must be shut down)
+tools/liberoxs --envs                              # the ones there are
+tools/liberoxs --env test --remove                 # into the Mac's Trash
+```
+
+Several can run at the same time. They are kept in `~/.liberoxs/envs/`, outside the liberoxs folder, with the icons
+of programs kept in the Dock and PowerShell beside them (`LIBEROXS_HOME` names another folder).
+
+**Liberoxs Manager** does all this by clicking: `tools/liberoxs --manager`.
+
 ## Starting Windows
 
 ```sh
-tools/liberoxs                        # cmd.exe in this terminal
-tools/liberoxs cmd /c ver             # one command; exits with its exit code
-tools/liberoxs --core cmd /c ver      # starts faster: no services, no logon, no disk check
-tools/liberoxs --desktop              # the desktop, in a Mac window
-tools/liberoxs --window notepad.exe   # one program, on Windows' screen in a Mac window
-tools/liberoxs --app notepad          # a trial: each Windows window is a Mac window
+tools/liberoxs --env dev                        # cmd.exe in this terminal
+tools/liberoxs --env dev cmd /c ver             # one command; exits with its exit code
+tools/liberoxs --env dev --core cmd /c ver      # starts faster: no services, no logon, no disk check
+tools/liberoxs --env dev --desktop              # the desktop, in a Mac window
+tools/liberoxs --env dev --window notepad.exe   # one program, on Windows' screen in a Mac window
+tools/liberoxs --env dev --app notepad          # a trial: each Windows window is a Mac window
 ```
 
-The first start makes your disk from the built image (`~/.liberoxs/envs/default/disk.img`); changes stay there. The first
-`--desktop` lets Windows set itself up, then opens LiberNT's Setup wizard; cancel it to use the desktop.
+Changes stay on the environment's disk. The first `--desktop` opens LiberNT's Setup wizard; cancel it to use the
+desktop. In the rest of this page, `dev` stands for your environment's name.
 
 `--core` starts only what command-line programs need. A program that uses a Windows service gets an error.
 
 **Ending.** Choose Shut down in Windows, or close the window (close it again to stop at once). In a terminal,
-Ctrl+] stops liberoxs; changes not yet written may be lost. From elsewhere: `tools/liberoxs --stop` (programs can
+Ctrl+] stops liberoxs; changes not yet written may be lost. From elsewhere: `tools/liberoxs --env dev --stop` (programs can
 ask about unsaved work) or `--stop --now`.
 
 ## Terminals
@@ -66,33 +83,15 @@ Windows reaches the internet through the Mac's connections (VPN and DNS included
 It cannot reach services on the Mac's own loopback address. Nothing reaches into Windows unless you say so:
 
 ```sh
-tools/liberoxs --publish 8080:80 --desktop           # for this Mac only
-tools/liberoxs --publish 0.0.0.0:8080:80 --desktop   # for other computers too
-tools/liberoxs --set publish=8080:80                 # for every start
+tools/liberoxs --env dev --publish 8080:80 --desktop           # for this Mac only
+tools/liberoxs --env dev --publish 0.0.0.0:8080:80 --desktop   # for other computers too
+tools/liberoxs --env dev --set publish=8080:80                 # for every start
 ```
-
-## Profiles
-
-A profile is another Windows, with its own disk, programs and accounts. Without `--env` you use the default one.
-
-```sh
-tools/liberoxs --env work --desktop             # made when first used
-tools/liberoxs --env test --from work --new     # a copy (the copied one must be shut down)
-tools/liberoxs --envs                           # the ones there are
-tools/liberoxs --env test --remove              # into the Mac's Trash
-```
-
-The default profile cannot be removed; `--fresh` replaces it.
-
-Profiles are kept in `~/.liberoxs/envs/`, outside the liberoxs folder, with the icons of programs kept in the Dock
-and PowerShell beside them. `LIBEROXS_HOME` names another folder.
-
-**Liberoxs Manager** does all this by clicking: `tools/liberoxs --manager`.
 
 ## Processors, memory and disk
 
 ```sh
-tools/liberoxs --set cpus=4 --set memory=4 --set disk=128
+tools/liberoxs --env dev --set cpus=4 --set memory=4 --set disk=128
 ```
 
 2 processors, 2 GB and 64 GB unless set. Processors (1 to 8) and memory count from the next start. The disk can
@@ -105,17 +104,17 @@ about somewhere it cannot write, including what is in a folder you `--share`. To
 down first, then:
 
 ```sh
-cp -c ~/.liberoxs/envs/default/disk.img ~/.liberoxs/envs/default/disk.img.copy
+cp -c ~/.liberoxs/envs/dev/disk.img ~/.liberoxs/envs/dev/disk.img.copy
 ```
 
 Windows must be shut down for all of these.
 
 | | |
 |---|---|
-| `tools/liberoxs --update` | Windows' own files as in the newest build; programs, accounts, files and settings stay. The disk as it was is kept as `disk.img.before-update` |
-| `tools/liberoxs --compact` | Gives the Mac back the room of files deleted in Windows |
-| `tools/liberoxs --convert` | An old `X:` disk (from before 24 December 2026) becomes a 64 GB hard disk, still `X:`. Update it first. The old one is kept as `disk.img.before-convert` |
-| `tools/liberoxs --fresh` | **Erases the disk** (programs, accounts, files) and starts from the built image |
+| `tools/liberoxs --env dev --update` | Windows' own files as in the newest build; programs, accounts, files and settings stay. The disk as it was is kept as `disk.img.before-update` |
+| `tools/liberoxs --env dev --compact` | Gives the Mac back the room of files deleted in Windows |
+| `tools/liberoxs --env dev --convert` | An old `X:` disk (from before 24 December 2026) becomes a 64 GB hard disk, still `X:`. Update it first. The old one is kept as `disk.img.before-convert` |
+| `tools/liberoxs --env dev --fresh` | **Erases the disk** (programs, accounts, files) and starts from the built image |
 
 An old `X:` disk is held in memory beside what `memory=` gives Windows, so Task Manager shows more than you set
 (2 GB shows as 5). It cannot grow until it is converted.
@@ -128,16 +127,16 @@ against the release notes, then:
 
 ```sh
 mkdir -p ~/.liberoxs/pwsh && unzip -q PowerShell-7.7.1-win-arm64.zip -d ~/.liberoxs/pwsh
-tools/liberoxs --pwsh
+tools/liberoxs --env dev --pwsh
 ```
 
 The first time copies it onto Windows' disk, which takes a few minutes.
 
 ## When something goes wrong
 
-- The host's messages are in `liberoxs.log` beside the disk (`~/.liberoxs/envs/default/` or `~/.liberoxs/envs/NAME/`).
+- The host's messages are in `liberoxs.log` beside the disk (`~/.liberoxs/envs/NAME/`).
   `LIBEROXS_VERBOSE=1` shows them in the terminal instead.
-- "Windows is from an older LiberNT": run `tools/liberoxs --update`.
+- "Windows is from an older LiberNT": run `tools/liberoxs --env dev --update`.
 - Restarting Windows ends the process and starts another; that is expected.
 - What is known not to work: [plan.md](plan.md), "Known limits".
 

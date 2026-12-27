@@ -169,10 +169,12 @@ Direct3D in LiberNT, virglrenderer and Vulkan on Metal. Nothing from Microsoft i
 **Why.** With `--app`, each Windows window has a Mac window that shows its pixels. Windows still draws the frames
 and decides moving and sizing, so programs behave as they do on Windows. It is a trial.
 
-### 17. Profiles, one of them the usual one
+### 17. Named environments, none of them by default
 
-**Why.** A profile is a whole Windows disk, as minikube's profiles are whole clusters. One default is what is
-normally used; another is made when wanted. Sharing layers between disks, as containers do, was turned down. A Mac
+**Why.** An environment is a whole Windows disk with a name, made when wanted and removed when done with, as in
+linoxs. There was a default one, made by the first start; the owner chose to have the same model in both, so that
+there is no special disk that appears by itself or cannot be removed. Sharing layers between disks, as containers
+do, was turned down. A Mac
 app (Liberoxs Manager) is there because people who use Windows expect to click.
 
 ## Licence

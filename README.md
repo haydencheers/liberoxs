@@ -41,10 +41,10 @@ system drive](docs/first-desktop.png)
 - Windows programs as Mac apps (a trial): `--app notepad` shows each window as one of the Mac's, with the program's
   name and icon in the Dock. Keep the icon there to start the program with a click.
 - An app, Liberoxs Manager, to do it all without a terminal: open the desktop or a program from a list, and make, copy,
-  update and remove profiles.
-- Separate environments (profiles): `--env NAME` is a Windows with its own disk, programs and accounts. Several can run at
+  update and remove environments.
+- Named environments, made when you want one: each is a Windows with its own disk, programs and accounts. Several can run at
   the same time, each with one desktop and up to 15 more terminals.
-- Several terminals can use one running Windows: run `tools/liberoxs` again in another. Each has a
+- Several terminals can use one running Windows: run the same environment again in another. Each has a
   console of its own, and with the desktop open it is the desktop's user. Joining takes a moment, not a start.
 - The desktop runs in a Mac window, with the keyboard and mouse: a real logon
   with a user profile, wallpaper and theme. Programs such as Notepad and File
@@ -106,12 +106,13 @@ Windows 11, or CrossOver. liberoxs is a different experiment.
 ## Using it
 
 ```sh
-tools/liberoxs                        # cmd.exe in this terminal
-tools/liberoxs --desktop              # the Windows desktop in a Mac window
-tools/liberoxs --window notepad.exe   # one program in a Mac window
-tools/liberoxs --share ~/folder       # a Mac folder as drive M:
-tools/liberoxs --env work --desktop   # another, separate Windows
-tools/liberoxs --manager              # an app for all of this
+tools/liberoxs --env dev --new                     # make an environment, a Windows of your own
+tools/liberoxs --env dev                           # cmd.exe in this terminal
+tools/liberoxs --env dev --desktop                 # the Windows desktop in a Mac window
+tools/liberoxs --env dev --window notepad.exe      # one program in a Mac window
+tools/liberoxs --env dev --share ~/folder          # with a Mac folder as drive M:
+tools/liberoxs --envs                              # the environments there are
+tools/liberoxs --manager                           # an app for all of this
 ```
 
 Everything else is in **[Using liberoxs](docs/using.md)**.
@@ -121,7 +122,7 @@ Everything else is in **[Using liberoxs](docs/using.md)**.
 | | |
 |---|---|
 | [Set up and build](docs/getting-started.md) | What you need and how to build it |
-| [Using liberoxs](docs/using.md) | Starting Windows, windows, files, network, profiles, disks |
+| [Using liberoxs](docs/using.md) | Starting Windows, windows, files, network, environments, disks |
 | [Design](docs/design.md) | The decisions and why |
 | [Architecture](docs/architecture.md) | How each part works |
 | [How fast](docs/performance.md) | Measurements, against LiberNT in QEMU |

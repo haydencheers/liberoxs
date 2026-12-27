@@ -26,7 +26,7 @@ how to use it.
 | `build/liberoxs.app` (`host/lxview.m`, called `lxview` below) | A small Mac app: the window that shows Windows' screen and sends it the keyboard and mouse, with the Mac's side of the clipboard, dropped files and the pointer. `kstart` starts it when there is a window. |
 | `build/lxsound` (`host/lxsound.c`) | Plays Windows' sound and records the microphone. |
 | `build/lxrender` | Draws on the GPU for one program ([gpu.md](gpu.md)). |
-| `build/Liberoxs Manager.app` (`app/`) | Profiles and programs to click on; runs `tools/liberoxs`. |
+| `build/Liberoxs Manager.app` (`app/`) | Environments and programs to click on; runs `tools/liberoxs`. |
 | `tools/liberoxs` | The command you run. It prepares the disk and starts `kstart`. |
 
 ## The kernel in a Mac process
@@ -364,8 +364,8 @@ Tests: `screens` in `LIBEROXS_SCRIPT`, `click` in `LIBEROXS_VIEW_SCRIPT`.
 
 ### Liberoxs Manager
 
-`app/Manager.swift` (SwiftUI, built by `tools/manager.sh`) shows the profiles and the programs of each, and does everything by running `tools/liberoxs`,
-in a session of its own: Windows goes on when the app is quit. It knows of a profile from
+`app/Manager.swift` (SwiftUI, built by `tools/manager.sh`) shows the environments and the programs of each, and does everything by running `tools/liberoxs`,
+in a session of its own: Windows goes on when the app is quit. It knows of an environment from
 
 - `tools/liberoxs --envs --plain`: name, state, how it was started, size, last use, whether it is from the latest build. `DISK.mode`, written by
   `kstart`, holds its process and `desktop`, `apps`, `window` or `terminal`;
@@ -373,7 +373,7 @@ in a session of its own: Windows goes on when the app is quit. It knows of a pro
   removed, and sends each with its icon (`AGENT_MENU`); `kscreen.c` keeps them in this file, so they are there with Windows off.
 
 `--stop` sends `kstart` SIGUSR1: Windows shuts down as from its Start menu, and programs ask about unsaved work; `--stop --now` sends
-SIGTERM, which only writes the disk. Tests: `LIBEROXS_MANAGER_SCRIPT` (the head of the file); it never touches the default profile.
+SIGTERM, which only writes the disk. Tests: `LIBEROXS_MANAGER_SCRIPT` (the head of the file); it does nothing unless `LIBEROXS_HOME` names a folder of the test's own.
 
 Whether a program started, `lxagent` tells for each (`AGENT_STARTED`); then the command that asked for it says why not and ends with an error. A name
 that is no file is looked up as the Start menu's Run does (App Paths, documents, folders).

@@ -81,22 +81,23 @@ ninja ntoskrnl liberntimg
 kernel alone, `ninja ntoskrnl` is enough; after a change to anything on the
 disk, `ninja liberntimg`, then one of:
 
-- `tools/liberoxs --update` replaces Windows' own files on your disk and keeps your programs, accounts, files and
+- `tools/liberoxs --env NAME --update` replaces Windows' own files on an environment's disk and keeps your programs, accounts, files and
   settings. Close Windows first. It works on a copy, starts it, checks every file and only then swaps it in.
-- `tools/liberoxs --fresh` starts again from the new image. **It erases Windows' disk.**
+- `tools/liberoxs --env NAME --fresh` starts again from the new image. **It erases that disk.**
 
-More about disks and profiles: [using.md](using.md), "Looking after the disk".
+More about environments and disks: [using.md](using.md), "Looking after the disk".
 
 ## 5. Run it
 
 From the liberoxs folder:
 
 ```sh
-tools/liberoxs               # cmd.exe in this terminal
-tools/liberoxs --desktop     # the desktop, in a Mac window
+tools/liberoxs --env dev --new         # make an environment called dev
+tools/liberoxs --env dev               # cmd.exe in this terminal
+tools/liberoxs --env dev --desktop     # the desktop, in a Mac window
 ```
 
-The first run copies `LiberNT.img` to `~/.liberoxs/envs/default/disk.img` (an APFS clone, so it is instant). Each run rebuilds the Mac
+`--new` copies `LiberNT.img` to `~/.liberoxs/envs/dev/disk.img` (an APFS clone, so it is instant). Each run rebuilds the Mac
 side if it is out of date (`tools/run-kstart.sh`) and signs `kstart` for the Hypervisor framework with an ad-hoc
 signature. No password or system setting is needed.
 
