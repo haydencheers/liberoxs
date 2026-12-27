@@ -1,50 +1,7 @@
 #!/bin/sh
 # liberoxs: start Windows (LiberNT) in this macOS process and run one program
 # in this terminal, as its console.
-# A Windows here is an environment: it has a name, its own disk, programs and accounts, and is made before
-# it is used. There is no default one; all but --envs and --manager need --env NAME.
-#   tools/liberoxs --env NAME --new          make one
-#   tools/liberoxs --env NAME                cmd.exe
-#   tools/liberoxs --env NAME ver.exe        any command line, run by Windows
-#   tools/liberoxs --env NAME cmd /c dir C:\\  ... exits with the program's exit code
-#   tools/liberoxs --env NAME --convert         an old disk, kept in memory (before 24 December 2026), becomes a hard disk; X: stays
-#   tools/liberoxs --env NAME --update         bring Windows' own files up to the built image; programs,
-#                                   accounts and files stay (tools/update/update.sh)
-#   tools/liberoxs --env NAME --compact        give the room of files deleted in Windows back to the Mac
-#   tools/liberoxs --env NAME --fresh [...]    start again from the built disk image; this erases
-#                                   the programs, accounts and files on it
-#   tools/liberoxs --env NAME --share DIR [...]  the Mac folder DIR as drive M: (read and
-#                                   written in place; LIBEROXS_SHARE_DRIVE=letter)
-#   tools/liberoxs --env NAME --pwsh [args]    PowerShell 7 (unpacked in ~/.liberoxs/pwsh; copied
-#                                   onto the disk the first time)
-#   tools/liberoxs --env NAME --publish 8080:80 [...]   the Mac's port 8080 leads to port 80 in Windows, for this Mac only
-#                                   (0.0.0.0:8080:80: for others too; .../udp for UDP). Repeat for more ports.
-#                                   --set publish=8080:80,3389:3389 keeps them for every start
-#   tools/liberoxs --env NAME --core [...]     a faster start for command-line programs: no services,
-#                                   logon or disk check (docs/using.md)
-#   tools/liberoxs --env NAME --desktop        the Windows desktop in a Mac window, logged on;
-#                                   --window [program] for one program in it. Closing the window shuts Windows down.
-#   tools/liberoxs --env NAME --app notepad    a trial: no Windows screen, each window of the program is one of the Mac's
-#                                   Keep its icon in the Dock: a click there starts it again, and Windows if need be
-#   tools/liberoxs --env NAME --no-clipboard --desktop   the Mac's clipboard and Windows' stay apart
-#   tools/liberoxs --env NAME --screen 1600x900 --desktop   the size of Windows' screen, or full: all of the
-#                                   Mac's; without it, the largest usual size that fits
-#   tools/liberoxs --env NAME --from OTHER --new   make it as a copy of OTHER
-#   tools/liberoxs --envs           the environments there are
-#   tools/liberoxs --env NAME --set cpus=4 --set memory=4 --set disk=128
-#                                   how many processors (1 to 8; 2), how much memory (GB; 2) it starts with, and how
-#                                   large its disk is (GB; 64, only larger). Kept in DISK.settings
-#   tools/liberoxs --env NAME --stop  shut its Windows down, as from the Start menu; --stop --now without asking its programs
-#   tools/liberoxs --manager        the app with all of this to click on
-#   tools/liberoxs --env NAME --remove       put it into the Mac's Trash
-#   tools/liberoxs --env NAME --login [...]    as Windows' user when they have a password: asks for it (without one it needs no asking)
-#   tools/liberoxs --env NAME --system [...]   as SYSTEM, not as Windows' user
-# While Windows runs, the same commands in other terminals join it, up to 15 at a time: each gets a console of
-# its own; with the desktop open, as its user, and --window opens the program there. Ctrl+] then only leaves.
-# Windows's disk (C:; X: on a disk made before 24 December 2026) keeps its changes in ~/.liberoxs/envs/NAME/disk.img (LIBEROXS_HOME for another folder), a copy of the built
-# image made the first time. Keys typed while Windows starts are kept. Ctrl+]
-# stops liberoxs at any time (changes not yet written may then be lost).
-# The host's own messages go to liberoxs.log beside the disk (LIBEROXS_HOSTLOG).
+# tools/liberoxs --help says how it is used (usage, below); docs/using.md says more.
 here=$(cd "$(dirname "$0")/.." && pwd)
 image=$here/libernt/output-Clang-arm64-debug-liberoxs-O2/LiberNT.img
 # What is the user's and not built: the environments, the programs' apps for the Dock, PowerShell
@@ -54,6 +11,55 @@ image=$here/libernt/output-Clang-arm64-debug-liberoxs-O2/LiberNT.img
 pin=$(awk '$1 == "libernt" { print $3 }' "$here/UPSTREAM")
 pin_of() { cat "$1.pin" 2>/dev/null || echo e2499530df3ce7c3941ba5f210ef2e3939b863cf; }
 image_state() { stat -f '%i %m %z' "$image" 2>/dev/null; }	# which build this is
+usage() {
+	cat <<'END'
+usage: tools/liberoxs --env NAME [options] [Windows command line]
+
+A Windows here is an environment: a name, and its own disk, programs and accounts. It is made before it is
+used; there is no default one. Without a command line you get cmd.exe in this terminal. A command's exit code
+is liberoxs's.
+
+Environments
+  --envs                      list them
+  --env NAME --new            make one
+  --env NAME --from OTHER --new   make it as a copy of OTHER (which must be shut down)
+  --env NAME --remove         put it into the Mac's Trash
+  --manager                   the app with all of this to click on
+
+What to open
+  --desktop                   the Windows desktop in a Mac window; closing it shuts Windows down
+  --window [PROGRAM]          one program, on Windows' screen in a Mac window
+  --app PROGRAM               a trial: each window of the program is a Mac window
+  --pwsh [ARGS]               PowerShell 7 (unpacked in ~/.liberoxs/pwsh; copied onto the disk the first time)
+
+How to start it
+  --core                      faster, for command-line programs: no services, logon or disk check
+  --share DIR                 the Mac folder DIR as drive M:, read and written in place
+  --publish 8080:80           the Mac's port 8080 leads to port 80 in Windows, for this Mac only
+                              (0.0.0.0:8080:80 for others too, .../udp for UDP; repeat for more)
+  --screen 1600x900           the size of Windows' screen, or full
+  --no-clipboard              keep the Mac's clipboard and Windows' apart
+  --login                     as Windows' user when they have a password (in a terminal)
+  --system                    as SYSTEM, not as Windows' user
+
+Looking after one (--env NAME with each)
+  --stop [--now]              shut its Windows down; --now without asking its programs
+  --set cpus=N                processors, 1 to 8 (2)
+  --set memory=GB             memory it starts with (2)
+  --set disk=GB               a larger disk, 64 to 2000; Windows must be off
+  --set publish=8080:80,...   ports for every start
+  --update                    bring Windows' own files up to the built image; programs, accounts and files stay
+  --compact                   give the room of deleted files back to the Mac
+  --convert                   turn an old X: disk (before 24 December 2026) into a hard disk
+  --fresh                     ERASE the disk (programs, accounts, files) and start from the built image
+
+  -h, --help                  this text
+
+While an environment runs, the same command in other terminals joins it (up to 15). Ctrl+] stops liberoxs (in
+a joined terminal it only leaves). Environments are in ~/.liberoxs/envs (LIBEROXS_HOME for another folder).
+More in docs/using.md.
+END
+}
 fail() { echo "liberoxs: $*" >&2; exit "${code:-1}"; }
 running() { lsof -t -- "$1" >/dev/null 2>&1; }
 disk_of() {	# the disk of an environment
@@ -105,8 +111,10 @@ plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, 1 f
 	done
 }
 env= disk= now= sets= action= from= pwsh= desktop= code= publishing= new=	# not what the shell has under these names
+[ $# -gt 0 ] || { usage >&2; exit 2; }
 while :; do
 	case $1 in
+	-h|--help) usage; exit 0 ;;
 	--env) disk=$(disk_of "$2") || { code=2; fail "--env needs a name of letters, digits, '.', '-' and '_'"; }
 		env=$2; shift 2 ;;
 	--envs) if [ "$2" = --plain ]; then plain; else list; fi; exit 0 ;;
@@ -132,6 +140,8 @@ while :; do
 	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }
 		LIBEROXS_SHARE=$2; export LIBEROXS_SHARE; shift 2 ;;
 	--no-clipboard) shift; LIBEROXS_CLIPBOARD=0; export LIBEROXS_CLIPBOARD ;;
+	--*) [ -n "$pwsh" ] || { code=2; fail "there is no option $1; tools/liberoxs --help lists them"; }
+		break ;;
 	*) break ;;
 	esac
 done
