@@ -54,6 +54,8 @@ NTSTATUS NTAPI NtOpenEvent(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTE
 #define AGENT_FRONT   15
 #define AGENT_PROGRAM 16
 #define AGENT_CLOSE   17
+#define AGENT_PLACE_WINDOW 40
+#define AGENT_CLOSE_WINDOW 41
 #define AGENT_SMALL   18
 #define AGENT_SCREENS 19
 #define AGENT_MENU    20
@@ -907,6 +909,21 @@ static void FromMac(void)
             case AGENT_CLOSE:
                 CloseProgram(*(DWORD *)message);
                 break;
+            case AGENT_PLACE_WINDOW:
+                if (bytes >= 6 * sizeof(DWORD))
+                {
+                    const LONG *move = (const LONG *)message;    /* struct agent_move */
+                    HWND window = ULongToHandle(((const DWORD *)message)[0]);
+
+                    if (move[1])
+                        PostMessageW(window, WM_SYSCOMMAND, IsZoomed(window) ? SC_RESTORE : SC_MAXIMIZE, 0);
+                    else
+                        SetWindowPos(window, NULL, move[2], move[3], move[4], move[5], SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                }
+                break;
+            case AGENT_CLOSE_WINDOW:
+                PostMessageW(ULongToHandle(*(DWORD *)message), WM_SYSCOMMAND, SC_CLOSE, 0);
+                break;
             case AGENT_SMALL:
                 PostMessageW(ULongToHandle(*(DWORD *)message), WM_SYSCOMMAND, SC_MINIMIZE, 0);
                 break;
@@ -1106,6 +1123,17 @@ static BOOL CALLBACK See(HWND window, LPARAM front)
         seen->Is |= 2;
     if (iconic)
         seen->Is |= 4;
+    /* a title bar that Windows draws itself, not the program: the Mac may put its own there */
+    if (!iconic && !(seen->Is & 2) && (style & WS_CAPTION) == WS_CAPTION && !(more & WS_EX_TOOLWINDOW))
+    {
+        POINT origin = { 0, 0 };
+        LONG caption = GetSystemMetrics(SM_CYCAPTION), border;
+
+        ClientToScreen(window, &origin);
+        border = origin.x - place.left;
+        if (border >= 0 && border < 64 && origin.y - place.top >= caption && caption + border < 256)
+            seen->Is |= (DWORD)(caption + border) << 8 | (DWORD)border << 16 | ((style & WS_THICKFRAME) ? 8 : 0);
+    }
     InternalGetWindowText(window, seen->Title, ARRAYSIZE(seen->Title));
     NowCount++;
     return TRUE;

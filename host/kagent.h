@@ -41,11 +41,15 @@ enum {
 	VIEW_RAISE,		/* to the app: come to the front */
 	VIEW_PLACE,		/* to the app: where Windows' desktop is: struct agent_place */
 	VIEW_SCRIPT,		/* to the app: a command of LIBEROXS_VIEW_SCRIPT */
+	/* a spike, Mac title bars (LIBEROXS_MAC_TITLES=1): */
+	AGENT_PLACE_WINDOW = 40,	/* to Windows: the user moved, sized or zoomed a window on the Mac: struct agent_move */
+	AGENT_CLOSE_WINDOW = 41,	/* to Windows: close this window (a 32-bit number) */
 };
 struct agent_window {
 	uint32_t number;	/* its HWND */
 	int32_t x, y, w, h;	/* pixels of Windows' screen */
-	uint32_t is;		/* 1: in front, 2: a menu, a tip or the like: never takes the keyboard, 4: minimised */
+	uint32_t is;		/* 1: in front, 2: a menu, a tip or the like: never takes the keyboard, 4: minimised, 8: can be sized;
+				 * bits 8-15: the height of Windows' title bar with its border, 0: none of its own; 16-23: its border */
 	uint32_t program;	/* struct agent_program's number */
 	uint16_t title[64];	/* UTF-16, ends with a 0 */
 };
@@ -65,6 +69,7 @@ struct agent_picture {
 #define PICTURE_ALPHA	0x00000002u	/* all of it is see-through: alpha of 255 */
 #define PICTURE_PIXELS	0x10000000u	/* each pixel has its own alpha, multiplied in */
 #define PICTURE_SHAPED	0x00800000u
+struct agent_move { uint32_t number, zoom; int32_t x, y, w, h; };	/* zoom 1: maximise or restore instead */
 struct agent_screens {	/* sdk/include/libernt/lxscreens.h */
 	uint32_t count;
 	struct { uint32_t id; int32_t left, top, right, bottom; } screen[16];	/* Windows' pixels; the first is the main one, at 0,0 */

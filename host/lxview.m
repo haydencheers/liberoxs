@@ -479,6 +479,8 @@ static NSUInteger wcslen16(const uint16_t *s, NSUInteger most) { NSUInteger n = 
 @property (strong) NSData *shown;	/* its pixels, cut out of the screen */
 @property BOOL own;		/* it has had its own pixels, changed so many times */
 @property uint32_t changes;
+@property uint32_t top, side;	/* pixels of Windows' title bar and border left out: the Mac's title bar is there */
+@property double moved;		/* when the user last moved or sized it */
 @end
 @implementation Piece
 - (BOOL)canBecomeKeyWindow { return !self.tip; }
@@ -509,6 +511,7 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 @property (strong) NSData *waiting;	/* a list from before Windows did what we asked, perhaps */
 @property double quiet;		/* until then */
 @property uint32_t asked;	/* the window we asked to be in front */
+@property BOOL placing;		/* we are moving a window, not the user */
 @end
 @implementation Pieces
 /* a place in Windows' pixels as one on the Mac's screen */
@@ -535,11 +538,31 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 {
 	for (Piece *w in self.all.objectEnumerator) {
 		ScreenView *v = (ScreenView *)w.contentView;
-		NSRect at = [self onMac:v.piece];
-		if (!NSEqualRects(w.frame, at)) [w setFrame:at display:NO];
+		[self put:w at:[w frameRectForContentRect:[self onMac:v.piece]]];
 		[v sharpness];
 	}
 }
+- (void)put:(Piece *)w at:(NSRect)frame
+{
+	if (NSEqualRects(w.frame, frame)) return;
+	self.placing = YES;
+	[w setFrame:frame display:NO];
+	self.placing = NO;
+}
+- (void)moved:(Piece *)w zoom:(uint32_t)zoomed
+{
+	if (self.placing || !(w.styleMask & NSWindowStyleMaskTitled) || w.miniaturized) return;
+	NSRect c = [w contentRectForFrameRect:w.frame];
+	struct agent_move m = { ((ScreenView *)w.contentView).number, zoomed,
+		(int32_t)lround((c.origin.x - area.origin.x) * density) - (int32_t)w.side, (int32_t)lround((NSMaxY(area) - NSMaxY(c)) * density) - (int32_t)w.top,
+		(int32_t)lround(c.size.width * density) + 2 * (int32_t)w.side, (int32_t)lround(c.size.height * density) + (int32_t)(w.top + w.side) };
+	if (!zoomed) w.moved = CACurrentMediaTime();
+	send_message(AGENT_PLACE_WINDOW, [NSData dataWithBytes:&m length:sizeof m]);
+}
+- (void)windowDidMove:(NSNotification *)note { [self moved:note.object zoom:0]; }
+- (void)windowDidResize:(NSNotification *)note { [self moved:note.object zoom:0]; }
+- (BOOL)windowShouldZoom:(NSWindow *)w toFrame:(NSRect)frame { (void)frame; [self moved:(Piece *)w zoom:1]; return NO; }
+- (BOOL)windowShouldClose:(NSWindow *)w { send_number(AGENT_CLOSE_WINDOW, ((ScreenView *)w.contentView).number); return NO; }
 - (void)behind	/* the black, just behind the full window */
 {
 	Piece *w = self.big ? self.all[@(self.big)] : nil;
@@ -560,7 +583,7 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 	if (self.big) { [self small]; return; }
 	Piece *w = [from isKindOfClass:Piece.class] ? from : (Piece *)NSApp.keyWindow;
 	if (![w isKindOfClass:Piece.class]) w = self.front ? self.all[@(self.front)] : nil;
-	if (!w || w.tip) return;
+	if (!w || w.tip || (w.styleMask & NSWindowStyleMaskTitled)) return;	/* the green button zooms such a one */
 	self.big = ((ScreenView *)w.contentView).number;
 	self.black = [[NSWindow alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
 	self.black.releasedWhenClosed = NO;
@@ -587,9 +610,15 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 		size_t w, h;
 		NSData *d = own ? [self own:own at:place for:p width:&w height:&h clear:&clear] : [self cut:p width:&w height:&h];
 		if (!d) continue;
+		size_t left = own ? p.side : 0, above = own ? p.top : 0;	/* a cut of the screen is without them already */
 		CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)d);
 		CGImageRef image = CGImageCreate(w, h, 8, 32, w * 4, space,
 			kCGBitmapByteOrder32Little | (clear ? (CGBitmapInfo)kCGImageAlphaPremultipliedFirst : (CGBitmapInfo)kCGImageAlphaNoneSkipFirst), provider, NULL, false, kCGRenderingIntentDefault);
+		if (image && above && w > 2 * left && h > above + left) {
+			CGImageRef inside = CGImageCreateWithImageInRect(image, CGRectMake(left, above, w - 2 * left, h - above - left));
+			CGImageRelease(image);
+			image = inside;
+		}
 		v.layer.contents = (__bridge id)image;
 		if (p.opaque == clear) { p.opaque = !clear; p.backgroundColor = clear ? NSColor.clearColor : NSColor.windowBackgroundColor; }
 		if (clear) [p performSelector:@selector(invalidateShadow) withObject:nil afterDelay:0];
@@ -695,9 +724,22 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 			if (!w.minimised) { w.minimised = YES; [w miniaturize:nil]; }
 			continue;
 		}
-		NSRect at = [self onMac:NSMakeRect(a->x, a->y, a->w, a->h)];
+		uint32_t top = self.big ? 0 : (a->is >> 8) & 0xFF, side = top ? (a->is >> 16) & 0xFF : 0;
+		NSRect c = NSMakeRect(a->x + (int)side, a->y + (int)top, a->w - 2 * (int)side, a->h - (int)(top + side));
+		if (top && (c.size.width < 1 || c.size.height < 1)) { top = side = 0; c = NSMakeRect(a->x, a->y, a->w, a->h); }
+		NSRect at = [self onMac:c];
+		if (w && !self.big && (w.top != top || w.side != side)) {	/* it has a title bar now, or no longer: another window */
+			[w orderOut:nil];
+			w.delegate = nil;
+			[self.all removeObjectForKey:key];
+			w = nil;
+		}
 		if (!w) {
-			w = [[Piece alloc] initWithContentRect:at styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
+			NSWindowStyleMask style = top ? NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | ((a->is & 8) ? NSWindowStyleMaskResizable : 0) : NSWindowStyleMaskBorderless;
+			w = [[Piece alloc] initWithContentRect:at styleMask:style | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
+			w.top = top;
+			w.side = side;
+			if (top) w.collectionBehavior = NSWindowCollectionBehaviorFullScreenNone;
 			w.releasedWhenClosed = NO;
 			w.animationBehavior = NSWindowAnimationBehaviorNone;
 			w.tip = (a->is & 2) != 0;
@@ -717,8 +759,9 @@ static const struct agent_picture *picture_of(uint32_t number, const uint8_t **p
 		if (w.minimised) { w.minimised = NO; [w deminiaturize:nil]; }
 		NSString *t = [NSString stringWithCharacters:a->title length:wcslen16(a->title, 64)];
 		if (![w.title isEqualToString:t]) { w.title = t; if (!w.tip && t.length) [NSApp changeWindowsItem:w title:t filename:NO]; }
-		((ScreenView *)w.contentView).piece = NSMakeRect(a->x, a->y, a->w, a->h);
-		if (!NSEqualRects(w.frame, at)) [w setFrame:at display:NO];
+		((ScreenView *)w.contentView).piece = w.top ? c : NSMakeRect(a->x, a->y, a->w, a->h);
+		/* not from under the user's hand: what Windows says while a window is dragged is older than where it is */
+		if (!w.inLiveResize && CACurrentMediaTime() - w.moved > 0.6) [self put:w at:[w frameRectForContentRect:at]];
 	}
 	for (NSNumber *key in self.all.allKeys) if (![order containsObject:key]) { [self.all[key] orderOut:nil]; self.all[key].delegate = nil; [self.all removeObjectForKey:key]; }
 	self.order = order;
@@ -1019,6 +1062,11 @@ static int32_t asked_w, asked_h;
 				ScreenView *v = (ScreenView *)self.pieces.all.objectEnumerator.nextObject.contentView;
 				for (uint16_t b = 0; b < 3; b++) [v move:NSMakePoint(w[2].doubleValue, w[3].doubleValue) buttons:b];	/* there, down, up */
 			}
+			/* the Mac title bar's: drag it (shift DX DY), its green and red buttons */
+			else if ([w[1] isEqual:@"shift"] && w.count == 4) { for (Piece *p in self.pieces.all.objectEnumerator) if (!p.tip)
+				[p setFrameOrigin:NSMakePoint(p.frame.origin.x + w[2].doubleValue, p.frame.origin.y + w[3].doubleValue)]; }
+			else if ([w[1] isEqual:@"zoom"]) { for (Piece *p in self.pieces.all.objectEnumerator) if (!p.tip) [p performZoom:nil]; }
+			else if ([w[1] isEqual:@"closebox"]) { for (Piece *p in self.pieces.all.objectEnumerator) if (!p.tip) [p performClose:nil]; }
 			else if ([w[1] isEqual:@"restore"]) { for (Piece *p in self.pieces.all.objectEnumerator) if (p.miniaturized) [p deminiaturize:nil]; }	/* as from the Dock */
 			else if ([w[1] isEqual:@"minimise"]) [NSApp.keyWindow miniaturize:nil];
 			else if ([w[1] isEqual:@"quit"] && [one hasSuffix:app_name()]) [NSApp terminate:nil];
@@ -1576,7 +1624,12 @@ static BOOL take_screen(int fd, size_t bytes, double left, double top)
 	for (Program *p in self.programs.objectEnumerator) {
 		NSMutableData *own = [NSMutableData new];
 		NSUInteger minimised = 0;
-		for (NSUInteger i = 0; i < n; i++) if (list[i].program == p.number) { [own appendBytes:&list[i] length:sizeof *list]; minimised += (list[i].is & 4) != 0; }
+		for (NSUInteger i = 0; i < n; i++) if (list[i].program == p.number) {
+			struct agent_window a = list[i];
+			if (!getenv("LIBEROXS_MAC_TITLES")) a.is &= 0xFF;	/* a spike: Mac title bars only when asked for */
+			[own appendBytes:&a length:sizeof a];
+			minimised += (a.is & 4) != 0;
+		}
 		p.windows = own.length / sizeof *list;
 		if (p.windows > minimised && p.fd < 0) [self start:p];
 		[p send:AGENT_WINDOWS data:own];
