@@ -12,7 +12,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 22 insertions(+), 1 deletion(-)
 
 diff --git a/ntos/mm/arch/arm64/cpu.c b/ntos/mm/arch/arm64/cpu.c
-index c3ca321c..3762b707 100644
+index c3ca321c4..3762b7074 100644
 --- a/ntos/mm/arch/arm64/cpu.c
 +++ b/ntos/mm/arch/arm64/cpu.c
 @@ -102,6 +102,10 @@ MiArchDebugMapFrame(_In_ ULONG64 Frame)
@@ -43,7 +43,7 @@ index c3ca321c..3762b707 100644
      {
          MiArm64Dsb(ISHST);
 diff --git a/ntos/mm/arch/arm64/tlb.c b/ntos/mm/arch/arm64/tlb.c
-index 517d1f73..e9606f8e 100644
+index 517d1f733..e9606f8ed 100644
 --- a/ntos/mm/arch/arm64/tlb.c
 +++ b/ntos/mm/arch/arm64/tlb.c
 @@ -10,6 +10,14 @@

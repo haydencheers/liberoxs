@@ -9,10 +9,10 @@ Subject: [PATCH] liberoxs: build ke/arm64/liberoxs.c (the liberoxs entry)
  1 file changed, 1 insertion(+)
 
 diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
-index 5976f9c0..73ede11c 100644
+index e5a4285b7..0644909c7 100644
 --- a/ntos/ntos.cmake
 +++ b/ntos/ntos.cmake
-@@ -560,6 +560,7 @@ elseif(ARCH STREQUAL "arm64")
+@@ -561,6 +561,7 @@ elseif(ARCH STREQUAL "arm64")
          ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/ipi.c
          ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/irql.c
          ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/kiinit.c

@@ -12,7 +12,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 4 insertions(+)
 
 diff --git a/ntos/ps/psprocess.c b/ntos/ps/psprocess.c
-index 7784ec05..218826eb 100644
+index 7784ec05f..218826eb7 100644
 --- a/ntos/ps/psprocess.c
 +++ b/ntos/ps/psprocess.c
 @@ -246,6 +246,10 @@ PspAllocateProcess(

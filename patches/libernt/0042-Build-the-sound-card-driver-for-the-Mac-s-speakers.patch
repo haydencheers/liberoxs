@@ -9,7 +9,7 @@ lxaudio (liberoxs's overlay) uses k1xaudio's Windows side.
  1 file changed, 4 insertions(+)
 
 diff --git a/drivers/wdm/audio/drivers/CMakeLists.txt b/drivers/wdm/audio/drivers/CMakeLists.txt
-index 18ac2e0f..b186988c 100644
+index 18ac2e0f1..b186988c2 100644
 --- a/drivers/wdm/audio/drivers/CMakeLists.txt
 +++ b/drivers/wdm/audio/drivers/CMakeLists.txt
 @@ -6,6 +6,10 @@ if((ARCH STREQUAL "arm64") AND APPLE_SILICON_SUPPORT)

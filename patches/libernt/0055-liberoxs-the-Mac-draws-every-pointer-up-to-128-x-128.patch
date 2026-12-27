@@ -12,10 +12,10 @@ Subject: [PATCH] liberoxs: the Mac draws every pointer: up to 128 x 128,
  4 files changed, 76 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/directx/dxgkrnl/display.c b/drivers/directx/dxgkrnl/display.c
-index c4dd634d..82231496 100644
+index 522279567..2d0461a2e 100644
 --- a/drivers/directx/dxgkrnl/display.c
 +++ b/drivers/directx/dxgkrnl/display.c
-@@ -5585,8 +5585,14 @@ DxgkpPointerBridgeSetShape(
+@@ -5678,8 +5678,14 @@ DxgkpPointerBridgeSetShape(
      ShapeArgs.VidPnSourceId = VidPnSourceId;
      ShapeArgs.pPixels = Attributes->Pixels;
      /* The display driver already offset Column/Row by the hot spot. */
@@ -31,7 +31,7 @@ index c4dd634d..82231496 100644
      if (!DxgkAcquireMiniportCallback(Adapter))
          return STATUS_DELETE_PENDING;
 diff --git a/sdk/lib/drivers/softgpu/pointer.c b/sdk/lib/drivers/softgpu/pointer.c
-index 015db623..f2a90ff7 100644
+index 015db6233..f2a90ff74 100644
 --- a/sdk/lib/drivers/softgpu/pointer.c
 +++ b/sdk/lib/drivers/softgpu/pointer.c
 @@ -60,8 +60,13 @@ SoftGpuPointerClip(
@@ -49,7 +49,7 @@ index 015db623..f2a90ff7 100644
      LONGLONG Bottom;
      LONGLONG OriginX;
 diff --git a/sdk/lib/drivers/softgpu/softgpu.h b/sdk/lib/drivers/softgpu/softgpu.h
-index a0d0acfb..11bbb2bd 100644
+index 6b92f6564..4ba3f1a81 100644
 --- a/sdk/lib/drivers/softgpu/softgpu.h
 +++ b/sdk/lib/drivers/softgpu/softgpu.h
 @@ -147,10 +147,16 @@ InbvGetGopFrameBufferInfo(
@@ -71,7 +71,7 @@ index a0d0acfb..11bbb2bd 100644
  #define SOFTGPU_EDID_SIZE               128UL
  #define SOFTGPU_DESKTOP_WORKING_SURFACE_COUNT 12UL
 diff --git a/subsystems/win/win32k/drivers/displays/cdd/pointer.c b/subsystems/win/win32k/drivers/displays/cdd/pointer.c
-index b242efda..8675ad02 100644
+index b242efda6..8675ad029 100644
 --- a/subsystems/win/win32k/drivers/displays/cdd/pointer.c
 +++ b/subsystems/win/win32k/drivers/displays/cdd/pointer.c
 @@ -113,6 +113,46 @@ RcddDisableHardwarePointer(

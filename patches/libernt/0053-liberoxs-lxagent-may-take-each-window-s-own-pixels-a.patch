@@ -13,7 +13,7 @@ Subject: [PATCH] liberoxs: lxagent may take each window's own pixels, as a
  5 files changed, 42 insertions(+)
 
 diff --git a/subsystems/win/win32k/user/ntuser/composition.c b/subsystems/win/win32k/user/ntuser/composition.c
-index 0914ffd8..c7775451 100644
+index 2629cca22..bdb509989 100644
 --- a/subsystems/win/win32k/user/ntuser/composition.c
 +++ b/subsystems/win/win32k/user/ntuser/composition.c
 @@ -24,6 +24,11 @@ DBG_DEFAULT_CHANNEL(UserPainting);
@@ -28,7 +28,7 @@ index 0914ffd8..c7775451 100644
  
  /*
   * PWND -> redirection-surface map. A fixed side table keeps the WND structure
-@@ -5572,10 +5577,17 @@ IntCompositionCreateDwmEvent(_Out_ PKEVENT *ppEvent)
+@@ -6053,10 +6058,17 @@ IntCompositionCreateDwmEvent(_Out_ PKEVENT *ppEvent)
      return hEvent;
  }
  
@@ -46,7 +46,7 @@ index 0914ffd8..c7775451 100644
      UNICODE_STRING SystemRoot;
      PUNICODE_STRING ImageName;
      PVOID Buffer;
-@@ -5583,6 +5595,9 @@ IntCompositionIsDwmProcess(VOID)
+@@ -6064,6 +6076,9 @@ IntCompositionIsDwmProcess(VOID)
      NTSTATUS Status;
      BOOL IsDwm = FALSE;
  
@@ -56,7 +56,7 @@ index 0914ffd8..c7775451 100644
      Status = ZwQueryInformationProcess(NtCurrentProcess(), ProcessImageFileNameWin32, NULL, 0, &Length);
      if (Status != STATUS_INFO_LENGTH_MISMATCH || Length < sizeof(UNICODE_STRING) || Length > 0x10000)
          return FALSE;
-@@ -5615,6 +5630,19 @@ IntCompositionIsDwmProcess(VOID)
+@@ -6096,6 +6111,19 @@ IntCompositionIsDwmProcess(VOID)
      return IsDwm;
  }
  
@@ -77,10 +77,10 @@ index 0914ffd8..c7775451 100644
  IntCompositionIsCompositorProcess(_In_opt_ PEPROCESS Process)
  {
 diff --git a/subsystems/win/win32k/user/ntuser/composition.h b/subsystems/win/win32k/user/ntuser/composition.h
-index 2a7f0e2f..2d844b73 100644
+index 97fc545a0..ad3587eb5 100644
 --- a/subsystems/win/win32k/user/ntuser/composition.h
 +++ b/subsystems/win/win32k/user/ntuser/composition.h
-@@ -123,6 +123,9 @@ NTSTATUS IntCompositionSetEnabled(BOOL bEnable);
+@@ -126,6 +126,9 @@ NTSTATUS IntCompositionSetEnabled(BOOL bEnable);
  /* dwm.exe attach/detach (ONEPARAM_ROUTINE_DWMATTACH): DWM_ATTACH exchange —
   * returns the damage wake + vblank pacing event handles in dwm's process. */
  NTSTATUS IntCompositionDwmAttach(_In_ PVOID pUser);
@@ -91,7 +91,7 @@ index 2a7f0e2f..2d844b73 100644
  /* Called under USER before the exiting process loses its GDI state. */
  VOID IntCompositionCleanupProcess(_In_ PEPROCESS Process);
 diff --git a/subsystems/win/win32k/user/ntuser/dpi.c b/subsystems/win/win32k/user/ntuser/dpi.c
-index 86207a03..8fa67026 100644
+index 86207a03a..8fa67026b 100644
 --- a/subsystems/win/win32k/user/ntuser/dpi.c
 +++ b/subsystems/win/win32k/user/ntuser/dpi.c
 @@ -10,6 +10,10 @@
@@ -106,10 +106,10 @@ index 86207a03..8fa67026 100644
  }
  
 diff --git a/subsystems/win/win32k/user/ntuser/nonclient.c b/subsystems/win/win32k/user/ntuser/nonclient.c
-index abd61494..d98dcc08 100644
+index e665c91e7..c3ffb4654 100644
 --- a/subsystems/win/win32k/user/ntuser/nonclient.c
 +++ b/subsystems/win/win32k/user/ntuser/nonclient.c
-@@ -1031,6 +1031,9 @@ NC_DwmOwnsFrame(PWND pWnd)
+@@ -1040,6 +1040,9 @@ NC_DwmOwnsFrame(PWND pWnd)
  {
     return pWnd != NULL &&
            IntCompositionIsDwmAttached() &&
@@ -120,10 +120,10 @@ index abd61494..d98dcc08 100644
            (pWnd->style & WS_CAPTION) == WS_CAPTION;
  }
 diff --git a/subsystems/win/win32k/user/ntuser/simplecall.c b/subsystems/win/win32k/user/ntuser/simplecall.c
-index 069ccf18..3acc2026 100644
+index 1dde3a403..10f20ac6e 100644
 --- a/subsystems/win/win32k/user/ntuser/simplecall.c
 +++ b/subsystems/win/win32k/user/ntuser/simplecall.c
-@@ -569,6 +569,10 @@ NtUserCallOneParam(
+@@ -570,6 +570,10 @@ NtUserCallOneParam(
          case ONEPARAM_ROUTINE_DWMISENABLED:
              UNREFERENCED_PARAMETER(Param);
              Result = IntCompositionIsEnabled();

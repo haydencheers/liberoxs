@@ -18,7 +18,7 @@ into output-*-liberoxs.
  5 files changed, 23 insertions(+), 4 deletions(-)
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 3f3568dd..dda47b6b 100644
+index b4450375d..df2a41fe9 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -16,6 +16,12 @@ endif()
@@ -35,7 +35,7 @@ index 3f3568dd..dda47b6b 100644
  set(CMAKE_INCLUDE_DIRECTORIES_PROJECT_BEFORE ON)
  set(CMAKE_SHARED_LIBRARY_PREFIX "")
 diff --git a/configure.sh b/configure.sh
-index 49e4e240..ed7e44f9 100755
+index 49e4e240b..ed7e44f99 100755
 --- a/configure.sh
 +++ b/configure.sh
 @@ -578,6 +578,8 @@ else
@@ -48,7 +48,7 @@ index 49e4e240..ed7e44f9 100755
  EXPECTED_BUILD_DIR="$REACTOS_SOURCE_DIR/$REACTOS_OUTPUT_PATH"
  
 diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
-index 53dae785..e83ccf76 100644
+index 53dae785b..e83ccf760 100644
 --- a/ntos/include/internal/arm64/ke.h
 +++ b/ntos/include/internal/arm64/ke.h
 @@ -766,7 +766,9 @@ KiSetCurrentIrql(
@@ -63,7 +63,7 @@ index 53dae785..e83ccf76 100644
      __writex18byte(ARM64_KPCR_CURRENT_IRQL, (UCHAR)Value);
      _ReadWriteBarrier();
 diff --git a/ntos/ke/arm64/irql.c b/ntos/ke/arm64/irql.c
-index 3be1b282..f82544ba 100644
+index 3be1b282f..f82544bab 100644
 --- a/ntos/ke/arm64/irql.c
 +++ b/ntos/ke/arm64/irql.c
 @@ -77,7 +77,9 @@ KiQueryCurrentProcessorNumber(VOID)
@@ -78,7 +78,7 @@ index 3be1b282..f82544ba 100644
  #else
      __asm__ __volatile__("ldr %w0, [x18, #" ARM64_KPCR_STRINGIFY(ARM64_KPCR_PRCB_NUMBER) "]"
 diff --git a/sdk/include/ndk/arm64/ketypes.h b/sdk/include/ndk/arm64/ketypes.h
-index 158ababf..402bd7d9 100644
+index 158ababf1..402bd7d92 100644
 --- a/sdk/include/ndk/arm64/ketypes.h
 +++ b/sdk/include/ndk/arm64/ketypes.h
 @@ -1035,7 +1035,11 @@ extern NTKERNELAPI BOOLEAN KeArm64DpcRoutineActive;

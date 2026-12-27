@@ -11,7 +11,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 6 insertions(+)
 
 diff --git a/ntos/mm/nt/ntfault.c b/ntos/mm/nt/ntfault.c
-index 42893dfe..73a7f507 100644
+index 42893dfea..73a7f5078 100644
 --- a/ntos/mm/nt/ntfault.c
 +++ b/ntos/mm/nt/ntfault.c
 @@ -158,6 +158,12 @@ MiCheckForUserStackOverflow(

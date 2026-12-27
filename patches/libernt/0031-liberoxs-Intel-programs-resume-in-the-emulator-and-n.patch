@@ -12,7 +12,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
-index 4a9ad96c..9be0cf2f 100644
+index 4a9ad96ce..9be0cf2f6 100644
 --- a/dll/ntdll/chpe.c
 +++ b/dll/ntdll/chpe.c
 @@ -217,8 +217,9 @@ ChpepIsLoadedImageBase(PVOID ImageBase)

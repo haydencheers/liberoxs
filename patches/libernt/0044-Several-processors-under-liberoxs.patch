@@ -18,7 +18,7 @@ of a processor is waited for as long as it takes.
  8 files changed, 80 insertions(+), 17 deletions(-)
 
 diff --git a/ntos/hal/arm64/start.c b/ntos/hal/arm64/start.c
-index 69b607a0..1cad1623 100644
+index 69b607a0b..1cad16235 100644
 --- a/ntos/hal/arm64/start.c
 +++ b/ntos/hal/arm64/start.c
 @@ -702,6 +702,15 @@ HalStartNextProcessor(
@@ -38,7 +38,7 @@ index 69b607a0..1cad1623 100644
       * Determine which processor to start next, skipping over any MADT GICC
       * entries whose enabled flag is clear. Advancing past disabled cores (rather
 diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
-index 9143fd1a..0ba34c7c 100644
+index 9143fd1a1..0ba34c7c1 100644
 --- a/ntos/include/internal/arm64/ke.h
 +++ b/ntos/include/internal/arm64/ke.h
 @@ -813,7 +813,12 @@ KiSetCurrentIrql(
@@ -56,7 +56,7 @@ index 9143fd1a..0ba34c7c 100644
      _ReadWriteBarrier();
      __writex18byte(ARM64_KPCR_CURRENT_IRQL, (UCHAR)Value);
 diff --git a/ntos/ke/arm64/ctxswitch.S b/ntos/ke/arm64/ctxswitch.S
-index d3e93054..38f5cec7 100644
+index d3e930541..38f5cec7c 100644
 --- a/ntos/ke/arm64/ctxswitch.S
 +++ b/ntos/ke/arm64/ctxswitch.S
 @@ -1,5 +1,8 @@
@@ -104,7 +104,7 @@ index d3e93054..38f5cec7 100644
      msr     tpidr_el0, x9
  #endif
 diff --git a/ntos/ke/arm64/irql.c b/ntos/ke/arm64/irql.c
-index 2c06b87c..bdc96041 100644
+index 2c06b87cf..bdc96041b 100644
 --- a/ntos/ke/arm64/irql.c
 +++ b/ntos/ke/arm64/irql.c
 @@ -79,7 +79,13 @@ KiQueryCurrentProcessorNumber(VOID)
@@ -123,7 +123,7 @@ index 2c06b87c..bdc96041 100644
      Number = __readx18dword(ARM64_KPCR_PRCB_NUMBER);
  #else
 diff --git a/ntos/ke/arm64/kiinit.c b/ntos/ke/arm64/kiinit.c
-index d4fffe05..666995fa 100644
+index d4fffe058..666995fa6 100644
 --- a/ntos/ke/arm64/kiinit.c
 +++ b/ntos/ke/arm64/kiinit.c
 @@ -335,6 +335,9 @@ KiArm64PrepareBootPcr(_Inout_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock)
@@ -157,7 +157,7 @@ index d4fffe05..666995fa 100644
          ARM64_ISB();
  
 diff --git a/ntos/ke/arm64/stubs.c b/ntos/ke/arm64/stubs.c
-index 6e1658b8..cf6e24b2 100644
+index 6e1658b86..cf6e24b27 100644
 --- a/ntos/ke/arm64/stubs.c
 +++ b/ntos/ke/arm64/stubs.c
 @@ -828,6 +828,11 @@ KeStartAllProcessors(
@@ -173,7 +173,7 @@ index 6e1658b8..cf6e24b2 100644
                          HalHaltSystem();
                      if (KeLoaderBlock->Prcb == 0)
 diff --git a/ntos/mm/arch/arm64/cpu.c b/ntos/mm/arch/arm64/cpu.c
-index 3762b707..abd2f57e 100644
+index 3762b7074..abd2f57e0 100644
 --- a/ntos/mm/arch/arm64/cpu.c
 +++ b/ntos/mm/arch/arm64/cpu.c
 @@ -103,7 +103,7 @@ MiArchDebugMapFrame(_In_ ULONG64 Frame)
@@ -196,7 +196,7 @@ index 3762b707..abd2f57e 100644
          __asm__ __volatile__("dsb ish\n\ttlbi vmalle1\n\tdsb ish\n\tisb" ::: "memory");
      }
 diff --git a/sdk/include/ndk/arm64/ketypes.h b/sdk/include/ndk/arm64/ketypes.h
-index 80bfbaef..90d87aeb 100644
+index 80bfbaefb..90d87aebd 100644
 --- a/sdk/include/ndk/arm64/ketypes.h
 +++ b/sdk/include/ndk/arm64/ketypes.h
 @@ -1046,9 +1046,13 @@ extern NTKERNELAPI BOOLEAN KeArm64DpcRoutineActive;

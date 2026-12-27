@@ -11,10 +11,10 @@ time less its bias was off by the zone's offset.
  1 file changed, 3 insertions(+)
 
 diff --git a/ntos/ex/exinit.c b/ntos/ex/exinit.c
-index 547ae92a..f518cf7c 100644
+index af11f6089..2087ecff9 100644
 --- a/ntos/ex/exinit.c
 +++ b/ntos/ex/exinit.c
-@@ -1263,6 +1263,9 @@ Phase1InitializationDiscard(
+@@ -1265,6 +1265,9 @@ Phase1InitializationDiscard(
          /* Whether daylight saving holds was decided above before there was a date: again, now that there is */
          ExRefreshTimeZoneInformation(&BootTime);
          ExUpdateSystemTimeFromCmos(FALSE, 0);
@@ -23,4 +23,4 @@ index 547ae92a..f518cf7c 100644
 +        KeBootTimeBias = 0;
  #endif
      }
- 
+     PspMoveSystemCreateTime(KeBootTime.QuadPart - FirstBootTime);

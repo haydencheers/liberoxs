@@ -18,7 +18,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  4 files changed, 50 insertions(+), 11 deletions(-)
 
 diff --git a/drivers/storage/port/CMakeLists.txt b/drivers/storage/port/CMakeLists.txt
-index 76ca8d9b..cde33dd4 100644
+index 76ca8d9bd..cde33dd43 100644
 --- a/drivers/storage/port/CMakeLists.txt
 +++ b/drivers/storage/port/CMakeLists.txt
 @@ -10,3 +10,6 @@ if(ARCH STREQUAL "amd64")
@@ -29,7 +29,7 @@ index 76ca8d9b..cde33dd4 100644
 +    add_subdirectory(lxdisk)
 +endif()
 diff --git a/image/images.cmake b/image/images.cmake
-index beb3ea97..d52b9db3 100644
+index beb3ea972..d52b9db34 100644
 --- a/image/images.cmake
 +++ b/image/images.cmake
 @@ -480,10 +480,9 @@ endif()
@@ -47,7 +47,7 @@ index beb3ea97..d52b9db3 100644
      set(_preinstall_default_size_mb 1536)
  endif()
 diff --git a/ntos/mm/core/pfndb.c b/ntos/mm/core/pfndb.c
-index 94921377..446fda45 100644
+index c02989fed..b42005b3a 100644
 --- a/ntos/mm/core/pfndb.c
 +++ b/ntos/mm/core/pfndb.c
 @@ -806,17 +806,22 @@ static
@@ -120,7 +120,7 @@ index 94921377..446fda45 100644
      }
  
 diff --git a/ntos/mm/sys/kstack.c b/ntos/mm/sys/kstack.c
-index 69c1cdc2..5afe0006 100644
+index 69c1cdc29..5afe00062 100644
 --- a/ntos/mm/sys/kstack.c
 +++ b/ntos/mm/sys/kstack.c
 @@ -88,9 +88,23 @@ MiCommitStackPages(

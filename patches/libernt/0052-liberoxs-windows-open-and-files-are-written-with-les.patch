@@ -28,7 +28,7 @@ Subject: [PATCH] liberoxs: windows open and files are written with less work
  13 files changed, 217 insertions(+), 19 deletions(-)
 
 diff --git a/ntos/cc/backing/mmbacking.c b/ntos/cc/backing/mmbacking.c
-index 071e49e7..07333be2 100644
+index 071e49e7e..07333be2d 100644
 --- a/ntos/cc/backing/mmbacking.c
 +++ b/ntos/cc/backing/mmbacking.c
 @@ -198,6 +198,10 @@ CcMmMakeViewResident(
@@ -43,11 +43,11 @@ index 071e49e7..07333be2 100644
              Address = (Address | (PAGE_SIZE - 1)) + 1;
          }
 diff --git a/ntos/ex/exlocale.c b/ntos/ex/exlocale.c
-index 7c2faa26..b1c78dd6 100644
+index 6809501be..695e97ad1 100644
 --- a/ntos/ex/exlocale.c
 +++ b/ntos/ex/exlocale.c
-@@ -80,6 +80,48 @@ ExpOpenLocaleKey(
-                      &ObjectAttributes);
+@@ -101,6 +101,48 @@ ExpOpenLocaleKey(
+     return Status;
  }
  
 +/*
@@ -95,7 +95,7 @@ index 7c2faa26..b1c78dd6 100644
  static
  NTSTATUS
  ExpReadLocaleValue(
-@@ -98,7 +140,7 @@ ExpReadLocaleValue(
+@@ -119,7 +161,7 @@ ExpReadLocaleValue(
  
      PAGED_CODE();
  
@@ -104,7 +104,7 @@ index 7c2faa26..b1c78dd6 100644
      if (!NT_SUCCESS(Status))
      {
          return Status;
-@@ -107,7 +149,6 @@ ExpReadLocaleValue(
+@@ -128,7 +170,6 @@ ExpReadLocaleValue(
      Value = ExAllocatePoolZero(PagedPool, Size, EXP_LOCALE_TAG);
      if (Value == NULL)
      {
@@ -112,7 +112,7 @@ index 7c2faa26..b1c78dd6 100644
          return STATUS_INSUFFICIENT_RESOURCES;
      }
  
-@@ -120,7 +161,19 @@ ExpReadLocaleValue(
+@@ -141,7 +182,19 @@ ExpReadLocaleValue(
                               Size,
                               &Returned);
  
@@ -134,10 +134,10 @@ index 7c2faa26..b1c78dd6 100644
      if (NT_SUCCESS(Status))
      {
 diff --git a/subsystems/win/win32k/CMakeLists.txt b/subsystems/win/win32k/CMakeLists.txt
-index b3916fd9..10b81a47 100644
+index 22497ad6b..f87173f7e 100644
 --- a/subsystems/win/win32k/CMakeLists.txt
 +++ b/subsystems/win/win32k/CMakeLists.txt
-@@ -254,6 +254,10 @@ if(KDBG)
+@@ -255,6 +255,10 @@ if(KDBG)
      list(APPEND SOURCE gdi/ntgdi/gdikdbgext.c)
  endif()
  
@@ -149,7 +149,7 @@ index b3916fd9..10b81a47 100644
  
  add_library(win32k MODULE
 diff --git a/subsystems/win/win32k/user/imm32/imm.c b/subsystems/win/win32k/user/imm32/imm.c
-index 9a833a81..8bb622a0 100644
+index 9a833a81f..8bb622a0e 100644
 --- a/subsystems/win/win32k/user/imm32/imm.c
 +++ b/subsystems/win/win32k/user/imm32/imm.c
 @@ -960,6 +960,15 @@ ImmLockClientImc(_In_ HIMC hImc)
@@ -169,7 +169,7 @@ index 9a833a81..8bb622a0 100644
          return NULL;
  
 diff --git a/subsystems/win/win32k/user/imm32/precomp.h b/subsystems/win/win32k/user/imm32/precomp.h
-index 9682ed29..3334dd06 100644
+index 9682ed29c..3334dd06c 100644
 --- a/subsystems/win/win32k/user/imm32/precomp.h
 +++ b/subsystems/win/win32k/user/imm32/precomp.h
 @@ -110,6 +110,7 @@ LPINPUTCONTEXT Imm32InternalLockIMC(HIMC hIMC, BOOL fSelect);
@@ -181,7 +181,7 @@ index 9682ed29..3334dd06 100644
  BOOL Imm32IsImcAnsi(HIMC hIMC);
  BOOL Imm32LoadImeVerInfo(_Out_ PIMEINFOEX pImeInfoEx);
 diff --git a/subsystems/win/win32k/user/imm32/utils.c b/subsystems/win/win32k/user/imm32/utils.c
-index 6366ba71..2e7aba7c 100644
+index 6366ba710..2e7aba7c7 100644
 --- a/subsystems/win/win32k/user/imm32/utils.c
 +++ b/subsystems/win/win32k/user/imm32/utils.c
 @@ -24,8 +24,12 @@ PTHREADINFO FASTCALL Imm32CurrentPti(VOID)
@@ -242,7 +242,7 @@ index 6366ba71..2e7aba7c 100644
  {
      LPVOID pvObj = ValidateHandleNoErr(hObject, uType);
 diff --git a/subsystems/win/win32k/user/ntuser/input.c b/subsystems/win/win32k/user/ntuser/input.c
-index d8f3d6d7..d3d91f44 100644
+index d8f3d6d79..d3d91f44c 100644
 --- a/subsystems/win/win32k/user/ntuser/input.c
 +++ b/subsystems/win/win32k/user/ntuser/input.c
 @@ -1084,7 +1084,7 @@ VOID NTAPI
@@ -325,10 +325,10 @@ index d8f3d6d7..d3d91f44 100644
      {
          ExFreePoolWithTag(gConsoleInputChange, USERTAG_SYSTEM);
 diff --git a/subsystems/win/win32k/user/ntuser/msgqueue.c b/subsystems/win/win32k/user/ntuser/msgqueue.c
-index 294d915c..38c4b137 100644
+index 82a8c58d4..1665b4f27 100644
 --- a/subsystems/win/win32k/user/ntuser/msgqueue.c
 +++ b/subsystems/win/win32k/user/ntuser/msgqueue.c
-@@ -804,6 +804,56 @@ MsqCancelMouseTrackingForMove(PDESKTOP pDesk, PUSER_MESSAGE_QUEUE MessageQueue)
+@@ -801,6 +801,56 @@ MsqCancelMouseTrackingForMove(PDESKTOP pDesk, PUSER_MESSAGE_QUEUE MessageQueue)
     pDesk->spwndTrack = NULL;
  }
  
@@ -386,7 +386,7 @@ index 294d915c..38c4b137 100644
  co_MsqInsertMouseMessage(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Hook)
  {
 diff --git a/subsystems/win/win32k/user/ntuser/msgqueue.h b/subsystems/win/win32k/user/ntuser/msgqueue.h
-index 10d383f0..f4911229 100644
+index 10d383f03..f4911229a 100644
 --- a/subsystems/win/win32k/user/ntuser/msgqueue.h
 +++ b/subsystems/win/win32k/user/ntuser/msgqueue.h
 @@ -231,6 +231,10 @@ VOID FASTCALL IntCoalesceMouseMove(PTHREADINFO);
@@ -401,7 +401,7 @@ index 10d383f0..f4911229 100644
  BOOL FASTCALL MsqIsDblClk(LPMSG Msg, BOOL Remove);
  HWND FASTCALL MsqSetStateWindow(PTHREADINFO pti, ULONG Type, HWND hWnd);
 diff --git a/subsystems/win/win32k/user/ntuser/timer.c b/subsystems/win/win32k/user/ntuser/timer.c
-index a0ea8eac..05d36818 100644
+index a0ea8eaca..05d368181 100644
 --- a/subsystems/win/win32k/user/ntuser/timer.c
 +++ b/subsystems/win/win32k/user/ntuser/timer.c
 @@ -23,8 +23,10 @@ static LONG TimeLast = 0;
@@ -416,10 +416,10 @@ index a0ea8eac..05d36818 100644
  VOID
  APIENTRY
 diff --git a/subsystems/win/win32k/user/ntuser/window.c b/subsystems/win/win32k/user/ntuser/window.c
-index 537b6225..596bf794 100644
+index 8bad93d46..4c8feac0e 100644
 --- a/subsystems/win/win32k/user/ntuser/window.c
 +++ b/subsystems/win/win32k/user/ntuser/window.c
-@@ -3289,7 +3289,6 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
+@@ -3362,7 +3362,6 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
     HWND hWnd;
     PWND pwndTemp;
     PTHREADINFO ti;
@@ -427,7 +427,7 @@ index 537b6225..596bf794 100644
     PWND Window = Object;
  
     ASSERT_REFS_CO(Window); // FIXME: Temp HACK?
-@@ -3446,11 +3445,7 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
+@@ -3519,11 +3518,7 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
      }
  
      /* Generate mouse move message for the next window */
@@ -441,10 +441,10 @@ index 537b6225..596bf794 100644
     IntNotifyWinEvent(EVENT_OBJECT_DESTROY, Window, OBJID_WINDOW, CHILDID_SELF, 0);
  
 diff --git a/subsystems/win/win32k/user/ntuser/winpos.c b/subsystems/win/win32k/user/ntuser/winpos.c
-index 63761d95..655c04be 100644
+index 1cfd1be15..724bcbb50 100644
 --- a/subsystems/win/win32k/user/ntuser/winpos.c
 +++ b/subsystems/win/win32k/user/ntuser/winpos.c
-@@ -3356,12 +3356,7 @@ co_WinPosBatchChanged(PWINPOS_ENTRY Entry)
+@@ -3381,12 +3381,7 @@ co_WinPosBatchChanged(PWINPOS_ENTRY Entry)
     if ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)
     {
        /* Generate mouse move message */
@@ -459,7 +459,7 @@ index 63761d95..655c04be 100644
  
     if (Window && IntIsWindow(WinPos.hwnd) &&
 diff --git a/subsystems/win/win32k/user/user32/misc/imm.c b/subsystems/win/win32k/user/user32/misc/imm.c
-index be3005d4..73ba0418 100644
+index be3005d43..73ba04182 100644
 --- a/subsystems/win/win32k/user/user32/misc/imm.c
 +++ b/subsystems/win/win32k/user/user32/misc/imm.c
 @@ -161,6 +161,22 @@ static BOOL User32CanSetImeWindowToImc(HIMC hIMC, HWND hImeWnd)

@@ -11,7 +11,7 @@ Under LIBEROXS, the device is made only when the FADT exists.
  1 file changed, 7 insertions(+)
 
 diff --git a/hal/arch/common/acpi/halpnpdd.c b/hal/arch/common/acpi/halpnpdd.c
-index 1f357b44..a3eccb2f 100644
+index 1f357b448..a3eccb2f2 100644
 --- a/hal/arch/common/acpi/halpnpdd.c
 +++ b/hal/arch/common/acpi/halpnpdd.c
 @@ -369,6 +369,13 @@ HalpAddDevice(IN PDRIVER_OBJECT DriverObject,

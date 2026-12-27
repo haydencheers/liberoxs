@@ -10,7 +10,7 @@ Subject: [PATCH] liberoxs: keep 4-512 GiB of every process reserved (where the
  2 files changed, 24 insertions(+)
 
 diff --git a/ntos/mm/include/miproc.h b/ntos/mm/include/miproc.h
-index d13171a9..2545fba1 100644
+index d13171a99..2545fba1a 100644
 --- a/ntos/mm/include/miproc.h
 +++ b/ntos/mm/include/miproc.h
 @@ -12,6 +12,11 @@
@@ -26,10 +26,10 @@ index d13171a9..2545fba1 100644
  #define MI_DEFAULT_WS_MAXIMUM     345
  
 diff --git a/ntos/mm/proc/process.c b/ntos/mm/proc/process.c
-index 249223fb..72b64e51 100644
+index ebe312bc8..09290f3df 100644
 --- a/ntos/mm/proc/process.c
 +++ b/ntos/mm/proc/process.c
-@@ -169,6 +169,25 @@ MiProcessCreate(
+@@ -173,6 +173,25 @@ MiProcessCreate(
              MiAddressSpaceDestroy(&Process->Space);
              return Status;
          }

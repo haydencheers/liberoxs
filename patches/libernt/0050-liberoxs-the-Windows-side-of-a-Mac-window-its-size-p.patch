@@ -18,7 +18,7 @@ the host call's operation.
  7 files changed, 198 insertions(+), 1 deletion(-)
 
 diff --git a/base/system/CMakeLists.txt b/base/system/CMakeLists.txt
-index e7349b00..17e0bf9a 100644
+index e7349b004..17e0bf9ab 100644
 --- a/base/system/CMakeLists.txt
 +++ b/base/system/CMakeLists.txt
 @@ -10,6 +10,7 @@ add_subdirectory(expand)
@@ -30,7 +30,7 @@ index e7349b00..17e0bf9a 100644
  endif()
  add_subdirectory(lsass)
 diff --git a/base/system/userinit/userinit.c b/base/system/userinit/userinit.c
-index 073db888..4d837fc3 100644
+index 073db8882..4d837fc3f 100644
 --- a/base/system/userinit/userinit.c
 +++ b/base/system/userinit/userinit.c
 @@ -788,6 +788,10 @@ wWinMain(IN HINSTANCE hInst,
@@ -45,10 +45,10 @@ index 073db888..4d837fc3 100644
      if (bIsLiveCD)
          StartInstaller(L"libernt.exe");
 diff --git a/drivers/directx/softgpu/platform_root.c b/drivers/directx/softgpu/platform_root.c
-index 57334294..abc91497 100644
+index 49b96a6c7..0b5d5c538 100644
 --- a/drivers/directx/softgpu/platform_root.c
 +++ b/drivers/directx/softgpu/platform_root.c
-@@ -1010,6 +1010,112 @@ SoftGpuRootLoaderShadowStart(
+@@ -1025,6 +1025,112 @@ SoftGpuRootLoaderShadowStart(
      return STATUS_SUCCESS;
  }
  
@@ -161,7 +161,7 @@ index 57334294..abc91497 100644
  NTSTATUS
  SoftGpuPlatformValidatePdo(
      _In_ PDEVICE_OBJECT PhysicalDeviceObject)
-@@ -1139,6 +1245,10 @@ SoftGpuPlatformQueryStart(
+@@ -1155,6 +1261,10 @@ SoftGpuPlatformQueryStart(
      {
          Config->SystemDisplayDirect = TRUE;
          SoftGpuVbeQueryModes(Config);
@@ -172,7 +172,7 @@ index 57334294..abc91497 100644
      }
  
      for (Index = 0; Index < Config->ModeCount; Index++)
-@@ -1244,8 +1354,24 @@ NTSTATUS
+@@ -1390,8 +1500,24 @@ NTSTATUS
  SoftGpuPlatformUpdatePointer(
      _Inout_ PSOFTGPU_DEVICE Device)
  {
@@ -198,7 +198,7 @@ index 57334294..abc91497 100644
  
  VOID
 diff --git a/ntos/hal/armcommon/halarm64.c b/ntos/hal/armcommon/halarm64.c
-index 9e2a98b7..5fae355e 100644
+index 9e2a98b74..5fae355e5 100644
 --- a/ntos/hal/armcommon/halarm64.c
 +++ b/ntos/hal/armcommon/halarm64.c
 @@ -7439,9 +7439,10 @@ HalReturnToFirmware(
@@ -214,10 +214,10 @@ index 9e2a98b7..5fae355e 100644
  #endif
  
 diff --git a/sdk/lib/drivers/softgpu/softgpu.h b/sdk/lib/drivers/softgpu/softgpu.h
-index 50a8e502..a0d0acfb 100644
+index 1a9cda290..6b92f6564 100644
 --- a/sdk/lib/drivers/softgpu/softgpu.h
 +++ b/sdk/lib/drivers/softgpu/softgpu.h
-@@ -392,6 +392,9 @@ typedef struct _SOFTGPU_DEVICE
+@@ -396,6 +396,9 @@ typedef struct _SOFTGPU_DEVICE
      ULONG               PreferredMode;
      SOFTGPU_DISPLAY_MODE Modes[SOFTGPU_MAX_DISPLAY_MODES];
      PSOFTGPU_PLATFORM_SET_MODE PlatformSetMode;
@@ -228,7 +228,7 @@ index 50a8e502..a0d0acfb 100644
      ULONG               EdidLength;
      ULONG               ChildAcpiUid;
 diff --git a/sdk/lib/drivers/softgpu/vidpn.c b/sdk/lib/drivers/softgpu/vidpn.c
-index 93e16467..19086ce6 100644
+index 1a25c3160..d9a295955 100644
 --- a/sdk/lib/drivers/softgpu/vidpn.c
 +++ b/sdk/lib/drivers/softgpu/vidpn.c
 @@ -806,6 +806,11 @@ SoftGpuDdiEnumVidPnCofuncModality(
@@ -244,7 +244,7 @@ index 93e16467..19086ce6 100644
                   EnumCofuncModality->hConstrainingVidPn,
                   DXGK_VIDPN_INTERFACE_VERSION_V1,
 diff --git a/subsystems/win/win32k/gdi/eng/ldevobj.c b/subsystems/win/win32k/gdi/eng/ldevobj.c
-index 0b9c78a2..5a9ee100 100644
+index 0b9c78a21..5a9ee1007 100644
 --- a/subsystems/win/win32k/gdi/eng/ldevobj.c
 +++ b/subsystems/win/win32k/gdi/eng/ldevobj.c
 @@ -714,7 +714,11 @@ LDEVOBJ_bBuildDevmodeList(

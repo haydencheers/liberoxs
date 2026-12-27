@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  5 files changed, 39 insertions(+), 1 deletion(-)
 
 diff --git a/dll/win32/kernel32/client/utils.c b/dll/win32/kernel32/client/utils.c
-index a9976405..887d6d8e 100644
+index a99764053..887d6d8e2 100644
 --- a/dll/win32/kernel32/client/utils.c
 +++ b/dll/win32/kernel32/client/utils.c
 @@ -641,6 +641,9 @@ BaseCreateStack(
@@ -29,7 +29,7 @@ index a9976405..887d6d8e 100644
  
      MinimumStackCommit = NtCurrentPeb()->MinimumStackCommit;
 diff --git a/ntos/mm/nt/ntfault.c b/ntos/mm/nt/ntfault.c
-index fc4230ca..42893dfe 100644
+index fc4230cae..42893dfea 100644
 --- a/ntos/mm/nt/ntfault.c
 +++ b/ntos/mm/nt/ntfault.c
 @@ -101,6 +101,21 @@ MiCheckForUserStackOverflow(
@@ -75,7 +75,7 @@ index fc4230ca..42893dfe 100644
  
                  if (!NT_SUCCESS(MiProtectVirtualMemory(Space, &CommitBase, &CommitSize, MI_PROT_READWRITE, &Old)))
 diff --git a/ntos/ps/psprocess.c b/ntos/ps/psprocess.c
-index 218826eb..d5912bcd 100644
+index 218826eb7..d5912bcd9 100644
 --- a/ntos/ps/psprocess.c
 +++ b/ntos/ps/psprocess.c
 @@ -680,6 +680,11 @@ PspAllocateUserStack(
@@ -91,7 +91,7 @@ index 218826eb..d5912bcd 100644
  
      Status = ZwAllocateVirtualMemory(ProcessHandle,
 diff --git a/sdk/include/ndk/mmtypes.h b/sdk/include/ndk/mmtypes.h
-index f4c44a26..b69ecfe7 100644
+index f4c44a265..b69ecfe72 100644
 --- a/sdk/include/ndk/mmtypes.h
 +++ b/sdk/include/ndk/mmtypes.h
 @@ -46,7 +46,11 @@ extern "C" {
@@ -108,7 +108,7 @@ index f4c44a26..b69ecfe7 100644
  #else
  #define MM_USER_STACK_GUARD_PAGES 1
 diff --git a/sdk/lib/rtl/thread.c b/sdk/lib/rtl/thread.c
-index 90809443..ff85303f 100644
+index 908094438..ff85303f2 100644
 --- a/sdk/lib/rtl/thread.c
 +++ b/sdk/lib/rtl/thread.c
 @@ -93,6 +93,9 @@ RtlpCreateUserStack(IN HANDLE ProcessHandle,

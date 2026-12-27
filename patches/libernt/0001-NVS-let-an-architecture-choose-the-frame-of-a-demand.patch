@@ -15,7 +15,7 @@ demand-zero fault path. liberoxs uses it to put the four user pages of a
  3 files changed, 36 insertions(+), 1 deletion(-)
 
 diff --git a/ntos/mm/core/pfndb.c b/ntos/mm/core/pfndb.c
-index 48d184ea..a9974cd4 100644
+index 2df509c17..8288e494d 100644
 --- a/ntos/mm/core/pfndb.c
 +++ b/ntos/mm/core/pfndb.c
 @@ -839,6 +839,34 @@ MiPfnClaimFrame(
@@ -54,7 +54,7 @@ index 48d184ea..a9974cd4 100644
  ULONG
  MiPfnScanContiguous(
 diff --git a/ntos/mm/fault/fault.c b/ntos/mm/fault/fault.c
-index 4bb6cae2..2743dd5c 100644
+index 4bb6cae23..2743dd5c1 100644
 --- a/ntos/mm/fault/fault.c
 +++ b/ntos/mm/fault/fault.c
 @@ -9,6 +9,11 @@
@@ -80,10 +80,10 @@ index 4bb6cae2..2743dd5c 100644
  
              if (MiArchPteRead(Slot) != RawPte)
 diff --git a/ntos/mm/include/mipfndb.h b/ntos/mm/include/mipfndb.h
-index ebab7ca1..2aed1418 100644
+index 5449d27e3..bf253b508 100644
 --- a/ntos/mm/include/mipfndb.h
 +++ b/ntos/mm/include/mipfndb.h
-@@ -219,6 +219,7 @@ ULONG MiPfnAllocateContiguous(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG Count, _In
+@@ -231,6 +231,7 @@ ULONG MiPfnAllocateContiguous(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG Count, _In
  ULONG MiPfnAllocatePageInRange(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG LowestFrame, _In_ ULONG HighestFrame,
                                 _Inout_ PULONG Cursor);
  ULONG MiPfnAllocatePage(_Inout_ PMI_PFN_DATABASE Db, _In_ ULONG Flags);

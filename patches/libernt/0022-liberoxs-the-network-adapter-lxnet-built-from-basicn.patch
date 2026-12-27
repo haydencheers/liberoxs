@@ -11,7 +11,7 @@ driver set its own quiet-time poll interval.
  2 files changed, 14 insertions(+)
 
 diff --git a/drivers/network/dd/basicnet/CMakeLists.txt b/drivers/network/dd/basicnet/CMakeLists.txt
-index 2eb1dc28..d168915d 100644
+index 2eb1dc285..d168915d5 100644
 --- a/drivers/network/dd/basicnet/CMakeLists.txt
 +++ b/drivers/network/dd/basicnet/CMakeLists.txt
 @@ -17,3 +17,15 @@ add_importlibs(kdnic ndis ntoskrnl hal)
@@ -31,7 +31,7 @@ index 2eb1dc28..d168915d 100644
 +    add_registry_inf(lxnet_reg.inf)
 +endif()
 diff --git a/drivers/network/dd/basicnet/basicnet.h b/drivers/network/dd/basicnet/basicnet.h
-index 0e73bf4e..ff436e9e 100644
+index 0e73bf4e5..ff436e9e6 100644
 --- a/drivers/network/dd/basicnet/basicnet.h
 +++ b/drivers/network/dd/basicnet/basicnet.h
 @@ -30,7 +30,9 @@

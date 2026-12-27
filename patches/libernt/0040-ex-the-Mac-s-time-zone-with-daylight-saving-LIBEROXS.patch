@@ -11,10 +11,10 @@ The host's zone goes into the registry before the kernel reads it there. The dat
  3 files changed, 27 insertions(+)
 
 diff --git a/ntos/ex/exinit.c b/ntos/ex/exinit.c
-index 03c58c43..547ae92a 100644
+index ee03ee70d..af11f6089 100644
 --- a/ntos/ex/exinit.c
 +++ b/ntos/ex/exinit.c
-@@ -1251,11 +1251,19 @@ Phase1InitializationDiscard(
+@@ -1252,12 +1252,20 @@ Phase1InitializationDiscard(
          KeBugCheck(CONFIG_INITIALIZATION_FAILED);
      }
  
@@ -23,6 +23,7 @@ index 03c58c43..547ae92a 100644
 +#endif
      ExRefreshTimeZoneInformation(&BootTime);
  
+     FirstBootTime = KeBootTime.QuadPart;
      if (!ExpRealTimeIsUniversal)
      {
          ExUpdateSystemTimeFromCmos(FALSE, 0);
@@ -32,10 +33,10 @@ index 03c58c43..547ae92a 100644
 +        ExUpdateSystemTimeFromCmos(FALSE, 0);
 +#endif
      }
+     PspMoveSystemCreateTime(KeBootTime.QuadPart - FirstBootTime);
  
-     if (!FsRtlInitSystem())
 diff --git a/ntos/include/internal/ke.h b/ntos/include/internal/ke.h
-index 86453979..6f0ad2f6 100644
+index 86453979e..6f0ad2f66 100644
 --- a/ntos/include/internal/ke.h
 +++ b/ntos/include/internal/ke.h
 @@ -534,6 +534,11 @@ KiChpeSuspendCheckpoint(
@@ -51,7 +52,7 @@ index 86453979..6f0ad2f6 100644
  #define KI_CHPE_SUSPEND_DEFERRED 1
  #define KI_CHPE_SUSPEND_STOPPED  2
 diff --git a/sdk/lib/rtl/timezone.c b/sdk/lib/rtl/timezone.c
-index eb0cc0c3..f9fea02d 100644
+index eb0cc0c3d..f9fea02d7 100644
 --- a/sdk/lib/rtl/timezone.c
 +++ b/sdk/lib/rtl/timezone.c
 @@ -78,12 +78,26 @@ RtlQueryTimeZoneInformation(PRTL_TIME_ZONE_INFORMATION TimeZoneInformation)

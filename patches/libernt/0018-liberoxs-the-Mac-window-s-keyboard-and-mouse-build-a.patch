@@ -12,10 +12,10 @@ overlay); started after the share driver once the I/O system is up.
  2 files changed, 4 insertions(+)
 
 diff --git a/ntos/io/iomgr/ioinit.c b/ntos/io/iomgr/ioinit.c
-index 3e1052ac..32cc403c 100644
+index 7207bf416..8ce185070 100644
 --- a/ntos/io/iomgr/ioinit.c
 +++ b/ntos/io/iomgr/ioinit.c
-@@ -1071,6 +1071,9 @@ IoInitSystem(
+@@ -1068,6 +1068,9 @@ IoInitSystem(
          /* a Mac folder as a drive, when the host shares one (ntos/io/liberoxs/lxshare.c) */
          extern VOID NTAPI LiberoxsShareInit(VOID);
          LiberoxsShareInit();
@@ -26,10 +26,10 @@ index 3e1052ac..32cc403c 100644
  #endif
  
 diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
-index 2f817241..20fcbcfe 100644
+index a3a86cae3..51cd95abc 100644
 --- a/ntos/ntos.cmake
 +++ b/ntos/ntos.cmake
-@@ -563,6 +563,7 @@ elseif(ARCH STREQUAL "arm64")
+@@ -564,6 +564,7 @@ elseif(ARCH STREQUAL "arm64")
          $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/ke/arm64/liberoxs.c>
          $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/mm/arch/um/umframes.c>
          $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/io/liberoxs/lxshare.c>

@@ -13,7 +13,7 @@ all in the assembly trap vectors, which liberoxs does not use.
  1 file changed, 5 insertions(+)
 
 diff --git a/sdk/include/ndk/arm64/ketypes.h b/sdk/include/ndk/arm64/ketypes.h
-index 37aef5da..80bfbaef 100644
+index 37aef5dac..80bfbaefb 100644
 --- a/sdk/include/ndk/arm64/ketypes.h
 +++ b/sdk/include/ndk/arm64/ketypes.h
 @@ -1116,6 +1116,11 @@ _KeIsExecutingDpc(VOID)

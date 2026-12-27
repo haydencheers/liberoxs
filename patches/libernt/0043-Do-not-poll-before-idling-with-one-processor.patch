@@ -9,7 +9,7 @@ Only an interrupt can bring work then, and it ends the wfi as well.
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/ntos/ke/arm64/thrdini.c b/ntos/ke/arm64/thrdini.c
-index 140c5e79..557aaa6a 100644
+index 140c5e797..557aaa6a6 100644
 --- a/ntos/ke/arm64/thrdini.c
 +++ b/ntos/ke/arm64/thrdini.c
 @@ -265,7 +265,8 @@ KiArm64IdlePoll(_In_ PKPRCB Prcb)

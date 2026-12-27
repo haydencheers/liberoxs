@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 44 insertions(+), 2 deletions(-)
 
 diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
-index 758f53ce..ae999a4e 100644
+index 758f53ce3..ae999a4e6 100644
 --- a/ntos/include/internal/arm64/ke.h
 +++ b/ntos/include/internal/arm64/ke.h
 @@ -561,13 +561,55 @@ NTAPI
@@ -76,7 +76,7 @@ index 758f53ce..ae999a4e 100644
  
      return ((Flags & ARM64_PSTATE_IRQ_MASK) == 0);
 diff --git a/ntos/ke/arm64/rtlshim.c b/ntos/ke/arm64/rtlshim.c
-index a60dc002..657edb65 100644
+index a60dc0028..657edb654 100644
 --- a/ntos/ke/arm64/rtlshim.c
 +++ b/ntos/ke/arm64/rtlshim.c
 @@ -251,14 +251,14 @@ __debugbreak(VOID) __attribute__((alias("__reactos_debugbreak_impl")));
