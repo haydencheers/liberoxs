@@ -41,7 +41,7 @@ system drive](docs/first-desktop.png)
 - Windows programs as Mac apps: `--app notepad` shows each window as one of the Mac's, with the program's
   name and icon in the Dock. Keep the icon there to start the program with a click.
 - An app, Liberoxs Manager, to do it all without a terminal: open the desktop or a program from a list, and make, copy,
-  update and remove environments.
+  update and remove environments. It is in the menu bar too.
 - Named environments, made when you want one: each is a Windows with its own disk, programs and accounts. Several can run at
   the same time, each with one desktop and up to 15 more terminals.
 - Several terminals can use one running Windows: run the same environment again in another. Each has a

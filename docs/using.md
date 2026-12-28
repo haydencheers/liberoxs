@@ -19,7 +19,9 @@ tools/liberoxs --env test --remove                 # into the Mac's Trash
 Several can run at the same time. They are kept in `~/.liberoxs/envs/`, outside the liberoxs folder, with the icons
 of programs kept in the Dock and PowerShell beside them (`LIBEROXS_HOME` names another folder).
 
-**Liberoxs Manager** does all this by clicking: `tools/liberoxs --manager`.
+**Liberoxs Manager** does all this by clicking: `tools/liberoxs --manager`. It is in the menu bar too: which environments
+run, their desktop, a Command Prompt, and Shut Down. It stays there when its window is closed, until you quit it; Windows
+goes on after that.
 
 ## Starting Windows
 

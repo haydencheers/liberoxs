@@ -373,7 +373,10 @@ in a session of its own: Windows goes on when the app is quit. It knows of an en
   removed, and sends each with its icon (`AGENT_MENU`); `kscreen.c` keeps them in this file, so they are there with Windows off.
 
 `--stop` sends `kstart` SIGUSR1: Windows shuts down as from its Start menu, and programs ask about unsaved work; `--stop --now` sends
-SIGTERM, which only writes the disk. Tests: `LIBEROXS_MANAGER_SCRIPT` (the head of the file); it does nothing unless `LIBEROXS_HOME` names a folder of the test's own.
+SIGTERM, which only writes the disk.
+
+It is made to look like Linoxs Manager (linoxs, `app/Linoxs.swift`): the same list, page, sheets and menu bar item. A sheet shows the
+command that it runs. The menu bar's icon is filled while an environment runs, and the app stays there with its window closed. Tests: `LIBEROXS_MANAGER_SCRIPT` (the head of the file); it does nothing unless `LIBEROXS_HOME` names a folder of the test's own.
 
 Whether a program started, `lxagent` tells for each (`AGENT_STARTED`); then the command that asked for it says why not and ends with an error. A name
 that is no file is looked up as the Start menu's Run does (App Paths, documents, folders).

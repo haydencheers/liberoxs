@@ -2,10 +2,12 @@
 //
 // Liberoxs Manager: the Windows there are on this Mac (environments, tools/liberoxs --env), their programs, and what
 // one does with them, to click on. All of it is done by tools/liberoxs; what is started goes on when this app is quit.
+// It looks like Linoxs Manager (linoxs, app/Linoxs.swift), on purpose: what changes here should stay like that one. It is
+// in the menu bar too, also with its window closed.
 //
 // For tests, LIBEROXS_MANAGER_SCRIPT: commands separated by ';':
 //   select NAME | open PROGRAM | desktop | stop | stopnow | update | new NAME [cpus=N memory=GB disk=GB] | copy NAME [the same] | remove | search TEXT | sheet new|copy|remove|run|settings | set cpus=N memory=GB disk=GB
-//   click X Y | wait SECONDS | until STATE | snapshot FILE.png | print | quit
+//   menu (what the menu bar's menu has) | menu NAME/ACTION | menu BUTTON | click X Y | close | wait SECONDS | until STATE | snapshot FILE.png | print | quit
 // It does nothing to any environment unless LIBEROXS_HOME names a folder of the test's own.
 import AppKit
 import SwiftUI
@@ -157,6 +159,14 @@ final class Model: ObservableObject {
     var current: Profile? { profiles.first { $0.name == selected } }
     func list(_ p: Profile) -> [Program] { programs[p.name] ?? Program.usual }
 
+    /// what is being done with it, if anything
+    func working(_ p: Profile) -> String? {
+        if stopping.contains(p.name) { return "Shutting down…" }
+        if let what = starting[p.name] { return "Opening \(what == "The desktop" ? "the desktop" : what)…" }
+        if updating[p.name] != nil || p.state == .updating { return "Being updated…" }
+        return p.state == .growing ? "Its disk is being made larger…" : nil
+    }
+
     func refresh() async {
         while asking { try? await Task.sleep(for: .milliseconds(20)) }     // what it finds may be from before a change
         asking = true
@@ -218,9 +228,15 @@ final class Model: ObservableObject {
 
     func desktop(_ p: Profile) {
         if p.state == .running {        // to the front: its window is a child of the one that runs Windows
-            for app in NSWorkspace.shared.runningApplications where parent(app.processIdentifier) == p.pid && p.pid != 0 {
-                NSApp.yieldActivation(to: app)
-                app.activate(options: .activateAllWindows)
+            Task {
+                if !NSApp.isActive {    // from the menu bar: only the active app can hand that on
+                    NSApp.activate()
+                    for _ in 0..<20 where !NSApp.isActive { try? await Task.sleep(for: .milliseconds(25)) }
+                }
+                for app in NSWorkspace.shared.runningApplications where parent(app.processIdentifier) == p.pid && p.pid != 0 {
+                    NSApp.yieldActivation(to: app)
+                    app.activate(options: .activateAllWindows)
+                }
             }
             return
         }
@@ -272,10 +288,13 @@ final class Model: ObservableObject {
         return r.code == 0 ? nil : Tool.reason(r.text) ?? r.text
     }
 
+    static func making(_ name: String, from: Profile?, _ values: [String]) -> [String] {
+        ["--env", name] + (from.map { ["--from", $0.name] } ?? []) + ["--new"] + values.flatMap { ["--set", $0] }
+    }
     /// what went wrong, or nil
     func make(_ name: String, from: Profile?, _ values: [String] = []) async -> String? {
         guard allowed() else { return "not in a test" }
-        let r = await Tool.run(["--env", name] + (from.map { ["--from", $0.name] } ?? []) + ["--new"] + values.flatMap { ["--set", $0] })
+        let r = await Tool.run(Self.making(name, from: from, values))
         await refresh()
         if r.code == 0 { selected = name; return nil }
         return Tool.reason(r.text) ?? r.text
@@ -298,16 +317,13 @@ struct Main: View {
         NavigationSplitView {
             // the list lets go of its selection when its rows change, or at a click beside them: one is always selected here
             List(selection: Binding(get: { model.selected }, set: { if let n = $0 { model.selected = n } })) {
-                Section("Your Windows") {
-                    ForEach(model.profiles) { p in
-                        Row(model: model, profile: p).tag(p.name).contextMenu { Actions(model: model, profile: p) }
-                    }
+                ForEach(model.profiles) { p in
+                    Row(model: model, profile: p).tag(p.name).contextMenu { Actions(model: model, profile: p) }
                 }
             }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 220)
-            .safeAreaInset(edge: .bottom) {
-                Button { model.sheet = .new } label: { Label("New Environment…", systemImage: "plus") }
-                    .buttonStyle(.borderless).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 240)
+            .toolbar {
+                ToolbarItem { Button { model.sheet = .new } label: { Label("New Environment", systemImage: "plus") }.help("New Environment…") }
             }
         } detail: {
             if let p = model.current { Detail(model: model, profile: p) }
@@ -322,6 +338,16 @@ struct Main: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if let p = model.problem {
+                HStack {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Text("\(p.title): \(p.text)").lineLimit(3).textSelection(.enabled)
+                    Spacer()
+                    Button("OK") { model.problem = nil }
+                }.padding(10).background(.bar)
+            }
+        }
         .frame(minWidth: 720, minHeight: 460)
         .sheet(item: $model.sheet) { s in
             switch s {
@@ -331,7 +357,6 @@ struct Main: View {
             case .settings(let p): SettingsSheet(model: model, profile: p)
             }
         }
-        .alert(item: $model.problem) { Alert(title: Text($0.title), message: Text($0.text)) }
         .confirmationDialog("Remove “\(model.removing?.title ?? "")”?", isPresented: Binding(get: { model.removing != nil }, set: { if !$0 { model.removing = nil } }),
                             presenting: model.removing) { p in
             Button("Move to Trash", role: .destructive) { model.remove(p) }
@@ -344,12 +369,23 @@ struct Row: View {
     let profile: Profile
     var body: some View {
         HStack {
-            Image(systemName: "macwindow").foregroundStyle(.secondary).frame(width: 20)
-            Text(profile.title).lineLimit(1)
+            Image(systemName: "macwindow").foregroundStyle(.secondary)
+            VStack(alignment: .leading) {
+                Text(profile.title).lineLimit(1)
+                Text(about).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             Spacer()
-            if model.updating[profile.name] != nil || model.stopping.contains(profile.name) || model.starting[profile.name] != nil { ProgressView().controlSize(.mini) }
-            else if profile.state == .running { Circle().fill(.green).frame(width: 8, height: 8).help("Running") }
+            if model.working(profile) != nil { ProgressView().controlSize(.mini) }
+            else {
+                Circle().fill(profile.state == .running ? Color.green : .secondary.opacity(0.3)).frame(width: 8, height: 8)
+                    .help(profile.state == .running ? "Running" : "Stopped")
+            }
         }
+    }
+    var about: String {
+        if let w = model.working(profile) { return w }
+        if profile.state == .running { return ["desktop", "window"].contains(profile.mode) ? "Desktop open" : profile.mode == "terminal" ? "In a terminal" : "Running" }
+        return "Used \(profile.used.formatted(date: .abbreviated, time: .omitted))"
     }
 }
 
@@ -357,10 +393,11 @@ struct Row: View {
 struct Actions: View {
     @ObservedObject var model: Model
     let profile: Profile
+    var settings = true     // the page has a button for them
     var off: Bool { profile.state != .stopped || model.updating[profile.name] != nil }
     var body: some View {
         Button("Run a Command…") { model.sheet = .run(profile) }.disabled(model.updating[profile.name] != nil)
-        Button("Settings…") { model.sheet = .settings(profile) }.disabled(model.updating[profile.name] != nil || [.updating, .growing].contains(profile.state))
+        if settings { Button("Settings…") { model.sheet = .settings(profile) }.disabled(model.updating[profile.name] != nil || [.updating, .growing].contains(profile.state)) }
         Divider()
         Button("Update Windows") { model.update(profile) }.disabled(off || profile.current)
         Button("Make a Copy…") { model.sheet = .copy(profile) }.disabled(off)
@@ -376,107 +413,145 @@ struct Detail: View {
     let profile: Profile
 
     var status: String {
-        if model.stopping.contains(profile.name) { return "Shutting down…" }
-        if let what = model.starting[profile.name] { return "Opening \(what == "The desktop" ? "the desktop" : what)…" }
-        switch profile.state {
-        case .updating: return "Being updated"
-        case .growing: return "Its disk is being made larger"
-        case .stopped: return "Off. Last used \(profile.used.formatted(date: .abbreviated, time: .shortened)). \(ByteCountFormatter.string(fromByteCount: profile.bytes, countStyle: .file)) on this Mac"
-        case .running:
-            switch profile.mode {
-            case "desktop", "window": return "Running, with the desktop open. Programs open there"
-            case "apps": return "Running. To open the desktop, shut down first"
-            case "terminal": return "Running in a terminal. Close it there first"
-            default: return "Running"
-            }
+        if let w = model.working(profile) { return w }
+        guard profile.state == .running else {
+            return "Stopped — last used \(profile.used.formatted(date: .abbreviated, time: .omitted)), \(ByteCountFormatter.string(fromByteCount: profile.bytes, countStyle: .file))"
+        }
+        switch profile.mode {
+        case "desktop", "window": return "Running — programs open on its desktop"
+        case "apps": return "Running — shut down to open the desktop"
+        case "terminal": return "Running in a terminal — close it there first"
+        default: return "Running"
         }
     }
-    var machine: String {
-        "\(profile.slow ? 1 : profile.cpus) processor\(profile.slow || profile.cpus == 1 ? "" : "s"), \(memoryText(profile.memory)) of memory" + (profile.size > 0 ? ", \(profile.size) GB disk" : "")
+    var chips: some View {
+        let n = profile.slow ? 1 : profile.cpus
+        return HStack(spacing: 18) {
+            Label(memoryText(profile.memory), systemImage: "memorychip")
+            Label("\(n) CPU\(n == 1 ? "" : "s")", systemImage: "cpu")
+            if profile.size > 0 { Label("\(profile.size) GB disk", systemImage: "internaldrive") }
+        }
+        .font(.caption).foregroundStyle(.secondary).labelStyle(.titleAndIcon)
     }
     var busy: Bool { model.updating[profile.name] != nil || [.updating, .growing].contains(profile.state) || model.stopping.contains(profile.name) }
     var shown: [Program] { model.list(profile).filter { model.search.isEmpty || $0.name.localizedCaseInsensitiveContains(model.search) } }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(profile.title).font(.largeTitle.bold())
-                        Text(status).foregroundStyle(.secondary)
-                        Button { model.sheet = .settings(profile) } label: { Text(machine) }
-                            .buttonStyle(.link).disabled(busy).help("Change them")
-                    }
-                    Spacer()
-                    if profile.state == .running {
-                        Button("Shut Down") { model.stop(profile) }.controlSize(.large).disabled(busy || profile.mode == "terminal")
-                    }
-                    Button(profile.state == .running && profile.mode != "apps" ? "Show Desktop" : "Open Desktop") { model.desktop(profile) }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
-                        .disabled(busy || model.starting[profile.name] != nil || (profile.state == .running && !["desktop", "window"].contains(profile.mode)))
-                    Menu { Actions(model: model, profile: profile) } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("More")
-                }
+            VStack(alignment: .leading, spacing: 24) {
+                header
                 if let line = model.updating[profile.name] {
-                    Note(symbol: nil, text: "Updating Windows. This can take a minute or two; your programs, accounts and files stay.\n\(line)")
+                    Card(symbol: nil, title: "Updating Windows", text: "This can take a minute or two; your programs, accounts and files stay.\n\(line)")
                 } else if !profile.current {
-                    HStack {
-                        Note(symbol: "arrow.down.circle", text: (profile.slow ? "This Windows is from an older build and runs with one processor. " : "There is a newer build of Windows. ") + "The update keeps your programs, accounts and files.")
-                        Button("Update") { model.update(profile) }.disabled(profile.state != .stopped).help(profile.state == .running ? "Shut it down first" : "")
+                    Card(symbol: "arrow.down.circle.fill", title: profile.slow ? "This Windows is from an older build and runs with one CPU." : "There is a newer build of Windows.",
+                         text: "The update keeps your programs, accounts and files." + (profile.state == .running ? " Shut it down first." : "")) {
+                        Button("Update") { model.update(profile) }.disabled(profile.state != .stopped)
                     }
                 }
-                HStack {
-                    Text("Programs").font(.title2.bold())
-                    Spacer()
-                    TextField("Search", text: $model.search).textFieldStyle(.roundedBorder).frame(width: 180)
-                        .onSubmit { if let p = shown.first, !busy { model.open(p, in: profile) } }
-                }
-                if model.programs[profile.name] == nil {
-                    Text("All programs of this Windows are listed here once it has been open for a few seconds.").font(.callout).foregroundStyle(.secondary)
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
-                    ForEach(shown) { p in Tile(program: p) { model.open(p, in: profile) } }
-                }
-                .disabled(busy || profile.mode == "terminal")
-                if shown.isEmpty { Text("No program is called that.").foregroundStyle(.secondary) }
+                programs
             }
-            .padding(24)
+            .padding(24).frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle(profile.title)
     }
+
+    var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(profile.title).font(.largeTitle.weight(.bold))
+                    Text(status).foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 10) {
+                    if model.working(profile) != nil { ProgressView().controlSize(.small) }
+                    if profile.state == .running {
+                        Button("Shut Down") { model.stop(profile) }.disabled(busy || profile.mode == "terminal")
+                    }
+                    Button(profile.state == .running && profile.mode != "apps" ? "Show Desktop" : "Open Desktop") { model.desktop(profile) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(busy || model.starting[profile.name] != nil || (profile.state == .running && !["desktop", "window"].contains(profile.mode)))
+                    Button("Settings…") { model.sheet = .settings(profile) }.disabled(busy)
+                    Menu { Actions(model: model, profile: profile, settings: false) } label: { Image(systemName: "ellipsis.circle").font(.title2) }
+                        .menuStyle(.borderlessButton).help("More")
+                }.fixedSize()
+            }
+            chips
+        }
+    }
+
+    var programs: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Programs").font(.title2.weight(.semibold))
+                Spacer()
+                TextField("Search", text: $model.search).textFieldStyle(.roundedBorder).frame(width: 220)
+                    .onSubmit { if let p = shown.first, !busy { model.open(p, in: profile) } }
+            }
+            if model.programs[profile.name] == nil {
+                Text("All programs of this Windows are listed here once it has been open for a few seconds.").font(.caption).foregroundStyle(.secondary)
+            }
+            if shown.isEmpty {
+                Text("No programs match “\(model.search)”.").foregroundStyle(.secondary).padding(.vertical, 8)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 16, alignment: .top)], alignment: .leading, spacing: 24) {
+                    ForEach(shown) { p in Tile(program: p) { model.open(p, in: profile) }.help("Open \(p.name) in \(profile.title)") }
+                }
+                .disabled(busy || profile.mode == "terminal")
+            }
+        }
+    }
 }
 
-struct Note: View {
-    let symbol: String?, text: String
+/// Something to know about an environment, and a button for it. With no symbol: it is being done
+struct Card<Action: View>: View {
+    let symbol: String?, title: String, text: String
+    @ViewBuilder var action: Action
     var body: some View {
-        HStack(alignment: .top) {
-            if let symbol { Image(systemName: symbol).foregroundStyle(.tint) } else { ProgressView().controlSize(.small) }
-            Text(text).fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 12) {
+            if let symbol { Image(systemName: symbol).font(.title2).foregroundStyle(.tint) } else { ProgressView().controlSize(.small) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            action
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
     }
+}
+extension Card where Action == EmptyView {
+    init(symbol: String?, title: String, text: String) { self.init(symbol: symbol, title: title, text: text) { EmptyView() } }
 }
 
 struct Tile: View {
     let program: Program
     let open: () -> Void
-    @State private var over = false
     var body: some View {
         Button(action: open) {
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 Group {
                     if let i = program.icon { Image(decorative: i, scale: 2).resizable() }
                     else { Image(systemName: program.symbol).resizable().scaledToFit().padding(6).foregroundStyle(.secondary) }
                 }
-                .frame(width: 48, height: 48)
-                Text(program.name).font(.callout).multilineTextAlignment(.center).lineLimit(2, reservesSpace: true)
+                .frame(width: 52, height: 52)
+                Text(program.name).font(.callout).multilineTextAlignment(.center).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
-            .padding(8).frame(maxWidth: .infinity)
-            .background(over ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
+            .frame(maxWidth: .infinity).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).onHover { over = $0 }.help("Open \(program.name)")
+        .buttonStyle(.plain)
+    }
+}
+
+/// The command that a sheet's button runs, and what went wrong with it
+struct Command: View {
+    let words: [String]
+    var wrong: String?
+    var body: some View {
+        Text((["tools/liberoxs"] + words).joined(separator: " ")).font(.caption.monospaced()).foregroundStyle(.secondary)
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        if let wrong { Label(wrong, systemImage: "exclamationmark.triangle").textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
     }
 }
 
@@ -495,31 +570,34 @@ struct NewSheet: View {
     }
     var bad: String? { model.badName(name) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(from.map { "Copy “\($0.title)”" } ?? "New Environment").font(.title2.bold())
-            Text(from == nil ? "Another Windows, fresh, with programs, accounts and files of its own."
-                             : "Another Windows with everything that is in this one. After that the two are apart.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField("Name", text: $name).textFieldStyle(.roundedBorder).onSubmit(make)
-            Text(wrong ?? bad ?? " ").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            SharePickers(share: $share, was: Share(from)).disabled(working)
-            Text("This Mac has \(ProcessInfo.processInfo.processorCount) processors and \(Share.mac) GB of memory. Windows takes memory and disk only as it uses them. All of this can be changed later, but a disk can only become larger.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(from.map { "Copy of \($0.title)" } ?? "New Environment").font(.headline)
+            Form {
+                TextField("Name", text: $name).onSubmit(make)
+                Text(bad.flatMap { $0.isEmpty ? nil : $0 } ?? (from == nil ? "A fresh Windows, with programs, accounts and files of its own."
+                                                                : "With everything that is in \(from!.title). After that the two are apart."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ShareFields(share: $share, was: Share(from),
+                            note: "A limit, not space taken (\(Share.free) GB free on the Mac).\nAt least \(Share(from).size) GB; it can grow later, never shrink.")
+            }.disabled(working)
+            Command(words: Model.making(name.isEmpty ? "NAME" : name, from: from, changes), wrong: wrong)
             HStack {
-                if working { ProgressView().controlSize(.small); Text(from == nil ? "Windows is setting itself up…" : "Copying…").font(.callout) }
+                if working { ProgressView().controlSize(.small); Text(from == nil ? "Windows is setting itself up…" : "Copying…").foregroundStyle(.secondary) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
-                Button(from == nil ? "Create" : "Copy", action: make).keyboardShortcut(.defaultAction).disabled(working || bad != nil)
+                Button("Create", action: make).keyboardShortcut(.defaultAction).disabled(working || !valid)
             }
         }
-        .padding(20).frame(width: 420)
+        .padding(20).frame(width: 480)
         .interactiveDismissDisabled(working)
     }
+    var changes: [String] { share.changes(from: Share(from)) }
+    var valid: Bool { bad == nil && share.allowed(from: Share(from)) }
     func make() {
-        guard bad == nil, !working else { return }
+        guard valid, !working else { return }
         working = true
         Task {
-            wrong = await model.make(name, from: from, share.changes(from: Share(from)))
+            wrong = await model.make(name, from: from, changes)
             working = false
             if wrong == nil { dismiss() }
         }
@@ -531,28 +609,41 @@ struct Share: Equatable {
     var cpus = 2, memory = 2048, size = 64      // a new one, as tools/liberoxs makes it
     init(_ p: Profile?) { if let p { cpus = p.cpus; memory = p.memory; size = p.size } }
     static var mac: Int { Int(ProcessInfo.processInfo.physicalMemory >> 30) }
+    /// What is free at once
+    static var free: Int {
+        let v = try? URL(filePath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityKey])
+        return (v?.volumeAvailableCapacity ?? 0) >> 30
+    }
+    static let most = 2000      // GB of disk, as tools/liberoxs allows
+    func allowed(from was: Share) -> Bool { size == was.size || size > was.size && size <= Share.most }
     /// for --set
     func changes(from was: Share) -> [String] {
         (cpus != was.cpus ? ["cpus=\(cpus)"] : []) + (memory != was.memory ? ["memory=\(memory >> 10)"] : []) + (size != was.size ? ["disk=\(size)"] : [])
     }
 }
 
-struct SharePickers: View {
+struct ShareFields: View {
     @Binding var share: Share
     let was: Share
     var diskFixed = false
+    let note: String    // about the disk
     private var memories: [Int] {      // as tools/liberoxs allows
         Set([1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128].filter { $0 <= Share.mac * 3 / 4 }.map { $0 << 10 } + [was.memory]).sorted()
     }
-    private var sizes: [Int] { [was.size] + [128, 256, 512, 1024, 2000].filter { $0 > was.size } }
     var body: some View {
-        Form {
-            Picker("Processors", selection: $share.cpus) { ForEach(1...8, id: \.self) { Text("\($0)") } }
-            Picker("Memory", selection: $share.memory) { ForEach(memories, id: \.self) { Text(memoryText($0)) } }
-            if was.size > 0 {
-                Picker("Disk", selection: $share.size) { ForEach(sizes, id: \.self) { Text(String($0) + " GB") } }.disabled(diskFixed)
-            }
+        Picker("Memory", selection: $share.memory) { ForEach(memories, id: \.self) { Text(memoryText($0)) } }
+        Picker("CPUs", selection: $share.cpus) { ForEach(1...8, id: \.self) { Text("\($0)") } }
+        if was.size > 0 {
+            LabeledContent("Disk") {
+                HStack {
+                    TextField("Disk", value: $share.size, format: .number.grouping(.never)).frame(width: 70)
+                        .multilineTextAlignment(.trailing).labelsHidden()
+                    Text("GB")
+                    Stepper("Disk", value: $share.size, in: was.size...max(Share.most, was.size), step: 8).labelsHidden()
+                }
+            }.disabled(diskFixed)
         }
+        Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -574,29 +665,28 @@ struct SettingsSheet: View {
     private var state: Profile.State { model.profiles.first { $0.name == profile.name }?.state ?? profile.state }
     private var changes: [String] { share.changes(from: Share(profile)) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Settings of “\(profile.title)”").font(.title2.bold())
-            SharePickers(share: $share, was: Share(profile), diskFixed: state != .stopped).disabled(working)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("This Mac has \(ProcessInfo.processInfo.processorCount) processors and \(Share.mac) GB of memory. Windows takes memory as it uses it, up to this.")
-                if profile.size > 0 { Text("A disk can only become larger. It takes room on the Mac only for what is on it." + (state == .running ? " Shut Windows down to change it." : "")) }
-                else { Text("This Windows is from before 24 December 2026. Its disk is small, kept in memory, and cannot grow. A new environment has 64 GB.") }
-                if state == .running { Text("Processors and memory change when Windows is next started.") }
-            }
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let wrong { Text(wrong).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Settings for \(profile.title)").font(.headline)
+            Form { ShareFields(share: $share, was: Share(profile), diskFixed: state != .stopped, note: note) }.disabled(working)
+            if state == .running { Text("It runs now: changes apply from its next start.").font(.caption).foregroundStyle(.secondary) }
+            if !changes.isEmpty { Command(words: profile.arguments + changes.flatMap { ["--set", $0] }, wrong: wrong) }
             HStack {
-                if working { ProgressView().controlSize(.small); if share.size != profile.size { Text("Making the disk larger…").font(.callout) } }
+                if working { ProgressView().controlSize(.small); Text(share.size != profile.size ? "Making the disk larger…" : "Applying…").foregroundStyle(.secondary) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
-                Button("Save", action: save).keyboardShortcut(.defaultAction).disabled(working || changes.isEmpty)
+                Button("Apply", action: save).keyboardShortcut(.defaultAction).disabled(working || !valid)
             }
         }
-        .padding(20).frame(width: 420)
+        .padding(20).frame(width: 440)
         .interactiveDismissDisabled(working)
     }
+    private var valid: Bool { !changes.isEmpty && share.allowed(from: Share(profile)) }
+    private var note: String {
+        if profile.size == 0 { return "Its disk is from before 24 December 2026: small, kept in memory,\nand it cannot grow. A new environment has 64 GB." }
+        return state == .stopped ? "A limit, not space taken (\(Share.free) GB free on the Mac).\nIt can grow, never shrink." : "Shut it down to make the disk larger."
+    }
     func save() {
-        guard !working, !changes.isEmpty else { return }
+        guard !working, valid else { return }
         working = true
         Task {
             wrong = await model.set(profile, changes)
@@ -612,23 +702,107 @@ struct RunSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var command = ""
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Run a Command").font(.title2.bold())
-            Text("A program of “\(profile.title)”, with anything it takes, such as notepad C:\\notes.txt").foregroundStyle(.secondary)
-            TextField("Command", text: $command).textFieldStyle(.roundedBorder).onSubmit(run)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Run a Command in \(profile.title)").font(.headline)
+            Form {
+                TextField("Command", text: $command).onSubmit(run)
+                Text("A program, with anything it takes, such as notepad C:\\notes.txt").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Run", action: run).keyboardShortcut(.defaultAction).disabled(command.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
-        .padding(20).frame(width: 420)
+        .padding(20).frame(width: 440)
     }
     func run() {
         let c = command.trimmingCharacters(in: .whitespaces)
         if c.isEmpty { return }
         model.open(command: c, in: profile)
         dismiss()
+    }
+}
+
+// MARK: the menu bar
+
+/// What the menu bar's menu has: those that run first, each with what can be done with it. A plain list, so that tests can print it.
+enum BarItem {
+    case header(String)
+    case profile(Profile, label: String, actions: [String])
+    case divider
+    case button(String)
+}
+
+extension Model {
+    var bar: [BarItem] {
+        var items: [BarItem] = []
+        if let p = problem { items += [.header("⚠ \(p.title)"), .divider] }
+        if profiles.isEmpty { items.append(.header(loaded ? "No environments" : "…")) }
+        let running = profiles.filter { $0.state == .running }, others = profiles.filter { $0.state != .running }
+        for (heading, group) in [("Running", running), ("Stopped", others)] where !group.isEmpty {
+            items.append(.header(heading))
+            for p in group {
+                if let w = working(p) { items.append(.header("\(p.title) — \(w)")); continue }
+                var actions: [String] = []
+                if p.state != .running || ["desktop", "window"].contains(p.mode) { actions.append(p.state == .running ? "Show Desktop" : "Open Desktop") }
+                if p.mode != "terminal" { actions.append("Command Prompt") }
+                if p.state == .running && p.mode != "terminal" { actions.append("Shut Down") }
+                if actions.isEmpty { items.append(.header("\(p.title) — in a terminal")) } else { items.append(.profile(p, label: p.title, actions: actions)) }
+            }
+        }
+        items.append(.divider)
+        if stoppable.count > 1 { items.append(.button("Shut Down All")) }
+        return items + [.button("Open Liberoxs Manager"), .button("Quit Liberoxs Manager")]
+    }
+    private var stoppable: [Profile] { profiles.filter { $0.state == .running && $0.mode != "terminal" && !stopping.contains($0.name) } }
+
+    func act(_ action: String, _ p: Profile) {
+        switch action {
+        case "Open Desktop", "Show Desktop": desktop(p)
+        case "Command Prompt": open(Program.usual[1], in: p)
+        default: stop(p)
+        }
+    }
+    func stopAll() { for p in stoppable { stop(p) } }
+}
+
+struct MenuBar: View {
+    @ObservedObject var model: Model
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        ForEach(Array(model.bar.enumerated()), id: \.offset) { _, item in
+            switch item {
+            case .header(let t): Text(t)
+            case .divider: Divider()
+            case .profile(let p, let label, let actions):
+                Menu(label) { ForEach(actions, id: \.self) { a in Button(a) { model.act(a, p) } } }
+            case .button(let t):
+                Button(t) {
+                    switch t {
+                    case "Shut Down All": model.stopAll()
+                    case "Open Liberoxs Manager": openWindow(id: "main"); NSApp.activate()
+                    default: NSApp.terminate(nil)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The menu bar's icon; it keeps the list fresh while the window is closed or behind others
+struct MenuBarLabel: View {
+    @ObservedObject var model: Model
+    var body: some View {
+        let n = model.profiles.filter { $0.state == .running }.count
+        Image(systemName: n > 0 ? "square.grid.2x2.fill" : "square.grid.2x2")
+            .accessibilityLabel(n > 0 ? "Liberoxs: \(n) running" : "Liberoxs")
+            .task {
+                while !Task.isCancelled {
+                    await model.refresh()
+                    try? await Task.sleep(for: .seconds(5))
+                }
+            }
     }
 }
 
@@ -642,7 +816,7 @@ struct Manager: App {
         Window("Liberoxs Manager", id: "main") {
             Main(model: model)
                 .task {
-                    if let s = Tool.script { Task { await Script.play(s, model) } }
+                    if let s = Tool.script, !Script.played { Script.played = true; Task { await Script.play(s, model) } }
                     while !Task.isCancelled {       // often enough to follow what is started elsewhere
                         if NSApp.isActive || Tool.script != nil || !model.loaded { await model.refresh() }
                         try? await Task.sleep(for: .seconds(2))
@@ -656,22 +830,25 @@ struct Manager: App {
                 if let p = model.current { Actions(model: model, profile: p) }
             }
         }
+        // what runs, at a glance, also with the window closed
+        MenuBarExtra { MenuBar(model: model) } label: { MenuBarLabel(model: model) }
     }
 }
 
 final class Delegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }   // it stays in the menu bar
 }
 
 @MainActor
 enum Script {
+    static var played = false       // the window can be closed and opened again
     static func play(_ script: String, _ model: Model) async {
         setvbuf(stdout, nil, _IOLBF, 0)
         while !model.loaded { try? await Task.sleep(for: .milliseconds(100)) }
         for one in script.components(separatedBy: ";") {
             let w = one.trimmingCharacters(in: .whitespaces).components(separatedBy: " "), rest = w.dropFirst().joined(separator: " ")
             // with no environment yet, only what needs none
-            if model.current == nil && !["new", "wait", "print", "quit", "snapshot", "click"].contains(w[0]) && one.trimmingCharacters(in: .whitespaces) != "sheet new" { continue }
+            if model.current == nil && !["new", "wait", "print", "quit", "snapshot", "click", "menu"].contains(w[0]) && one.trimmingCharacters(in: .whitespaces) != "sheet new" { continue }
             let p = model.current ?? Profile("\tstopped\t\t0\t0\t1\t\t2\t2048\t64")!
             switch w[0] {
             case "select": model.selected = rest
@@ -700,6 +877,22 @@ enum Script {
             case "print":
                 for q in model.profiles { print("manager: \(q.name) \(q.state) \(q.mode) current \(q.current) \(q.cpus) cpus \(q.memory) MB disk \(q.size) programs \(model.programs[q.name]?.count ?? -1) \(q.name == model.selected ? "*" : "")") }
                 if let x = model.problem { print("manager: problem: \(x.title): \(x.text)"); model.problem = nil }
+            case "menu":
+                if rest == "Shut Down All" { model.stopAll(); break }
+                if rest.isEmpty {
+                    for item in model.bar {
+                        switch item {
+                        case .header(let t): print("manager: # \(t)")
+                        case .divider: print("manager: --")
+                        case .profile(_, let label, let actions): print("manager: \(label): \(actions.joined(separator: ", "))")
+                        case .button(let t): print("manager: [\(t)]")
+                        }
+                    }
+                    break
+                }
+                let to = rest.components(separatedBy: "/")
+                let offered = model.bar.compactMap { if case .profile(let q, _, let a) = $0, to.count == 2, q.name == to[0], a.contains(to[1]) { return q } else { return nil } }
+                if let q = offered.first { model.act(to[1], q) } else { print("manager: not in the menu: \(rest)") }
             case "snapshot":
                 guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { break }
                 let shown = window.attachedSheet ?? window
@@ -719,7 +912,12 @@ enum Script {
                                                   windowNumber: on.windowNumber, context: nil, eventNumber: n, clickCount: 1, pressure: n == 0 ? 1 : 0) { NSApp.postEvent(e, atStart: false) }
                 }
                 try? await Task.sleep(for: .milliseconds(300))
-            case "quit": NSApp.terminate(nil)
+            case "close": NSApp.windows.first { $0.isVisible && $0.canBecomeMain }?.performClose(nil)
+            case "quit":        // not with a sheet up: macOS would refuse
+                model.sheet = nil
+                model.removing = nil
+                try? await Task.sleep(for: .seconds(1))
+                NSApp.terminate(nil)
             default: print("manager: no command \(w[0])")
             }
         }
