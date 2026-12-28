@@ -439,6 +439,12 @@ With "the last corner decides" (OpenGL's rule for one-coloured shapes) the drive
 go that way with our driver, and had the wrong colour. **What we do.** `gpu/venus/venus.cmake` has Zink put the last corner first for squares. A program's own geometry
 shaders with `flat` outputs that differ by corner are still wrong; Direct3D is not concerned, its first corner decides. Not reported.
 
+## LiberNT: Visual Studio 2010 to 2013 runtimes lack functions for 64-bit Intel programs on Arm (28 Dec 2026)
+
+`msvcr100`, `110`, `120` and `120_app`: `__crtCapturePreviousContext` (from 110 on), `_isnanf`, `_nextafterf` and `_scalbf` are marked `-arch=x86_64` in the `.spec` files. The
+library such programs load on Arm is Arm64EC, which that does not mean here, though the code is there. "Entry Point Not Found" at the start.
+**What we do.** Patch 0067 adds `arm64ec` to them. `msvcr80` and `msvcr90` lack the last three as well, and all lack a private `setjmp`; left alone. Not reported.
+
 ## LiberNT: the software Direct3D 11 driver draws a tessellated ground wrongly (28 Dec 2026)
 
 `tests/gpu/demo11.cpp` with `LIBEROXS_D3D=libernt`: a flat tiled floor made of patches (hull and domain shaders, `fractional_even`) is folded up into a wedge, and

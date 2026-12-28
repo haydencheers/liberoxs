@@ -67,7 +67,11 @@ To build and see it, in the liberoxs folder:
 tools/liberoxs --env NAME --share build/apps --screen 1600x900 --window 'M:\demo11_aarch64.exe'
 ```
 
-The feature level is 11_0. **No real game or program was tried yet.** The 32-bit Intel test stops at its compute shader when the processor draws, also with
+A program by others: [Shadows](https://github.com/TheRealMJP/Shadows) v1.00 (64-bit Intel, 2016, MIT licence), unchanged, a power plant under a dozen kinds of shadows:
+205 frames/s at 1280x720; 114 to 122 with a moving light, the depth range found by compute shaders and the GPU choosing what is drawn; the picture looked right
+[V, 28 Dec 2026]. Its other kinds of shadows were not tried. It needed one function that LiberNT's `msvcr110.dll` lacked (patch 0067).
+
+The feature level is 11_0. **No real game was tried yet.** The 32-bit Intel test stops at its compute shader when the processor draws, also with
 LiberNT's own alone; why is not known.
 
 **The Mac's driver** is a build of our own, `tools/kosmickrisp.sh`: Mesa's development version with merge request !44928 (transform feedback; the same as linoxs tried,
