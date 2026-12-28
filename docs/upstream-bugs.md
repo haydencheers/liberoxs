@@ -439,6 +439,11 @@ With "the last corner decides" (OpenGL's rule for one-coloured shapes) the drive
 go that way with our driver, and had the wrong colour. **What we do.** `gpu/venus/venus.cmake` has Zink put the last corner first for squares. A program's own geometry
 shaders with `flat` outputs that differ by corner are still wrong; Direct3D is not concerned, its first corner decides. Not reported.
 
+## LiberNT: the software Direct3D 11 driver draws a tessellated ground wrongly (28 Dec 2026)
+
+`tests/gpu/demo11.cpp` with `LIBEROXS_D3D=libernt`: a flat tiled floor made of patches (hull and domain shaders, `fractional_even`) is folded up into a wedge, and
+"spirv_compiler_emit_store_dst_scalar Invalid swizzle" is printed; the rest of the picture is right. By DXVK all of it is. Which part is at fault was not looked for. Not reported.
+
 ## LiberNT: a compute shader of a 32-bit Intel program stops, drawn by the processor (28 Dec 2026)
 
 `tests/gpu/d3d11gpu.c` as a 32-bit program with LiberNT's software Direct3D 11 (`LIBEROXS_D3D=libernt`): everything before is right, then the compute shader's result is

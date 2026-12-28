@@ -54,6 +54,19 @@ them: it is on Windows' disk (`system32\dxvk`, `SysWOW64\dxvk`, and `system32\dx
 For Intel programs these are the files DXVK's makers publish; they publish none for Arm, so `tools/dxvk.sh` builds those from the same version's source, with two
 lines changed for our compiler (`gpu/dxvk/clang.patch`).
 
+![The demo: a sunset over hills, a golden knot, columns and a fountain of sparks](demo11.png)
+
+`tests/gpu/demo11.cpp` is a demo with what games use, 1280x720: a shadow map, a tessellated ground, 253 instanced shapes, 4x multisampling in high range, 65,536 sparks moved
+by a compute shader and drawn by a geometry shader, glow. 178 frames/s as an Arm, a 64-bit and a 32-bit Intel program, the same picture from all three (6 of 3.7 million
+colour values differ by more than 2 of 255) [V, 28 Dec 2026]. LiberNT's software driver draws one frame a second of it, with the ground wrong (`upstream-bugs.md`).
+To build and see it, in the liberoxs folder:
+
+```sh
+~/.local/opt/rosbe/llvm-mingw/bin/aarch64-w64-mingw32-clang++ -O2 -std=c++17 -w -static -s -o build/apps/demo11_aarch64.exe tests/gpu/demo11.cpp \
+	-ld3d11 -ldxgi -ld3dcompiler -lgdi32 -ldxguid -luuid
+tools/liberoxs --env NAME --share build/apps --screen 1600x900 --window 'M:\demo11_aarch64.exe'
+```
+
 The feature level is 11_0. **No real game or program was tried yet.** The 32-bit Intel test stops at its compute shader when the processor draws, also with
 LiberNT's own alone; why is not known.
 

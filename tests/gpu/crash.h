@@ -5,7 +5,7 @@
 static void where(const char *what, void *at)
 {
 	HMODULE m = NULL; char name[MAX_PATH] = "?";
-	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, at, &m);
+	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const char *)at, &m);
 	if (m) GetModuleFileNameA(m, name, sizeof name);
 	printf("%s %s+0x%llx\n", what, strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name, (unsigned long long)((char *)at - (char *)m));
 }
