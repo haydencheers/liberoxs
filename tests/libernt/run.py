@@ -57,7 +57,7 @@ def boot(name, lines, watch, quiet=60):
     os.makedirs(share, exist_ok=True)
     with open(share + '/go.cmd', 'w', newline='') as f:
         # the code page Windows starts with (liberoxs gives programs in a pipe UTF-8), and LiberNT's own Direct3D
-        f.write('@echo off\r\nchcp 437 >nul\r\nset LIBEROXS_D3D=libernt\r\n' + '\r\n'.join(lines) + '\r\necho done > M:\\done\r\n')
+        f.write('@echo off\r\nchcp 437 >nul\r\nset LIBEROXS_D3D=libernt\r\nset LIBEROXS_DCOMP=1\r\n' + '\r\n'.join(lines) + '\r\necho done > M:\\done\r\n')
     if os.path.exists(share + '/done'):
         os.remove(share + '/done')
     disk = '%s/run-%s.img' % (WORK, name)

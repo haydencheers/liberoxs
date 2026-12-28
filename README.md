@@ -72,6 +72,7 @@ system drive](docs/first-desktop.png)
   liberoxs (8 s the first time). Tried on a handful of sites. VP9 video
   plays up to 1080p at 60 frames a second without dropped frames; YouTube and
   downloads have not been tried.
+- Visual Studio Code for Arm: editing, its terminal, several windows, drawn by the Mac's GPU
 - Sound: what Windows plays comes out of the Mac's current output, with
   Windows' own volume control.
 - Microphone: Windows programs record from the Mac's current input. It is open

@@ -1,6 +1,6 @@
 # Drawing on the Mac's GPU
 
-Windows programs, Arm and Intel, get Vulkan 1.3, OpenGL 3.3 and Direct3D 9 to 11, drawn by the Mac's GPU. Direct3D 12 is drawn by the processor, and so are Firefox's pages, but not their WebGL. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
+Windows programs, Arm and Intel, get Vulkan 1.3, OpenGL 3.3 and Direct3D 9 to 11, drawn by the Mac's GPU. Direct3D 12 is drawn by the processor, and so are Firefox's pages, but not their WebGL. VS Code, made with Chromium, is on the GPU altogether. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
 
 ![A match of 0 A.D.](0ad.png)
 
@@ -84,8 +84,8 @@ third way, are drawn as edges too; Direct3D has no such thing.) `kstart` takes i
 `LIBEROXS_GPU_DRIVER=/path` chooses another. Once a Mesa release has all of it, that will do.
 
 **12, and 10 and 11 without DXVK** [V, 28 Dec 2026]: LiberNT's own runtime and its software drivers. Their frames go to a compositor, which does not run here, so
-windows stayed black. Patch 0064 (`LIBEROXS_WRITE_WINDOW`) has them drawn into the window instead, by a way LiberNT has already. Not done: pictures given to
-DirectComposition are not shown; and if the software graphics device is switched off, a Direct3D 12 program learns of it one frame late.
+windows stayed black. Patch 0064 (`LIBEROXS_WRITE_WINDOW`) has them drawn into the window instead, by a way LiberNT has already. Pictures given to
+DirectComposition are not shown, but for one simple case ("Browsers" below); and if the software graphics device is switched off, a Direct3D 12 program learns of it one frame late.
 
 LiberNT also installs software Vulkan and OpenGL drivers now. Patch 0063 keeps ours in front of them, or programs would leave the GPU. The graphics comparison before and
 after the update showed no slowdown [V].
@@ -155,8 +155,29 @@ by the page's own count, one or two runs each [V, 28 Dec 2026]:
 - **Who may use the GPU:** `\\.\LxGpu` is open to users, also at low integrity. So a browser's helper processes (graphics, media) reach the GPU's driver and
   `lxrender`, as they do on Windows; the processes of pages do not (looked up for each of Firefox's processes).
 - WebGL's pictures go to the window through memory: DXVK cannot share pictures between devices here (no `VK_KHR_external_memory_win32`). That was fast enough.
-- DirectComposition refuses a device of DXVK's, and Microsoft's library for window frames, which Firefox brings along, keeps LiberNT's Direct3D (`dxgi/lxdxvk.c`).
-- 8 of 8 starts, menu, maximised, full screen, a second window: right. Not tried: Firefox for Intel, real 3D sites, hours of use, browsers made with Chromium.
+- Microsoft's library for window frames, which Firefox brings along, keeps LiberNT's Direct3D (`dxgi/lxdxvk.c`).
+- 8 of 8 starts, menu, maximised, full screen, a second window: right. Not tried: Firefox for Intel, real 3D sites, hours of use.
+
+### Programs made with Chromium
+
+Tried with one, Visual Studio Code 1.151.1 for Arm (Electron), unchanged and with its sandbox on [V, 28 Dec 2026]. Before patch 0070 its window stayed empty. Now it
+works and is drawn by the Mac's GPU, WebGL 2 too, with no setting to change. The same two pages in it, one to three runs each:
+
+| Page | LiberNT's software Direct3D | The Mac's GPU |
+|---|---|---|
+| Heavy 3D | 4.3 to 4.6 frames/s | 60 |
+| Light 3D | 57 to 59 | 58 to 60 |
+
+Right by its pictures: menus, typing in a file, the terminal inside it, several windows, another program's window in front and gone again. Not tried: Chrome, Edge,
+other Electron programs, VS Code for Intel, extensions from its shop, signing in, hours of use.
+
+- **DirectComposition** hands pictures to a compositor, and none runs here. LiberNT's `dcomp.dll` said yes all the same, so Chromium's windows stayed empty. Now it says
+  "not available" to programs, and Chromium draws into its window (`dcomp/device.c`). Windows' own files and Microsoft's library for window frames still get it;
+  `LIBEROXS_DCOMP=1` gives it to all, for LiberNT's tests. Patch 0069 meant to refuse a part of this, but was never switched on for that library.
+- **Without a GPU** (no graphics on this Windows, `--disable-gpu`, or "hardware acceleration" off) Chromium stops if it is refused. So the one thing it does then works: a
+  single swap chain at the root of a window is drawn into that window. It gets LiberNT's software device for it, whatever the other devices are. `tests/gpu/swcomp.cpp` does the same.
+- **A window in front** of one drawn by the GPU was painted over, if another program's; true of every GPU program, not of browsers only. Fixed in our driver
+  (`gpu/venus/include/lxwinsize.h`; [upstream-bugs.md](upstream-bugs.md)); `tests/gpu/d3d11gpu.c` looks.
 
 ## How Direct3D 11 got here
 

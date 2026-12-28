@@ -29,7 +29,7 @@ def graphics():
     """OpenGL, Direct3D 9 and Vulkan, by Arm, x64 and x86 programs, and Direct3D 10 and 11: every pixel right"""
     share = libernt.WORK + '/share/gpu'
     os.makedirs(share, exist_ok=True)
-    lines = ['set LIBEROXS_D3D=']	# (libernt.boot turns DXVK off)
+    lines = ['set LIBEROXS_D3D=', 'set LIBEROXS_DCOMP=']	# (libernt.boot turns DXVK off, and DirectComposition on)
     new = os.path.exists('build/kk/libvulkan_kosmickrisp.dylib') and os.path.exists('build/direct3d/arm64/d3d11.dll')
     d3d1x = [(t, ['-l' + t[:5], '-ldxgi', '-ld3dcompiler', '-lgdi32', '-ldxguid', '-luuid']) for t in ('d3d10', 'd3d11gpu')]
     for chip, c in (('arm', 'aarch64'), ('x64', 'x86_64'), ('x86', 'i686')):
@@ -38,11 +38,16 @@ def graphics():
             subprocess.run([MINGW + c + '-w64-mingw32-clang', '-O2', '-w', '-s', '-Ilibernt/submodules/mesa/include',
                             '-o', share + '/' + exe, 'tests/gpu/%s.c' % test] + libs, check=True)
             lines += ['echo == %s >> M:\\1.txt' % exe, 'M:\\%s >> M:\\1.txt 2>&1' % exe, r'>> M:\1.txt echo == rc %errorlevel%']
+        if new:	# as a program made with Chromium paints without a GPU
+            exe = 'swcomp-%s.exe' % chip
+            subprocess.run([MINGW + c + '-w64-mingw32-clang++', '-O2', '-w', '-s', '-static', '-o', share + '/' + exe, 'tests/gpu/swcomp.cpp',
+                            '-ld3d11', '-ldxgi', '-ldcomp', '-lgdi32', '-ldxguid', '-luuid'], check=True)
+            lines += ['echo == %s >> M:\\1.txt' % exe, 'M:\\%s >> M:\\1.txt 2>&1' % exe, r'>> M:\1.txt echo == rc %errorlevel%']
     if os.path.exists(share + '/1.txt'):
         os.remove(share + '/1.txt')
     _, done = libernt.boot('gpu', lines, ['1.txt'], 90)
     text = libernt.read(share + '/1.txt')
-    good = done and text.count('== rc 0') == (15 if new else 9) and 'Venus' in text
+    good = done and text.count('== rc 0') == (18 if new else 9) and 'Venus' in text
     good = good and len(re.findall('Direct3D 1[01], "Virtio-GPU Venus', text)) == (6 if new else 0)
     open('build/tests/graphics.log', 'w').write(text)
     print('%-16s %s' % ('graphics', 'ok' if good else 'FAILED (build/tests/graphics.log)'), flush=True)

@@ -58,6 +58,7 @@ function(liberoxs_venus)
         # say when the window has another size than its pictures
         "static VkResult\nwsi_win32_acquire_next_image(" "static VkResult\nwsi_win32_acquire_any_image("
         "static VkResult\nwsi_win32_queue_present_dxgi(" "#include \"${LIBEROXS_GPU}/include/lxwinsize.h\"\n\nstatic VkResult\nwsi_win32_queue_present_dxgi("
+        "StretchBlt(chain->chain_dc," "lx_window_blt(chain->wnd,"
         # no red-first pictures for windows: they reach the window by a copy that takes them for blue-first
         "   { VK_FORMAT_R8G8B8A8_UNORM },\n" "")
     string(REGEX REPLACE "[^;]*wsi_common_win32\\.cpp" "${_win32}" _runtime "${_runtime}")

@@ -1,0 +1,373 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Mon, 28 Dec 2026 19:55:00 +1100
+Subject: [PATCH] liberoxs: DirectComposition says that it is not available,
+ but for a swap chain at the root of a window, which is drawn there
+
+No compositor runs, so programs made with Chromium had an empty window. The switch
+LIBEROXS_WRITE_WINDOW was not given to dcomp.dll before. A software Direct3D 11 device for
+one thread is LiberNT's, as Chromium without a GPU hands its pictures over by it.
+---
+ dll/directx/wine/d3d11/d3d11_main.c   |  22 ++++--
+ dll/directx/wine/d3d11/native.cpp     |  40 +++++++++-
+ dll/directx/wine/dcomp/CMakeLists.txt |   3 +
+ dll/directx/wine/dcomp/device.c       | 105 +++++++++++++++++++++-----
+ dll/directx/wine/dxgi/dxgi.spec       |   2 +-
+ dll/directx/wine/dxgi/dxgi_main.c     |   2 +-
+ sdk/include/libernt/dxgi_dcomp.h      |   6 ++
+ 7 files changed, 152 insertions(+), 28 deletions(-)
+
+diff --git a/dll/directx/wine/d3d11/d3d11_main.c b/dll/directx/wine/d3d11/d3d11_main.c
+index 0c4133bf8..315ff0355 100644
+--- a/dll/directx/wine/d3d11/d3d11_main.c
++++ b/dll/directx/wine/d3d11/d3d11_main.c
+@@ -425,14 +425,14 @@ HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver_t
+ {
+ #ifdef LIBEROXS_WRITE_WINDOW
+     /* liberoxs: some libraries need LiberNT's own device whatever the program has (dxgi/lxdxvk.c) */
+-    BOOL (WINAPI *keep)(const void *) = (void *)GetProcAddress(GetModuleHandleW(L"dxgi.dll"), "LiberoxsKeepOwn");
++    BOOL (WINAPI *keep)(const void *, BOOL) = (void *)GetProcAddress(GetModuleHandleW(L"dxgi.dll"), "LiberoxsKeepOwn");
+ 
+-    if (keep && keep(__builtin_return_address(0)))
++    if (keep && keep(__builtin_return_address(0), driver_type == D3D_DRIVER_TYPE_WARP && (flags & D3D11_CREATE_DEVICE_SINGLETHREADED)))
+     {
+         HRESULT hr = d3d11_create_device(adapter, driver_type, swrast, flags, feature_levels,
+                 levels, sdk_version, device_out, obtained_feature_level, immediate_context);
+ 
+-        keep(NULL);
++        keep(NULL, FALSE);
+         return hr;
+     }
+ #endif
+@@ -450,6 +450,9 @@ HRESULT WINAPI D3D11CreateDeviceAndSwapChain(IDXGIAdapter *adapter, D3D_DRIVER_T
+     IDXGIFactory *factory;
+     ID3D11Device *device;
+     HRESULT hr;
++#ifdef LIBEROXS_WRITE_WINDOW
++    BOOL (WINAPI *keep)(const void *, BOOL), kept;
++#endif
+ 
+     TRACE("adapter %p, driver_type %s, swrast %p, flags %#x, feature_levels %p, levels %u, sdk_version %u, "
+             "swapchain_desc %p, swapchain %p, device %p, obtained_feature_level %p, immediate_context %p.\n",
+@@ -463,8 +466,17 @@ HRESULT WINAPI D3D11CreateDeviceAndSwapChain(IDXGIAdapter *adapter, D3D_DRIVER_T
+ 
+     /* Avoid forwarding to D3D11CreateDevice(), since it breaks applications
+      * hooking these entry-points. */
+-    if (FAILED(hr = d3d11_create_device(adapter, driver_type, swrast, flags, feature_levels,
+-            levels, sdk_version, &device, obtained_feature_level, immediate_context)))
++#ifdef LIBEROXS_WRITE_WINDOW
++    keep = (void *)GetProcAddress(GetModuleHandleW(L"dxgi.dll"), "LiberoxsKeepOwn");
++    kept = keep && keep(__builtin_return_address(0), driver_type == D3D_DRIVER_TYPE_WARP && (flags & D3D11_CREATE_DEVICE_SINGLETHREADED));
++#endif
++    hr = d3d11_create_device(adapter, driver_type, swrast, flags, feature_levels,
++            levels, sdk_version, &device, obtained_feature_level, immediate_context);
++#ifdef LIBEROXS_WRITE_WINDOW
++    if (kept)
++        keep(NULL, FALSE);
++#endif
++    if (FAILED(hr))
+     {
+         WARN("Failed to create a device, returning %#lx.\n", hr);
+         return hr;
+diff --git a/dll/directx/wine/d3d11/native.cpp b/dll/directx/wine/d3d11/native.cpp
+index ad4ea0a6f..367723150 100644
+--- a/dll/directx/wine/d3d11/native.cpp
++++ b/dll/directx/wine/d3d11/native.cpp
+@@ -8465,6 +8465,7 @@ public:
+     HRESULT CopyForeign(NativeTexture2D *target, NativeTexture2D *region);
+     HRESULT EnsureWindowTexture(NativeTexture2D **texture, UINT width, UINT height, bool staging);
+     HRESULT WriteWindow(NativeTexture2D *region);
++    HWND shown_window = NULL; /* liberoxs: where a composition chain's frames go, given by dcomp.dll */
+     HRESULT PublishForeign(NativeTexture2D *);
+     void DumpTrace();
+     bool primary = false;
+@@ -9091,6 +9092,16 @@ HRESULT NativeSwapChain::PublishDComp(NativeTexture2D *texture)
+ HRESULT STDMETHODCALLTYPE NativeSwapChain::SetPrivateData(REFGUID guid, UINT size, const void *data)
+ {
+     NativeLock guard(device);
++#if defined(LIBEROXS_WRITE_WINDOW)
++    if (composition && IsEqualGUID(guid, GUID_LiberoxsWindow) && size == sizeof(HWND) && data)
++    {
++        HWND previous = shown_window;
++        memcpy(&shown_window, data, sizeof(shown_window));
++        if (shown_window && shown_window != previous && present_count)
++            return WriteWindow(transport ? transport : buffers[desc.BufferCount - 1]);
++        return S_OK;
++    }
++#endif
+     return private_data.Set(guid, size, data, NULL);
+ }
+ 
+@@ -9708,8 +9719,24 @@ HRESULT NativeSwapChain::EnsureWindowTexture(NativeTexture2D **texture, UINT wid
+ HRESULT NativeSwapChain::WriteWindow(NativeTexture2D *region)
+ {
+     RECT client;
++    HWND window = shown_window ? shown_window : this->window;
++    POINT origin = {};
+     if (!GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0) return S_OK;
+     UINT width = static_cast<UINT>(client.right), height = static_cast<UINT>(client.bottom);
++    if (shown_window)
++    {
++        /* a visual is as large as its content, whatever the window's size */
++        width = region->desc.Width;
++        height = region->desc.Height;
++        /* Chromium's is a layered window of nothing over its own: what is under it shows */
++        while ((GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_LAYERED) && !GetLayeredWindowAttributes(window, NULL, NULL, NULL))
++        {
++            HWND parent = GetAncestor(window, GA_PARENT);
++            if (!parent || parent == GetDesktopWindow()) break;
++            MapWindowPoints(window, parent, &origin, 1);
++            window = parent;
++        }
++    }
+     HRESULT hr = EnsureWindowTexture(&window_target, width, height, false);
+     if (SUCCEEDED(hr)) hr = EnsureWindowTexture(&window_staging, width, height, true);
+     if (SUCCEEDED(hr)) hr = CopyForeign(window_target, region);
+@@ -9726,8 +9753,8 @@ HRESULT NativeSwapChain::WriteWindow(NativeTexture2D *region)
+     info.bmiHeader.biPlanes = 1;
+     info.bmiHeader.biBitCount = 32;
+     info.bmiHeader.biCompression = BI_RGB;
+-    HDC dc = GetDC(window);
+-    if (!dc || !SetDIBitsToDevice(dc, 0, 0, width, height, 0, 0, 0, height, mapped.pData, &info, DIB_RGB_COLORS))
++    HDC dc = shown_window ? GetDCEx(window, NULL, DCX_CACHE | DCX_CLIPSIBLINGS) : GetDC(window);
++    if (!dc || !SetDIBitsToDevice(dc, origin.x, origin.y, width, height, 0, 0, 0, height, mapped.pData, &info, DIB_RGB_COLORS))
+         hr = E_FAIL;
+     if (dc) ReleaseDC(window, dc);
+     device->context->Unmap(window_staging, 0);
+@@ -11073,7 +11100,14 @@ HRESULT NativeSwapChain::PresentMeasured(UINT interval, UINT flags, const DXGI_P
+         transport_valid = transport != NULL;
+         if (composition)
+         {
+-            hr = PublishDComp(source);
++            if (shown_window)
++            {
++                NativeTexture2D *shown = source;
++                hr = CropSource(source, &shown);
++                if (SUCCEEDED(hr)) hr = WriteWindow(shown);
++            }
++            else
++                hr = PublishDComp(source);
+             if (FAILED(hr)) return hr;
+         }
+         else if (window)
+diff --git a/dll/directx/wine/dcomp/CMakeLists.txt b/dll/directx/wine/dcomp/CMakeLists.txt
+index 84c9483f5..da5e6b225 100644
+--- a/dll/directx/wine/dcomp/CMakeLists.txt
++++ b/dll/directx/wine/dcomp/CMakeLists.txt
+@@ -12,3 +12,6 @@ target_link_libraries(dcomp dx10guid uuid wine)
+ add_importlibs(dcomp win32u gdi32 user32 msvcrt kernel32 ntdll)
+ add_cd_file(TARGET dcomp DESTINATION reactos/system32 FOR all)
+ set_wine_module_FIXME(dcomp)
++if(LIBEROXS_WRITE_WINDOW)
++    target_compile_definitions(dcomp PRIVATE LIBEROXS_WRITE_WINDOW)
++endif()
+diff --git a/dll/directx/wine/dcomp/device.c b/dll/directx/wine/dcomp/device.c
+index 425668e6c..384009e49 100644
+--- a/dll/directx/wine/dcomp/device.c
++++ b/dll/directx/wine/dcomp/device.c
+@@ -148,6 +148,7 @@ struct dcomp_device
+     struct list targets;
+     struct list surfaces;
+     struct list anim_bindings;
++    BOOL in_windows; /* liberoxs: swap chains are drawn into their windows */
+ };
+ 
+ struct dcomp_anim_binding
+@@ -2831,6 +2832,23 @@ static void CALLBACK dcomp_device_commit_done(PTP_CALLBACK_INSTANCE instance, vo
+     dcomp_device_release(device);
+ }
+ 
++static void dcomp_draw_in_windows(struct dcomp_device *device)
++{
++    struct dcomp_target *target;
++
++    LIST_FOR_EACH_ENTRY(target, &device->targets, struct dcomp_target, entry)
++    {
++        struct dcomp_visual *root = target->root ? impl_from_IDCompositionVisual(target->root) : NULL;
++        IDXGISwapChain *swapchain;
++
++        if (root && root->content && SUCCEEDED(IUnknown_QueryInterface(root->content, &IID_IDXGISwapChain, (void **)&swapchain)))
++        {
++            IDXGISwapChain_SetPrivateData(swapchain, &GUID_LiberoxsWindow, sizeof(target->window), &target->window);
++            IDXGISwapChain_Release(swapchain);
++        }
++    }
++}
++
+ static HRESULT STDMETHODCALLTYPE dcomp_device_Commit(IDCompositionDevice *iface)
+ {
+     struct dcomp_device *device = impl_from_IDCompositionDevice(iface);
+@@ -2841,6 +2859,8 @@ static HRESULT STDMETHODCALLTYPE dcomp_device_Commit(IDCompositionDevice *iface)
+     HRESULT hr;
+ 
+     EnterCriticalSection(&device->lock);
++    if (device->in_windows)
++        dcomp_draw_in_windows(device);
+     LIST_FOR_EACH_ENTRY(surface, &device->surfaces, struct dcomp_surface, entry)
+     {
+         if (surface->dirty && !surface->drawing)
+@@ -3913,7 +3933,59 @@ static const struct dcomp_device_partner_vtbl dcomp_desktop_device_vtbl =
+ 
+ #undef DEFINE_DCOMP_MODERN_DEVICE_METHODS
+ 
+-static HRESULT dcomp_create_device(IUnknown *rendering_device, REFIID iid, void **out)
++#ifdef LIBEROXS_WRITE_WINDOW
++/*
++ * liberoxs has no compositor that shows what a program gives to DirectComposition (docs/gpu.md): a program made with Chromium had an empty window.
++ * Told that there is none, programs draw into their windows. Windows' own files keep it, and so does Microsoft's library for window frames, which
++ * does not live without; LIBEROXS_DCOMP=1 gives it to all, for LiberNT's tests.
++ * One thing does work: a device made for no Direct3D device, by the oldest function, draws the one swap chain at the root of a window into that
++ * window. Chromium without a GPU does that, and stops when it is refused.
++ */
++static BOOL dcomp_not_shown(const void *caller)
++{
++    WCHAR path[MAX_PATH * 2], system[MAX_PATH];
++    const WCHAR *name;
++    HMODULE module;
++    UINT length;
++
++    if (GetEnvironmentVariableW(L"LIBEROXS_DCOMP", NULL, 0))
++        return FALSE;
++    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, caller, &module))
++        return TRUE;
++#ifdef __arm64ec__
++    {
++        /* a call from Intel code comes through a thunk in this library: the caller is the first on the stack that is not */
++        void *frames[12];
++        USHORT i, count = RtlCaptureStackBackTrace(0, ARRAY_SIZE(frames), frames, NULL);
++        HMODULE own, other;
++
++        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const WCHAR *)dcomp_not_shown, &own);
++        for (i = 0; module == own && i < count; ++i)
++            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, frames[i], &other))
++                module = other;
++        if (module == own)
++            return TRUE;
++    }
++#endif
++    if (!GetModuleFileNameW(module, path, ARRAY_SIZE(path)))
++        return TRUE;
++    path[ARRAY_SIZE(path) - 1] = 0;
++    name = wcsrchr(path, '\\');
++    name = name ? name + 1 : path;
++    if (!_wcsnicmp(name, L"Microsoft.UI.", 13))
++        return FALSE;
++    length = GetSystemDirectoryW(system, ARRAY_SIZE(system));
++    if (length && length < ARRAY_SIZE(system) && !_wcsnicmp(path, system, length) && path[length] == '\\')
++        return FALSE;
++    length = GetSystemWow64DirectoryW(system, ARRAY_SIZE(system));
++    return !(length && length < ARRAY_SIZE(system) && !_wcsnicmp(path, system, length) && path[length] == '\\');
++}
++#define DCOMP_REFUSE(out) do { if (dcomp_not_shown(__builtin_return_address(0))) { if (out) *(out) = NULL; return DXGI_ERROR_UNSUPPORTED; } } while (0)
++#else
++#define DCOMP_REFUSE(out) do { } while (0)
++#endif
++
++static HRESULT dcomp_create_device(IUnknown *rendering_device, BOOL in_windows, REFIID iid, void **out)
+ {
+     struct dcomp_device *device;
+     UINT channel_id = 0;
+@@ -3925,20 +3997,6 @@ static HRESULT dcomp_create_device(IUnknown *rendering_device, REFIID iid, void
+     if (!out)
+         return E_POINTER;
+     *out = NULL;
+-#ifdef LIBEROXS_WRITE_WINDOW
+-    if (rendering_device)
+-    {
+-        /* liberoxs: a device of DXVK's shares no pictures with the compositor; programs then draw to their windows without it */
+-        static const GUID interop = {0xe2ef5fa5, 0xdc21, 0x4af7, {0x90, 0xc4, 0xf6, 0x7e, 0xf6, 0xa0, 0x93, 0x23}}; /* IDXGIVkInteropDevice */
+-        IUnknown *dxvk;
+-
+-        if (SUCCEEDED(IUnknown_QueryInterface(rendering_device, &interop, (void **)&dxvk)))
+-        {
+-            IUnknown_Release(dxvk);
+-            return DXGI_ERROR_UNSUPPORTED;
+-        }
+-    }
+-#endif
+     if (!(device = calloc(1, sizeof(*device))))
+         return E_OUTOFMEMORY;
+ 
+@@ -3957,6 +4015,7 @@ static HRESULT dcomp_create_device(IUnknown *rendering_device, REFIID iid, void
+         device->rendering_device = rendering_device;
+     }
+ 
++    device->in_windows = in_windows;
+     status = NtDCompositionCreateChannel(&channel_id, &section_size, &section_base);
+     if (status >= 0)
+     {
+@@ -3972,11 +4031,20 @@ static HRESULT dcomp_create_device(IUnknown *rendering_device, REFIID iid, void
+ 
+ HRESULT WINAPI DCompositionCreateDevice(IDXGIDevice *dxgi_device, REFIID iid, void **device)
+ {
+-    return dcomp_create_device((IUnknown *)dxgi_device, iid, device);
++    BOOL in_windows = FALSE;
++
++#ifdef LIBEROXS_WRITE_WINDOW
++    if (!dxgi_device)
++        in_windows = dcomp_not_shown(__builtin_return_address(0));
++    else
++#endif
++        DCOMP_REFUSE(device);
++    return dcomp_create_device((IUnknown *)dxgi_device, in_windows, iid, device);
+ }
+ 
+ HRESULT WINAPI DCompositionCreateDevice2(IUnknown *rendering_device, REFIID iid, void **device)
+ {
++    DCOMP_REFUSE(device);
+     if (!IsEqualGUID(iid, &IID_IDCompositionDevice_local) &&
+         !IsEqualGUID(iid, &IID_IDCompositionDevice2_local) &&
+         !IsEqualGUID(iid, &IID_IDCompositionDesktopDevice_local))
+@@ -3985,12 +4053,13 @@ HRESULT WINAPI DCompositionCreateDevice2(IUnknown *rendering_device, REFIID iid,
+             *device = NULL;
+         return E_NOINTERFACE;
+     }
+-    return dcomp_create_device(rendering_device, iid, device);
++    return dcomp_create_device(rendering_device, FALSE, iid, device);
+ }
+ 
+ HRESULT WINAPI DCompositionCreateDevice3(IUnknown *rendering_device, REFIID iid, void **device)
+ {
+-    return dcomp_create_device(rendering_device, iid, device);
++    DCOMP_REFUSE(device);
++    return dcomp_create_device(rendering_device, FALSE, iid, device);
+ }
+ 
+ #else /* __LIBERNT__ */
+diff --git a/dll/directx/wine/dxgi/dxgi.spec b/dll/directx/wine/dxgi/dxgi.spec
+index 0cc5fb8bc..14a2f1293 100644
+--- a/dll/directx/wine/dxgi/dxgi.spec
++++ b/dll/directx/wine/dxgi/dxgi.spec
+@@ -10,4 +10,4 @@
+ @ stdcall -private RosDxgiCreateNullAdapter(ptr ptr)
+ @ stdcall -private RosDxgiIsNullAdapter(ptr)
+ @ stdcall -private LiberoxsDxvk(wstr)
+-@ stdcall -private LiberoxsKeepOwn(ptr)
++@ stdcall -private LiberoxsKeepOwn(ptr long)
+diff --git a/dll/directx/wine/dxgi/dxgi_main.c b/dll/directx/wine/dxgi/dxgi_main.c
+index 2c2348205..0795a3177 100644
+--- a/dll/directx/wine/dxgi/dxgi_main.c
++++ b/dll/directx/wine/dxgi/dxgi_main.c
+@@ -92,7 +92,7 @@ HMODULE WINAPI LiberoxsDxvk(const WCHAR *name)
+     return NULL;
+ }
+ 
+-BOOL WINAPI LiberoxsKeepOwn(const void *caller)
++BOOL WINAPI LiberoxsKeepOwn(const void *caller, BOOL always)
+ {
+     return FALSE;
+ }
+diff --git a/sdk/include/libernt/dxgi_dcomp.h b/sdk/include/libernt/dxgi_dcomp.h
+index e7ec05917..61a8fa8c7 100644
+--- a/sdk/include/libernt/dxgi_dcomp.h
++++ b/sdk/include/libernt/dxgi_dcomp.h
+@@ -20,3 +20,9 @@ static const GUID GUID_LiberNTDCompSurfaceToken =
+ {
+     0x6e4b9d12, 0x3c71, 0x4a8e, {0x9d, 0x42, 0x18, 0x73, 0x5c, 0x8b, 0x20, 0x4f}
+ };
++
++/* liberoxs: private data of a composition swap chain, an HWND: its frames are drawn into that window, as no compositor shows them */
++static const GUID GUID_LiberoxsWindow =
++{
++    0x3b0c4c5e, 0x6a0f, 0x4f0a, {0xa2, 0x1d, 0x5e, 0x0c, 0x77, 0x4a, 0x91, 0xd6}
++};

@@ -40,8 +40,24 @@ static int opens(int page)
 	CloseHandle(gpu); return 1;
 }
 
+// another program's window, red, in front of the picture until it is ended
+static LRESULT CALLBACK red(HWND w, UINT m, WPARAM a, LPARAM b)
+{
+	if (m != WM_ERASEBKGND) return DefWindowProcA(w, m, a, b);
+	RECT r; GetClientRect(w, &r); HBRUSH brush = CreateSolidBrush(RGB(255, 0, 0)); FillRect((HDC)a, &r, brush); DeleteObject(brush); return 1;
+}
+static int cover(void)
+{
+	WNDCLASSA wc = { .lpfnWndProc = red, .hInstance = GetModuleHandle(NULL), .lpszClassName = "lxcover" }; RegisterClassA(&wc);
+	CreateWindowExA(WS_EX_TOPMOST, "lxcover", "", WS_POPUP | WS_VISIBLE, 200, 200, 200, 200, 0, 0, wc.hInstance, 0);
+	SetTimer(NULL, 1, 15000, NULL);
+	MSG msg; while (GetMessage(&msg, NULL, 0, 0) && msg.message != WM_TIMER) DispatchMessage(&msg);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "cover")) return cover();
 	int seconds = argc > 1 ? atoi(argv[1]) : 3, W = argc > 3 ? atoi(argv[2]) : 640, H = argc > 3 ? atoi(argv[3]) : 480, N = argc > 4 ? atoi(argv[4]) : 300;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	SAY_CRASHES(); WATCH();
@@ -198,6 +214,19 @@ int main(int argc, char **argv)
 	COLORREF far_ = GetPixel(dc, now_.right - 9, now_.bottom - 9);
 	printf("grown to %ldx%ld: its far corner is %06lx\n", now_.right, now_.bottom, far_);
 	if (far_ != CLR_INVALID && far_ != RGB(255, 255, 0)) { puts("the picture did not grow with the window"); wrong++; }
+	// another program's window comes in front: the pictures go on behind it
+	char self[MAX_PATH + 16] = "\""; GetModuleFileNameA(NULL, self + 1, MAX_PATH); strcat(self, "\" cover");
+	STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
+	if (CreateProcessA(NULL, self, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+		HWND front = NULL; for (int i = 0; i < 100 && !front; i++) { Sleep(50); front = FindWindowA("lxcover", NULL); }
+		Sleep(200);
+		for (int i = 0; i < 20; i++) { MSG msg; while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&msg); float y[4] = { 0, 1, 0, 1 }; ID3D11DeviceContext_ClearRenderTargetView(c, big, y); IDXGISwapChain_Present(sc, 1, 0); }
+		Sleep(100);
+		HDC screen = GetDC(NULL); COLORREF over = GetPixel(screen, 300, 300), beside = GetPixel(screen, 500, 300);
+		int bad_ = !front || (over != CLR_INVALID && over != RGB(255, 0, 0)) || (beside != CLR_INVALID && beside != RGB(0, 255, 0));
+		printf("a window in front is %06lx, beside it %06lx%s\n", over, beside, bad_ ? ", WRONG" : ""); wrong += bad_;
+		TerminateProcess(pi.hProcess, 0); WaitForSingleObject(pi.hProcess, 2000);
+	}
 	// a browser's clock: 30 pictures of the screen take half a second at 60 a second
 	IDXGIOutput *out;
 	if (SUCCEEDED(IDXGISwapChain_GetContainingOutput(sc, &out))) {

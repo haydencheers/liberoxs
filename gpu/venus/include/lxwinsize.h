@@ -17,3 +17,18 @@ wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain, const VkAcquireNex
       return VK_SUBOPTIMAL_KHR;
    return result;
 }
+
+/*
+ * Mesa keeps the window's DC from the beginning. LiberNT's kernel does not tell such a DC when a window of another program comes in front
+ * (docs/upstream-bugs.md), so each picture was drawn over that window. A DC taken anew knows.
+ */
+static BOOL
+lx_window_blt(HWND wnd, int x, int y, int width, int height, HDC from, int from_x, int from_y, int from_width, int from_height, DWORD rop)
+{
+   HDC dc = GetDC(wnd);
+   BOOL done = dc && StretchBlt(dc, x, y, width, height, from, from_x, from_y, from_width, from_height, rop);
+
+   if (dc)
+      ReleaseDC(wnd, dc);
+   return done;
+}

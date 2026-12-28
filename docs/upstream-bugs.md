@@ -530,3 +530,15 @@ have not changed; nothing has been seen to come of it. Not reported.
 On this Mac a turn is shorter than that, so it takes away nothing. The same loop is in DXVK's limit of frames a second, which is off unless one sets it.
 
 **What we do.** `dxgi/lxdxvk.c` puts LiberNT's own wait in its place (60 waits: 1.00 s, no processor time). `tests/gpu/d3d11gpu.c` measures it. Not reported.
+
+## LiberNT: a drawing surface a program keeps does not hear of other programs' windows (28 Dec 2026)
+
+**Project:** LiberNT (`win32k/user/ntuser/windc.c`, `DceResetActiveDCEs`). **Found:** 28 Dec 2026, Notepad in front of VS Code could not be seen.
+**Confirmed upstream:** a "TODO" in its code says it is not done.
+
+**What goes wrong.** A program may take the drawing surface of its window (a DC, by `GetDC`) once and draw on it for ever. Windows keeps up to date which part of it can be
+seen. LiberNT does so when windows of the same program move or open, and leaves out surfaces of other programs. So such a program draws over a window that another
+program has put in front. With a compositor running it does not show, as each window then has a picture of its own.
+
+**What we do.** Mesa's code for windows keeps such a surface. Ours takes a new one for each picture (`gpu/venus/include/lxwinsize.h`). `tests/gpu/d3d11gpu.c` puts another
+program's window in front and looks. LiberNT's kernel is as it was, so other programs that keep one and draw on it all the time may still do this. Not reported.
