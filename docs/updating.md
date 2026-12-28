@@ -42,7 +42,8 @@ You need about 40 GB free, mains power and a Mac that stays awake
 5. `tools/sync.sh test` (about an hour). Every part must pass. A test that newly
    fails gets fixed, or is shown to fail on plain LiberNT too and is noted in
    [tests.md](tests.md). If it cannot be fixed now: stop, leave things as they
-   are, tell the owner.
+   are, tell the owner. If they say yes to each of the tests that went back:
+   `tools/sync.sh accept FILE`, with a line `PROGRAM TEST why` for each. It stops at any test not in FILE.
 6. `tools/sync.sh promote`. It builds once more in the main checkout and runs the
    quick tests. If they fail: `tools/sync.sh rollback`.
 7. In the new checkout: `tests/libernt/run.py accept` from the passing full run's

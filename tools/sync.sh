@@ -9,6 +9,8 @@
 #   tools/sync.sh continue       after a conflict was resolved and "git am --continue" finished
 #   tools/sync.sh build          build all of it there (an hour or so)
 #   tools/sync.sh test [quick]   tests/check.py full (or quick) there
+#   tools/sync.sh accept FILE    after a full test in which only LiberNT's own tests went back, and the owner's yes to
+#                                each: FILE names them ("PROGRAM TEST why" lines). Anything not in it still stops here
 #   tools/sync.sh promote        make it the one in use (builds again, then quick tests)
 #   tools/sync.sh rollback       back to the one before the last promote
 #   tools/sync.sh abandon        remove the second checkout
@@ -140,8 +142,23 @@ build)
 test)
 	[ "$(cat "$state/built" 2>/dev/null)" = "$(git -C "$tree" rev-parse HEAD)" ] || fail "build it first"
 	rm -f "${state:?}/passed"
-	(cd "$tree" && python3 tests/check.py "${2:-full}") || fail "tests failed; see above and $tree/build/tests/"
+	{ (cd "$tree" && python3 tests/check.py "${2:-full}") || echo "NOT PASSED"; } 2>&1 | tee "$state/test.log"
+	! grep -q '^NOT PASSED$' "$state/test.log" || fail "tests failed; see above and $tree/build/tests/"
 	[ "${2:-full}" != full ] || git -C "$tree" rev-parse HEAD > "$state/passed"
+	;;
+accept)
+	list=$2; log=$tree/build/tests/libernt-compare.log
+	[ -s "$list" ] || fail "accept needs the list of tests, one \"PROGRAM TEST why\" on a line"
+	[ "$(cat "$state/built" 2>/dev/null)" = "$(git -C "$tree" rev-parse HEAD)" ] && [ -z "$(git -C "$tree" status --porcelain)" ] || fail "what is there is not what was tested"
+	[ "$(grep '^FAILED: ' "$state/test.log")" = "FAILED: libernt-compare" ] && [ "$state/test.log" -nt "$state/built" ] && [ "$log" -nt "$state/built" ] ||
+		fail "only a full test in which nothing but libernt-compare failed can be accepted"
+	back=$(sed -n '/^REGRESSIONS/,/^[^ ]/{/^  /p;}' "$log" | awk '{ print $1, $2 }')
+	[ -n "$back" ] || fail "no tests that went back in $log"
+	new=$(echo "$back" | while read -r m t; do awk -v m="$m" -v t="$t" '$1 == m && $2 == t && NF > 2 { f = 1 } END { exit !f }' "$list" || echo "$m $t"; done)
+	[ -z "$new" ] || fail "not in $list: $new"
+	cp "$list" "$state/accepted"
+	git -C "$tree" rev-parse HEAD > "$state/passed"
+	echo "accepted: $(echo "$back" | wc -l | tr -d ' ') tests; next: tools/sync.sh promote"
 	;;
 promote)
 	passed=$(cat "$state/passed" 2>/dev/null)
@@ -198,7 +215,7 @@ abandon)
 	echo "removed; the branch $(cat "$state/branch") is kept"
 	;;
 *)
-	sed -n 3,17p "$0"
+	sed -n 3,19p "$0"
 	exit 1
 	;;
 esac
