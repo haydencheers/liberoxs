@@ -1,6 +1,6 @@
 # Drawing on the Mac's GPU
 
-Windows programs, Arm and Intel, get Vulkan 1.3, OpenGL 3.3 and Direct3D 8 to 11, drawn by the Mac's GPU. Direct3D 12, and Direct3D in Firefox, are drawn by the processor. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
+Windows programs, Arm and Intel, get Vulkan 1.3, OpenGL 3.3 and Direct3D 9 to 11, drawn by the Mac's GPU. Direct3D 12, and Direct3D in Firefox, are drawn by the processor. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
 
 ![A match of 0 A.D.](0ad.png)
 
