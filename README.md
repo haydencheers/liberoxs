@@ -83,7 +83,7 @@ system drive](docs/first-desktop.png)
 
 ## What doesn't (yet)
 
-- Direct3D 10, 11 and 12; OpenGL beyond 2.1.
+- Direct3D 10, 11 and 12 on the GPU (11 and 12 are drawn by the processor, slowly); OpenGL beyond 2.1.
 - Intel programs run (Python 3.15, Java 21, the Go compiler, the game 0 A.D.),
   but no real 32-bit x86 software has been tried.
 - Without a desktop, terminals and `--window` run as Windows' user, but as SYSTEM when that user has a password

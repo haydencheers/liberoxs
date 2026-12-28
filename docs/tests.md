@@ -1,7 +1,20 @@
 # LiberNT's tests on liberoxs
 
-**Now, on LiberNT `630b088994` (25 Dec 2026): 3,902 of 4,113 pass**, run once and the failures once more with File
-Explorer started. The tables below are the fuller look at the version before.
+**Now, on LiberNT `5420fca27a` (28 Dec 2026): 4,333 of 4,500 pass**, run once and the failures once more with File
+Explorer started. On `630b088994` (25 Dec 2026) it was 3,902 of 4,113. The tables below are the fuller look at the
+version before that.
+
+Twelve that did not fail before fail now, accepted for this update:
+
+- `d3d12` blend_rules, composition, shared_shapes and `dcomp` visual_tree_d3d12_composition were skipped before, as
+  there was no Direct3D 12 device.
+- `ucrtbase` exp_pow_status is stricter now; the version before fails more of it.
+- `winrt` ToastHistory is a race in the test: repeated six times on each, the version before failed all six, this one four.
+- The other six are steps back in LiberNT ([upstream-bugs.md](upstream-bugs.md)).
+
+`dxgi` `no_compositor` and one check of `render_stop`, both new, fail because of how we show Direct3D windows
+([gpu.md](gpu.md)). The tests start with code page 437: a program in a pipe gets UTF-8 from liberoxs, and `msvcrt`
+`secure_consoleinput` waits for ever with it.
 
 Run 24 Dec 2026: every test of every `*_apitest.exe` (235 programs, 4,105 tests), then each failure again on plain LiberNT
 (the same source and tests, built without `LIBEROXS`) in QEMU on the same Mac.

@@ -1,6 +1,6 @@
 # Drawing on the Mac's GPU
 
-Windows programs get Vulkan 1.3, OpenGL 2.1 and Direct3D 9, drawn by the Mac's GPU. Direct3D 10, 11 and 12 are not. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
+Windows programs get Vulkan 1.3, OpenGL 2.1 and Direct3D 9, drawn by the Mac's GPU. Direct3D 11 and 12 are drawn by the processor. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
 
 ![A match of 0 A.D.](0ad.png)
 
@@ -33,13 +33,16 @@ Without the renderer, KosmicKrisp or the drivers on Windows' disk, OpenGL is dra
 A test program (`tests/gpu/d3d9.c`, shaders 2.0, a texture, 300 triangles, 640x480), pixels read back: 0 wrong; 1,344 frames/s Arm, 1,376 64-bit Intel, 1,211 32-bit Intel [V, 24 Dec 2026].
 Not tried: a game, Direct3D 8 or DirectDraw on their own. Programs are told the adapter is "Microsoft Basic Render Driver"; one that refuses software drawing could refuse it.
 
-**10 and 11** [V]: LiberNT's own runtime, drawn by its software driver for Arm programs only; Intel programs get "not supported". Arm programs draw correctly off screen, and showing
-the picture fails (`0xd00000a3`), so no window shows anything. Looked at on the way:
+**11 and 12** [V, 28 Dec 2026]: LiberNT's own runtime and its software drivers, for Arm and both Intel kinds. Their frames go to a compositor, which does not run here, so
+windows stayed black. Patch 0064 (`LIBEROXS_WRITE_WINDOW`) has them drawn into the window instead, by a way LiberNT has already. A Direct3D 11 test program: every pixel
+right on Arm, 64-bit and 32-bit Intel, 333 to 421 frames/s. Not done: pictures given to DirectComposition are not shown; and if the software graphics device is switched off,
+a Direct3D 12 program learns of it one frame late. Direct3D 10 on its own, games and Firefox were not tried on this version.
+
+LiberNT also installs software Vulkan and OpenGL drivers now. Patch 0063 keeps ours in front of them, or programs would leave the GPU. The graphics comparison before and
+after the update showed no slowdown [V]. Looked at on the way to the GPU:
 
 - *DXVK* (Direct3D as Vulkan, what Linux games use): **works in a trial** (25 December 2026, below).
-- *Mesa's own driver for them on Zink* (`d3d10zink`) builds from LiberNT's sources, at most to Direct3D 10, and would still meet the showing that fails.
-
-**12** was not looked at.
+- *Mesa's own driver for them on Zink* (`d3d10zink`) builds from LiberNT's sources, at most to Direct3D 10.
 
 ## Waiting for ever for a picture
 
@@ -90,7 +93,7 @@ Not tried: a long match with hundreds of units, more than one player, and whethe
 
 ## Browsers
 
-Firefox 162 for Arm, unchanged, draws with Direct3D 11 by LiberNT's software driver: no GPU, and its windows show (the test program's do not, above).
+Firefox 162 for Arm, unchanged, draws with Direct3D 11 by LiberNT's software driver: no GPU, and its windows show (24 Dec 2026).
 1280x800, processor time of `kstart` over 20 s, frames by the page's own count, one run each [V, 24 Dec 2026]:
 
 | Page | Frames/s | Processor, % of one core |

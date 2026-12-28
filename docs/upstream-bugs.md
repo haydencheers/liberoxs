@@ -397,7 +397,10 @@ nothing gets to the window.
 **What goes wrong.** An Arm program draws correctly, then `Present` returns `0xd00000a3` and the window stays black. Intel programs cannot make a device at all:
 their setting names the software driver `softgpud3d.dll`, which is built for Arm only.
 
-**What we do.** Nothing yet (`gpu.md`).
+**Since `5420fca27a` (28 Dec 2026).** `Present` reports success and Intel programs get a device; windows stayed black here because the frames go to a compositor, which
+does not run on liberoxs. So this part is ours, not a fault of LiberNT.
+
+**What we do.** Patch 0064 draws the frames into the window (`gpu.md`).
 
 ## LiberNT: aborting a service exception on a frame with no service header (24 Dec 2026)
 
@@ -414,7 +417,7 @@ guess, not tried. Worked around in patch 0059. Not reported.
 
 ## LiberNT: two commits that broke tests which passed here (25 Dec 2026)
 
-Found by the first update, from the pin of 21 December to `630b088994`. Taken out again by patches 0060 and 0061
+Found by the first update, from the pin of 21 December to `630b088994`. Taken out again by two patches, of which 0060 is left
 (each a plain revert, so a later update can drop it and see). Seen on liberoxs only; plain LiberNT was not tried, so
 either may be ours meeting theirs. Not reported.
 
@@ -422,6 +425,18 @@ either may be ours meeting theirs. Not reported.
   `user32` `DisplayTopology` and `RemoteDisplayContent` fail and `RemoteDisplayModeRemoval` hangs.
 - `237b9e998f`, floating-point status on the CRT maths shortcuts: after it `ucrtbase` `C99Math` (handler called
   twice) and `erf_special` fail. It may depend on the optimisation level, which is ours (`OPTIMIZE=5`).
+  No longer needed: on `5420fca27a` both pass without our revert, which is dropped (28 Dec 2026).
+
+## LiberNT: six tests that went back between `630b088994` and `5420fca27a` (28 Dec 2026)
+
+Seen on liberoxs, where the version before passed them; plain LiberNT was not tried. Accepted by the owner for now, not worked around, not reported. The commits are from
+reading, not from trying each.
+
+- `explorer` `FilesRows`: an icon about a pixel off.
+- `kernel32` `LoadStringByReference`: an unknown language is accepted (`394094097`).
+- `ntfs` `ArchiveAttribute`: write-through writes (`0e8782feb`, `efcbb12c7`).
+- `pdh` `CounterSamples`, `ProcessorFrequency`: the processor's performance counter reads 0 (`82e7cea31`).
+- `virtdisk` `DiskImageWmi`: mounting a disk image through WMI answers "not implemented".
 
 ## Mesa: red and blue swapped in a window with a red-first swapchain (25 Dec 2026)
 

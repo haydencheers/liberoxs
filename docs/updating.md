@@ -75,3 +75,4 @@ long gap makes conflicts much harder.
 | Date | From | To | Notes |
 |---|---|---|---|
 | 25 Dec 2026 | `e2499530df` | `630b088994` (`stable`) | Switched over, with the owner's yes. 3902 of 4113 pass, no regressions after patches 0060 and 0061 (two upstream commits taken out, [upstream-bugs.md](upstream-bugs.md)); `ucrtbase` `float_legacy` is a new upstream test that fails. The quick tests passed again after `promote`, and an old disk updated and started |
+| 28 Dec 2026 | `630b088994` | `5420fca27a` | Switched over, with the owner's yes. 1,119 commits. 4333 of 4500 pass; 12 accepted by name with `tools/sync.sh accept` ([tests.md](tests.md)). The revert of the CRT floating-point change dropped; 0063 (our graphics drivers stay in front) and 0064 (Direct3D 11 and 12 windows) new; 64 patches, 144 upstream files. Three new archives downloaded, with a yes: `libernt-basicrender-26.2.2-1` for `arm64`, `i386` and `amd64`. The quick tests passed again after `promote` |
