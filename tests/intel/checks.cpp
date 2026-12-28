@@ -52,5 +52,9 @@ int main(int ac, char **av)
     T(10) { HMODULE u = LoadLibraryA("user32.dll"); WNDCLASSA c = {}; c.lpfnWndProc = wp; c.hInstance = GetModuleHandle(0); c.lpszClassName = "t"; RegisterClassA(&c);
       HWND h = CreateWindowA("t", "t", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 200, 0, 0, c.hInstance, 0); PostMessageA(h, WM_APP, 0, 0); MSG m; while (GetMessageA(&m, 0, 0, 0) > 0) DispatchMessageA(&m); check("window and messages", u && h && m.wParam == 7); }
     T(11) { STARTUPINFOA s = {sizeof s}; PROCESS_INFORMATION p; char cmd[] = "cmd /c exit 9"; DWORD c = 0; if (CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, &s, &p)) { WaitForSingleObject(p.hProcess, 15000); GetExitCodeProcess(p.hProcess, &c); } check("starts another program", c == 9); }
+    T(12) { HANDLE h = HeapCreate(HEAP_CREATE_ENABLE_EXECUTE, 0, 0); bool ok = h != 0; /* .NET keeps its small pieces of code in one */
+      for (int i = 1; ok && i <= 2000; i++) { unsigned char *p = (unsigned char *)HeapAlloc(h, 0, 64 + i % 700), c[] = {0xb8, (unsigned char)i, (unsigned char)(i >> 8), 0, 0, 0xc3}; if (!p) { ok = false; break; }
+        memcpy(p, c, 6); FlushInstructionCache(GetCurrentProcess(), p, 6); ok &= ((int (*)())p)() == i; if (i % 3 == 0) HeapFree(h, 0, p); }
+      check("code in a heap", ok && HeapDestroy(h)); }
     printf("%d failed\n", bad); return bad;
 }

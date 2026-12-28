@@ -439,6 +439,20 @@ With "the last corner decides" (OpenGL's rule for one-coloured shapes) the drive
 go that way with our driver, and had the wrong colour. **What we do.** `gpu/venus/venus.cmake` has Zink put the last corner first for squares. A program's own geometry
 shaders with `flat` outputs that differ by corner are still wrong; Direct3D is not concerned, its first corner decides. Not reported.
 
+## LiberNT: .NET does not start for 64-bit Intel programs: code memory the emulator does not know (28 Dec 2026)
+
+The emulator (FEX) must see every write to memory that holds code. The kernel reports the first write to such a page as an exception (`STATUS_IN_PAGE_ERROR` with
+`STATUS_EXECUTABLE_MEMORY_WRITE`), and the emulator lets it pass if it knows the page. LiberNT tells it of what programs allocate, but its heap in `ntdll` allocates by a
+bare system call and tells nothing. So the first write to a heap made with `HEAP_CREATE_ENABLE_EXECUTE` ended the program; .NET makes one as it starts.
+**What we do.** Patch 0068: when the emulator lets such a write pass, `ntdll` tells it of the region and asks once more. `tests/intel/checks.cpp`, "code in a heap". Not reported.
+
+## Mesa: a window that changed size is not reported on Windows (28 Dec 2026)
+
+`wsi_common_win32.cpp` never answers "suboptimal" or "out of date" when a window has another size than its pictures; drivers for Windows do. DXVK 2.7.1 counts on it: on
+`ResizeBuffers` its `D3D11SwapChain::ChangeProperties` hands on the old size, not the new one. A game that went full screen kept the size it had started with, in a corner.
+**What we do.** `gpu/venus/include/lxwinsize.h`, put into our copy of Mesa's file by `gpu/venus/venus.cmake`, answers "suboptimal". `tests/gpu/d3d11gpu.c` makes its window
+grow. Not reported to either.
+
 ## LiberNT: Visual Studio 2010 to 2013 runtimes lack functions for 64-bit Intel programs on Arm (28 Dec 2026)
 
 `msvcr100`, `110`, `120` and `120_app`: `__crtCapturePreviousContext` (from 110 on), `_isnanf`, `_nextafterf` and `_scalbf` are marked `-arch=x86_64` in the `.spec` files. The

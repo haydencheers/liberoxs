@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Mon, 28 Dec 2026 18:08:24 +1100
+Subject: [PATCH] liberoxs: ntdll: tell the emulator of code memory it does not
+ know
+
+Native code allocates with bare system calls, which the emulator does not hear of: an executable heap is one. The first
+write to its pages then raised STATUS_IN_PAGE_ERROR in the program, as the emulator did not take the page for one of its
+own. When it lets such a write pass, tell it of the region and ask once more. .NET did not start for 64-bit Intel programs.
+---
+ dll/ntdll/chpe.c | 49 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 49 insertions(+)
+
+diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
+index e2d158fe4..67212306e 100644
+--- a/dll/ntdll/chpe.c
++++ b/dll/ntdll/chpe.c
+@@ -2195,6 +2195,40 @@ ChpeIsEmulatorReady(VOID)
+     return ChpeProcessInitialized;
+ }
+ 
++static
++BOOLEAN
++ChpepReportExecutableWrite(
++    _In_ PEXCEPTION_RECORD ExceptionRecord)
++{
++    MEMORY_BASIC_INFORMATION MemoryInfo;
++    SIZE_T ReturnLength;
++    NTSTATUS Status;
++
++    if (ExceptionRecord->ExceptionCode != STATUS_IN_PAGE_ERROR ||
++        ExceptionRecord->NumberParameters != 3 ||
++        ExceptionRecord->ExceptionInformation[0] != 1 ||
++        (NTSTATUS)ExceptionRecord->ExceptionInformation[2] != STATUS_EXECUTABLE_MEMORY_WRITE)
++    {
++        return FALSE;
++    }
++
++    Status = ZwQueryVirtualMemory(NtCurrentProcess(),
++                                  (PVOID)ExceptionRecord->ExceptionInformation[1],
++                                  MemoryBasicInformation,
++                                  &MemoryInfo,
++                                  sizeof(MemoryInfo),
++                                  &ReturnLength);
++    if (!NT_SUCCESS(Status) || MemoryInfo.State != MEM_COMMIT ||
++        !(MemoryInfo.Protect & (PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
++    {
++        return FALSE;
++    }
++
++    ChpeNotifyMemoryProtect(MemoryInfo.BaseAddress, MemoryInfo.RegionSize, MemoryInfo.Protect, FALSE, STATUS_SUCCESS);
++    ChpeNotifyMemoryProtect(MemoryInfo.BaseAddress, MemoryInfo.RegionSize, MemoryInfo.Protect, TRUE, STATUS_SUCCESS);
++    return TRUE;
++}
++
+ /*
+  * Forward an ARM64 exception to the CHPE emulator for translation to x64.
+  * Called by KiUserExceptionDispatcher before native ARM64 exception dispatch.
+@@ -2209,6 +2243,7 @@ ChpeDispatchException(PEXCEPTION_RECORD ExceptionRecord,
+                       PCONTEXT Context)
+ {
+     PCHPE_V2_CPU_AREA_INFO CpuArea;
++    BOOLEAN InSimulation, InSyscallCallback;
+ 
+     if (!pChpeResetToConsistentState || !pChpeDispatchExceptionNative)
+         return FALSE;
+@@ -2220,7 +2255,21 @@ ChpeDispatchException(PEXCEPTION_RECORD ExceptionRecord,
+     if (ExceptionRecord->ExceptionCode == STATUS_EMULATION_SYSCALL)
+         return pChpeDispatchExceptionNative(ExceptionRecord, (PARM64_NT_CONTEXT)Context) == STATUS_SUCCESS;
+ 
++    InSimulation = CpuArea->InSimulation;
++    InSyscallCallback = CpuArea->InSyscallCallback;
+     pChpeResetToConsistentState(ExceptionRecord, CpuArea->ContextAmd64, Context);
++
++    /*
++     * LIBEROXS: the emulator does not know this page. Native code here, such as
++     * an executable heap, allocates with a bare system call, which tells it
++     * nothing. Tell it now, and ask once more; it continues if it knows the page.
++     */
++    if (ChpepReportExecutableWrite(ExceptionRecord))
++    {
++        CpuArea->InSimulation = InSimulation;
++        CpuArea->InSyscallCallback = InSyscallCallback;
++        pChpeResetToConsistentState(ExceptionRecord, CpuArea->ContextAmd64, Context);
++    }
+     return FALSE;
+ }
+ 

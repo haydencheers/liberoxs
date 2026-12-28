@@ -71,7 +71,12 @@ A program by others: [Shadows](https://github.com/TheRealMJP/Shadows) v1.00 (64-
 205 frames/s at 1280x720; 114 to 122 with a moving light, the depth range found by compute shaders and the GPU choosing what is drawn; the picture looked right
 [V, 28 Dec 2026]. Its other kinds of shadows were not tried. It needed one function that LiberNT's `msvcr110.dll` lacked (patch 0067).
 
-The feature level is 11_0. **No real game was tried yet.** The 32-bit Intel test stops at its compute shader when the processor draws, also with
+**A game:** [osu!](https://github.com/ppy/osu) 2026.1223.1-lazer (64-bit Intel, .NET 10, open source), unchanged, by its own installer: menus, choosing a song and playing
+one with the game's autoplay, at 1600x900 and 120 frames/s, its own limit, with the GPU about an eighth to a third busy, with two processors as with four; music and sounds come through
+[V, 28 Dec 2026]. Without a network and an account, with a song made for the test. Not tried: playing by hand, online play, skins, videos behind songs. Now and then a frame
+took 60 to 250 ms, seen when something was shown for the first time. It needed patch 0068 and the size of a window reported (`upstream-bugs.md`).
+
+The feature level is 11_0. The 32-bit Intel test stops at its compute shader when the processor draws, also with
 LiberNT's own alone; why is not known.
 
 **The Mac's driver** is a build of our own, `tools/kosmickrisp.sh`: Mesa's development version with merge request !44928 (transform feedback; the same as linoxs tried,

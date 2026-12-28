@@ -55,6 +55,9 @@ function(liberoxs_venus)
         # two pictures at least: OpenGL drawing on the front of a window holds one while it asks for the next
         "wsi_vk_kmt_ready() ? 3 : 1" "wsi_vk_kmt_ready() ? 3 : 2"
         "      caps->surfaceCapabilities.minImageCount = 1" "      caps->surfaceCapabilities.minImageCount = 2"
+        # say when the window has another size than its pictures
+        "static VkResult\nwsi_win32_acquire_next_image(" "static VkResult\nwsi_win32_acquire_any_image("
+        "static VkResult\nwsi_win32_queue_present_dxgi(" "#include \"${LIBEROXS_GPU}/include/lxwinsize.h\"\n\nstatic VkResult\nwsi_win32_queue_present_dxgi("
         # no red-first pictures for windows: they reach the window by a copy that takes them for blue-first
         "   { VK_FORMAT_R8G8B8A8_UNORM },\n" "")
     string(REGEX REPLACE "[^;]*wsi_common_win32\\.cpp" "${_win32}" _runtime "${_runtime}")

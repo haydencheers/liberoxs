@@ -165,6 +165,19 @@ int main(int argc, char **argv)
 		COLORREF is = GetPixel(dc, i & 1 ? W - 9 : 9, i & 2 ? H - 9 : 9);
 		if (is != CLR_INVALID && is != want[i]) { printf("the window's corner %d is %06lx, not %06lx\n", i, is, want[i]); wrong++; }
 	}
+	// the window grows, as when a game goes full screen: the picture grows with it
+	ID3D11RenderTargetView *none = NULL, *big; RECT now_;
+	ID3D11DeviceContext_ClearState(c); ID3D11DeviceContext_OMSetRenderTargets(c, 1, &none, NULL);
+	SetWindowPos(w, HWND_TOP, 0, 0, 900, 700, 0); GetClientRect(w, &now_);
+	ID3D11RenderTargetView_Release(target); ID3D11Texture2D_Release(back);
+	TRY(IDXGISwapChain_ResizeBuffers(sc, 0, now_.right, now_.bottom, DXGI_FORMAT_UNKNOWN, 0));
+	TRY(IDXGISwapChain_GetBuffer(sc, 0, &IID_ID3D11Texture2D, (void **)&back));
+	TRY(ID3D11Device_CreateRenderTargetView(d, (ID3D11Resource *)back, NULL, &big));
+	for (int i = 0; i < 20; i++) { MSG msg; while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessage(&msg); float y[4] = { 1, 1, 0, 1 }; ID3D11DeviceContext_ClearRenderTargetView(c, big, y); IDXGISwapChain_Present(sc, 1, 0); }
+	Sleep(100);
+	COLORREF far_ = GetPixel(dc, now_.right - 9, now_.bottom - 9);
+	printf("grown to %ldx%ld: its far corner is %06lx\n", now_.right, now_.bottom, far_);
+	if (far_ != CLR_INVALID && far_ != RGB(255, 255, 0)) { puts("the picture did not grow with the window"); wrong++; }
 	puts(wrong ? "WRONG" : "ok");
 	return wrong ? 1 : 0;
 }

@@ -61,7 +61,7 @@ system drive](docs/first-desktop.png)
 - PowerShell 7 and .NET run (`--pwsh`), typed into in your terminal, line
   editor included. PowerShell is downloaded separately.
 - Graphics on the Mac's GPU: Vulkan, OpenGL 3.3 and Direct3D 9 to 11, for Arm and
-  Intel programs. The game 0 A.D. plays ([docs/gpu.md](docs/gpu.md)).
+  Intel programs. The games 0 A.D. and osu! play ([docs/gpu.md](docs/gpu.md)).
 - Networking: Windows is a computer behind a router (libslirp), reaching
   the internet through the Mac's own connections, so the Mac's VPN and DNS
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
