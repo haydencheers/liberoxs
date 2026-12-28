@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Mon, 28 Dec 2026 20:30:29 +1100
+Subject: [PATCH] liberoxs: "Program Files (x86)" has the permissions of
+ "Program Files"
+
+It had those of any other folder: users could change the programs in it, and
+processes in an app container, such as Microsoft Edge's pages, could not read them.
+---
+ image/data/filesecurity.txt | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/image/data/filesecurity.txt b/image/data/filesecurity.txt
+index eb9fa284c..f2bbb36d1 100644
+--- a/image/data/filesecurity.txt
++++ b/image/data/filesecurity.txt
+@@ -44,6 +44,10 @@ dir Program Files={COMPONENTDIR}
+ dirs Program Files={COMPONENTDIR}
+ files Program Files={CREATEDFILE}
+ components Program Files={COMPONENTFILE}
++dir Program Files (x86)={COMPONENTDIR}
++dirs Program Files (x86)={COMPONENTDIR}
++files Program Files (x86)={CREATEDFILE}
++components Program Files (x86)={COMPONENTFILE}
+ dir ProgramData=O:SYG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;GA;;;CO)(A;OICI;0x1200a9;;;BU)(A;CI;DCLCRPCR;;;BU)
+ dir ProgramData/Microsoft=O:SYG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;WD)
+ dirs ProgramData/Microsoft=O:SYG:SYD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;0x1200a9;;;BU)(A;OICIID;0x1200a9;;;WD)

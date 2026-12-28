@@ -272,6 +272,38 @@ static int removed(const WCHAR *source, const WCHAR *target, int check)
 	return count;
 }
 
+/*
+ * Builds before LiberNT patch 0071 gave "Program Files (x86)" no rights of its own: any user could change the programs
+ * there, and locked-down processes (Edge's pages) could not read them. It gets those of "Program Files", as do the
+ * folders and files in it that inherit theirs. 1: done, 0: not needed, -1: failed.
+ */
+static int rights(const WCHAR *target)
+{
+	const SECURITY_INFORMATION what = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+	WCHAR from[MAXP], to[MAXP];
+	PSECURITY_DESCRIPTOR sd, now;
+	PSID owner, group;
+	PACL list, have;
+	SECURITY_DESCRIPTOR_CONTROL control;
+	DWORD revision, e;
+	swprintf(from, MAXP, L"%ls\\Program Files", target);
+	swprintf(to, MAXP, L"%ls\\Program Files (x86)", target);
+	if (GetFileAttributesW(to) == INVALID_FILE_ATTRIBUTES) return 0;
+	if ((e = GetNamedSecurityInfoW(to, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &have, NULL, &now))) {
+		SetLastError(e); fail("cannot read the permissions of", to); return -1;
+	}
+	int own = GetSecurityDescriptorControl(now, &control, &revision) && (control & SE_DACL_PROTECTED);
+	LocalFree(now);
+	if (own) return 0;	/* its own, or set by the user */
+	if ((e = GetNamedSecurityInfoW(from, SE_FILE_OBJECT, what, &owner, &group, &list, NULL, &sd))) {
+		SetLastError(e); fail("cannot read the permissions of", from); return -1;
+	}
+	e = SetNamedSecurityInfoW(to, SE_FILE_OBJECT, what | PROTECTED_DACL_SECURITY_INFORMATION, owner, group, list, NULL);
+	LocalFree(sd);
+	if (e) { SetLastError(e); fail("cannot set the permissions of", to); return -1; }
+	return 1;
+}
+
 /* what new files need in the registry, which the update otherwise leaves alone: the Vulkan driver (docs/gpu.md) */
 static void settings(const WCHAR *target)
 {
@@ -339,8 +371,9 @@ int wmain(int argc, WCHAR **argv)
 		tell("UPDATE CHECKED %d files", total);
 	} else {
 		settings(argv[2]);
-		int values = registry(argv[1]);
-		if (!changed && !gone && !values) tell("UPDATE DONE NOTHING");
+		int values = registry(argv[1]), given = rights(argv[2]);
+		if (given < 0) return 1;
+		if (!changed && !gone && !values && !given) tell("UPDATE DONE NOTHING");
 		else tell("UPDATE DONE %d of %d files replaced, %d removed, %d new default settings, %d old files in use until the restart",
 			  changed, total, gone, values, left);
 	}

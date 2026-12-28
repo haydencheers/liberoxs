@@ -1,6 +1,6 @@
 # Drawing on the Mac's GPU
 
-Windows programs, Arm and Intel, get Vulkan 1.3, OpenGL 3.3 and Direct3D 9 to 11, drawn by the Mac's GPU. Direct3D 12 is drawn by the processor, and so are Firefox's pages, but not their WebGL. VS Code, made with Chromium, is on the GPU altogether. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
+Windows programs, Arm and Intel, get Vulkan 1.3, OpenGL 3.3 and Direct3D 9 to 11, drawn by the Mac's GPU. Direct3D 12 is drawn by the processor, and so are Firefox's pages, but not their WebGL. VS Code and Microsoft Edge, made with Chromium, are on the GPU altogether. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
 
 ![A match of 0 A.D.](0ad.png)
 
@@ -168,7 +168,7 @@ works and is drawn by the Mac's GPU, WebGL 2 too, with no setting to change. The
 | Heavy 3D | 4.3 to 4.6 frames/s | 60 |
 | Light 3D | 57 to 59 | 58 to 60 |
 
-Right by its pictures: menus, typing in a file, the terminal inside it, several windows, another program's window in front and gone again. Not tried: Chrome, Edge,
+Right by its pictures: menus, typing in a file, the terminal inside it, several windows, another program's window in front and gone again. Not tried: Chrome,
 other Electron programs, VS Code for Intel, extensions from its shop, signing in, hours of use.
 
 - **DirectComposition** hands pictures to a compositor, and none runs here. LiberNT's `dcomp.dll` said yes all the same, so Chromium's windows stayed empty. Now it says
@@ -178,6 +178,16 @@ other Electron programs, VS Code for Intel, extensions from its shop, signing in
   single swap chain at the root of a window is drawn into that window. It gets LiberNT's software device for it, whatever the other devices are. `tests/gpu/swcomp.cpp` does the same.
 - **A window in front** of one drawn by the GPU was painted over, if another program's; true of every GPU program, not of browsers only. Fixed in our driver
   (`gpu/venus/include/lxwinsize.h`; [upstream-bugs.md](upstream-bugs.md)); `tests/gpu/d3d11gpu.c` looks.
+
+**Microsoft Edge** 159.0.4402.78 for Arm, **unpacked by hand** into `C:\Program Files (x86)\Microsoft\Edge\Application`, unchanged and with its sandbox on [V, 28 Dec 2026]:
+the same two pages at 60 frames/s each, against 4.5 (heavy) and 56 (light) with LiberNT's software Direct3D. By its pictures the first-run screen, the menu, a new tab, typing in the
+address bar and a second window are right.
+
+- **Its own installer does not work**, so there is no ordinary way to get Edge yet. Its 32-bit update service crashes as it starts the real installer, which gives up with 0x800706BA
+  (1603 from the .msi). Looked at, not solved, left there by the owner's choice: [upstream-bugs.md](upstream-bugs.md). Firefox's and VS Code's Arm versions are the browsers and editors to use.
+- Its pages stayed grey before patch 0071: they run locked down, and might not read `Program Files (x86)`. From a folder of one's own, such as `C:\edge`, they still
+  may not, unless "ALL APPLICATION PACKAGES" and "ALL RESTRICTED APPLICATION PACKAGES" are allowed to read it.
+- Not tried: the network (it had none), real sites, signing in, updates, video, hours of use. A helper of its own, `cookie_exporter`, stops itself at each start; nothing was seen to come of it.
 
 ## How Direct3D 11 got here
 

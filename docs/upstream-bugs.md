@@ -542,3 +542,29 @@ program has put in front. With a compositor running it does not show, as each wi
 
 **What we do.** Mesa's code for windows keeps such a surface. Ours takes a new one for each picture (`gpu/venus/include/lxwinsize.h`). `tests/gpu/d3d11gpu.c` puts another
 program's window in front and looks. LiberNT's kernel is as it was, so other programs that keep one and draw on it all the time may still do this. Not reported.
+
+## LiberNT: "Program Files (x86)" is left out of the table of permissions (28 Dec 2026)
+
+**Project:** LiberNT (`image/data/filesecurity.txt`). **Found:** 28 Dec 2026, Microsoft Edge's pages stayed grey.
+**Confirmed upstream:** not tried; seen in its table.
+
+**What goes wrong.** The table says who may read and change `Windows`, `Program Files` and so on, but not `Program Files (x86)`, which got the rights of any other folder. So
+every user who had signed in could change the programs there, which in Windows only administrators may, and locked-down processes could not read them. Edge's pages are such processes: each ended
+at once with "library not found" (0xC0000135).
+
+**What we do.** Patch 0071 gives it the rights of `Program Files`. `--update` does the same on a disk that has been made already, for the folder and for what in it has the folder's rights
+(`tools/update/update.c`). Not reported.
+
+## LiberNT or FEX: Microsoft Edge's installer crashes (28 Dec 2026)
+
+**Project:** not known: the crash is in FEX's `wow64fex.dll`, the cause may be elsewhere. **Found:** 28 Dec 2026, Edge 159.0.4402.78 for Arm (.msi). **Not solved.**
+
+**What goes wrong.** `MicrosoftEdgeUpdate.exe /svc`, a 32-bit Intel service, ends with an access violation as it starts the real installer. All six times it was tried, at the same place.
+
+**What is known.** It is in a new thread, as FEX translates that thread's first code (`ContextImpl::CompileCode`). FEX's object for the thread is whole but for its first 8 bytes, which
+have become the two numbers 0 and 32.
+
+**A guess, not checked.** That is the form of a 32-bit program's "input or output finished: no error, 32 bytes". A request that finished late may have been written to memory that has a new
+use. The next step would be to log such writes in `IopCompleteRequest` (`ntos/io/iomgr/iocomplete.c`).
+
+**What we do.** Nothing; other installers have worked. Not reported.

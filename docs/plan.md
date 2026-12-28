@@ -44,9 +44,9 @@ Sizes are guesses: small is an evening, large is many.
 | What | Why it matters | Size | Needs the owner |
 |---|---|---|---|
 | Keep up with LiberNT every two weeks or so ([updating.md](updating.md)) | fixes and features from upstream; conflicts grow with the gap | small each time | yes: `--update` of the disks |
-| Chrome or Edge itself, and another Electron program: VS Code works on the GPU ([gpu.md](gpu.md), "Browsers") | many programs are made with Chromium | small | yes: a download, and Google's or Microsoft's terms |
+| Chrome, and another Electron program: VS Code and Edge work on the GPU ([gpu.md](gpu.md), "Programs made with Chromium") | many programs are made with Chromium | small | yes: a download, and Google's terms |
 
-Made a choice against, or low: speed of system calls, threads and windows (5 to 15 times behind QEMU in places); an instant terminal from a
+Made a choice against, or low: Edge's own installer, which crashes ([upstream-bugs.md](upstream-bugs.md)); speed of system calls, threads and windows (5 to 15 times behind QEMU in places); an instant terminal from a
 waiting Windows (costs memory and processor all the time); OpenGL above 3.3; screens of different sharpness.
 
 ## For the owner to try

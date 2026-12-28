@@ -73,6 +73,7 @@ system drive](docs/first-desktop.png)
   plays up to 1080p at 60 frames a second without dropped frames; YouTube and
   downloads have not been tried.
 - Visual Studio Code for Arm: editing, its terminal, several windows, drawn by the Mac's GPU
+- Microsoft Edge for Arm, also on the GPU, but only unpacked by hand: its installer crashes
 - Sound: what Windows plays comes out of the Mac's current output, with
   Windows' own volume control.
 - Microphone: Windows programs record from the Mac's current input. It is open
