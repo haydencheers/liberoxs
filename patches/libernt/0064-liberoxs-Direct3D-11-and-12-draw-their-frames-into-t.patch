@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Mon, 28 Dec 2026 11:39:50 +1100
+Subject: [PATCH] liberoxs: Direct3D 11 and 12 draw their frames into the
+ window, as no compositor shows them
+
+---
+ CMakeLists.txt                                |  2 ++
+ dll/directx/wine/d3d11/CMakeLists.txt         |  3 +++
+ dll/directx/wine/d3d11/native.cpp             | 12 ++++++++++++
+ dll/directx/wine/d3d12/CMakeLists.txt         |  3 +++
+ dll/directx/wine/d3d12/native12_swapchain.cpp |  9 +++++++++
+ sdk/cmake/arm64ec.cmake                       |  1 +
+ sdk/cmake/fex_amd64.cmake                     |  1 +
+ sdk/cmake/wow64.cmake                         |  1 +
+ 8 files changed, 32 insertions(+)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index df2a41fe9..91d8d6271 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -18,6 +18,8 @@ project(REACTOS)
+ 
+ # liberoxs: build the kernel to run inside a macOS process (arm64 only)
+ option(LIBEROXS "Build LiberNT's kernel for liberoxs (a macOS process)" OFF)
++# also passed to the builds of the Intel libraries, which are not built with LIBEROXS
++option(LIBEROXS_WRITE_WINDOW "Direct3D 11 and 12 draw their frames into the window themselves" ${LIBEROXS})
+ if(LIBEROXS)
+     add_compile_definitions(LIBEROXS=1)
+ endif()
+diff --git a/dll/directx/wine/d3d11/CMakeLists.txt b/dll/directx/wine/d3d11/CMakeLists.txt
+index 8ec7757d9..390ab61a2 100644
+--- a/dll/directx/wine/d3d11/CMakeLists.txt
++++ b/dll/directx/wine/d3d11/CMakeLists.txt
+@@ -22,6 +22,9 @@ add_library(d3d11 MODULE
+ 
+ set_module_type(d3d11 win32dll)
+ target_compile_definitions(d3d11 PRIVATE __WINESRC__ REACTOS_D3D11_NATIVE_UMD)
++if(LIBEROXS_WRITE_WINDOW)
++    target_compile_definitions(d3d11 PRIVATE LIBEROXS_WRITE_WINDOW)
++endif()
+ target_link_libraries(d3d11 cpprt)
+ add_importlibs(d3d11 dxgi win32u user32 gdi32 msvcrt kernel32 ntdll)
+ target_link_libraries(d3d11 vkd3d_shader dx10guid uuid wine)
+diff --git a/dll/directx/wine/d3d11/native.cpp b/dll/directx/wine/d3d11/native.cpp
+index 5889e8f72..ad4ea0a6f 100644
+--- a/dll/directx/wine/d3d11/native.cpp
++++ b/dll/directx/wine/d3d11/native.cpp
+@@ -9615,6 +9615,11 @@ bool NativeSwapChain::ForeignAdapter()
+     if (foreign_known) return foreign;
+     foreign_known = true;
+     foreign = false;
++#if defined(LIBEROXS_WRITE_WINDOW)
++    /* No compositor shows frames here (lxagent attaches as one and draws nothing): draw them into the window */
++    foreign = !primary && !composition && window;
++    return foreign;
++#endif
+     if (primary || composition || !window || (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP)) return false;
+     DXGI_ADAPTER_DESC adapter_desc;
+     MONITORINFOEXW info = {};
+@@ -9744,6 +9749,13 @@ HRESULT NativeSwapChain::PublishForeign(NativeTexture2D *texture)
+         if (!get_surface || !update_surface) return DXGI_ERROR_UNSUPPORTED;
+     }
+     if (IsIconic(window)) return S_OK;
++#if defined(LIBEROXS_WRITE_WINDOW)
++    {
++        NativeTexture2D *shown = texture;
++        HRESULT written = CropSource(texture, &shown);
++        return SUCCEEDED(written) ? WriteWindow(shown) : written;
++    }
++#endif
+     UINT format = 0;
+     HANDLE shared = NULL;
+     ULONGLONG update = 0;
+diff --git a/dll/directx/wine/d3d12/CMakeLists.txt b/dll/directx/wine/d3d12/CMakeLists.txt
+index d374d42df..5bb0f29e5 100644
+--- a/dll/directx/wine/d3d12/CMakeLists.txt
++++ b/dll/directx/wine/d3d12/CMakeLists.txt
+@@ -37,6 +37,9 @@ add_library(d3d12 MODULE
+ set_module_type(d3d12 win32dll ENTRYPOINT 0)
+ target_include_directories(d3d12 PRIVATE ${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/vkd3d/include)
+ target_compile_definitions(d3d12 PRIVATE REACTOS_D3D12_NATIVE_UMD __WINESRC__)
++if(LIBEROXS_WRITE_WINDOW)
++    target_compile_definitions(d3d12 PRIVATE LIBEROXS_WRITE_WINDOW)
++endif()
+ target_link_libraries(d3d12 cpprt)
+ target_link_libraries(d3d12 vkd3d_shader_core dx10guid uuid wine d3d12_runtime)
+ add_importlibs(d3d12 win32u)
+diff --git a/dll/directx/wine/d3d12/native12_swapchain.cpp b/dll/directx/wine/d3d12/native12_swapchain.cpp
+index 5d470d827..3c6850c5b 100644
+--- a/dll/directx/wine/d3d12/native12_swapchain.cpp
++++ b/dll/directx/wine/d3d12/native12_swapchain.cpp
+@@ -1066,6 +1066,12 @@ bool Native12SwapChain::ForeignAdapter()
+ {
+     if (foreign_known) return foreign;
+     foreign = false;
++#if defined(LIBEROXS_WRITE_WINDOW)
++    /* No compositor shows frames here (lxagent attaches as one and draws nothing): draw them into the window */
++    foreign_known = true;
++    foreign = !composition && window;
++    return foreign;
++#endif
+     if (composition || !window || (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP)) return false;
+     foreign_known = true;
+     DXGI_ADAPTER_DESC adapter_desc;
+@@ -1418,6 +1424,9 @@ HRESULT Native12SwapChain::PublishForeign(UINT slot)
+     }
+     if (!DxgiIsFlipFormat(desc.Format)) return DXGI_ERROR_UNSUPPORTED;
+     if (IsIconic(window)) return S_OK;
++#if defined(LIBEROXS_WRITE_WINDOW)
++    return WriteWindow(record_readback[slot], records[slot].source_width, records[slot].source_height);
++#endif
+     UINT format = 0;
+     HANDLE shared = NULL;
+     ULONGLONG update = 0;
+diff --git a/sdk/cmake/arm64ec.cmake b/sdk/cmake/arm64ec.cmake
+index 81e26859c..6ec921483 100644
+--- a/sdk/cmake/arm64ec.cmake
++++ b/sdk/cmake/arm64ec.cmake
+@@ -98,6 +98,7 @@ set(_fex_common_cmake_args
+     -DHOST_TOOLS_DIR:PATH=${_arm64ec_host_tools_dir}
+     -DKD_DEBUGGER:STRING=NONE
+     -DOPTIMIZE:STRING=${OPTIMIZE}
++    -DLIBEROXS_WRITE_WINDOW:BOOL=${LIBEROXS_WRITE_WINDOW}
+     -DPCH:BOOL=${PCH}
+     -DREACTOS_CLANG_LLVM_MINGW_ROOT:PATH=${REACTOS_CLANG_LLVM_MINGW_ROOT}
+     -DREACTOS_LIBCXX_ROOT:PATH=${REACTOS_LIBCXX_ROOT}
+diff --git a/sdk/cmake/fex_amd64.cmake b/sdk/cmake/fex_amd64.cmake
+index 77837cf10..f3ce08367 100644
+--- a/sdk/cmake/fex_amd64.cmake
++++ b/sdk/cmake/fex_amd64.cmake
+@@ -73,6 +73,7 @@ set(_fex_amd64_cmake_args
+     -DKD_DEBUGGER:STRING=NONE
+     -DMESA_GALLIUM_FROM_SOURCE:BOOL=OFF
+     -DOPTIMIZE:STRING=${OPTIMIZE}
++    -DLIBEROXS_WRITE_WINDOW:BOOL=${LIBEROXS_WRITE_WINDOW}
+     -DPCH:BOOL=${PCH}
+     -DREACTOS_CLANG_LLVM_MINGW_ROOT:PATH=${REACTOS_CLANG_LLVM_MINGW_ROOT}
+     -DREACTOS_TARGET_NT:STRING=${REACTOS_TARGET_NT}
+diff --git a/sdk/cmake/wow64.cmake b/sdk/cmake/wow64.cmake
+index 15532f16f..ab603161e 100644
+--- a/sdk/cmake/wow64.cmake
++++ b/sdk/cmake/wow64.cmake
+@@ -219,6 +219,7 @@ set(_wow64_i386_cmake_args
+     -DHOST_TOOLS_DIR:PATH=${REACTOS_BINARY_DIR}/host-tools/bin
+     -DKD_DEBUGGER:STRING=NONE
+     -DOPTIMIZE:STRING=${OPTIMIZE}
++    -DLIBEROXS_WRITE_WINDOW:BOOL=${LIBEROXS_WRITE_WINDOW}
+     -DPCH:BOOL=${PCH}
+     -DREACTOS_CLANG_LLVM_MINGW_ROOT:PATH=${REACTOS_CLANG_LLVM_MINGW_ROOT}
+     -DREACTOS_TARGET_NT:STRING=${REACTOS_TARGET_NT}
