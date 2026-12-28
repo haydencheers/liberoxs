@@ -430,6 +430,12 @@ LxgDriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"\\Device\\LxGpu");
     UNICODE_STRING Link = RTL_CONSTANT_STRING(L"\\DosDevices\\LxGpu");
+    /*
+     * Who may use it: every user, also in a process of low integrity (LW), which a browser's graphics process is. A page's own process is
+     * not let in: its token does not count as an authenticated user's (AU).
+     */
+    static const WCHAR Access[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;BU)S:(ML;;NW;;;LW)";
+    PSECURITY_DESCRIPTOR Security;
     PDEVICE_OBJECT Device;
     KAFFINITY Affinity;
     NTSTATUS Status;
@@ -446,8 +452,16 @@ LxgDriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     if (!Vector || !Affinity) return STATUS_INSUFFICIENT_RESOURCES;
     Status = IoConnectInterrupt(&LxgInterrupt, LxgIsr, NULL, NULL, Vector, Irql, Irql, LevelSensitive, FALSE, Affinity, FALSE);
     if (!NT_SUCCESS(Status)) return Status;
-    Status = IoCreateDevice(DriverObject, 0, &Name, FILE_DEVICE_UNKNOWN, 0, FALSE, &Device);
+    Status = IoCreateDevice(DriverObject, 0, &Name, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &Device);
     if (!NT_SUCCESS(Status)) return Status;
+    Status = SeConvertStringSecurityDescriptorToSecurityDescriptor(Access, 1, &Security, NULL);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ObSetSecurityObjectByPointer(Device, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, Security);
+        ExFreePoolWithTag(Security, TAG_SD);
+    }
+    /* then low integrity stays outside, as with any device */
+    if (!NT_SUCCESS(Status)) DPRINT1("liberoxs: the GPU's device keeps the default access (%lx)\n", Status);
     Device->Flags &= ~DO_DEVICE_INITIALIZING;
     return IoCreateSymbolicLink(&Link, &Name);
 }

@@ -83,7 +83,7 @@ system drive](docs/first-desktop.png)
 
 ## What doesn't (yet)
 
-- Direct3D 12 on the GPU, and Direct3D in Firefox: the processor draws, slowly.
+- Direct3D 12 on the GPU: the processor draws, slowly. Firefox draws WebGL on the GPU, pages by processor.
 - Intel programs run (Python 3.15, Java 21, the Go compiler, the game 0 A.D.),
   but no real 32-bit x86 software has been tried.
 - Without a desktop, terminals and `--window` run as Windows' user, but as SYSTEM when that user has a password

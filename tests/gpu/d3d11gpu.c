@@ -20,6 +20,26 @@ static ID3DBlob *compile(const char *source, const char *profile)
 	return code;
 }
 
+// may a thread with a browser helper's rights (page = 0) or a page's (1) open the GPU's device? -1: there is no such device, or the rights could not be made
+static int opens(int page)
+{
+	HANDLE self, limited, borrowed, gpu = CreateFileA("\\\\.\\LxGpu", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+	if (gpu == INVALID_HANDLE_VALUE) return -1;
+	CloseHandle(gpu);
+	static const WELL_KNOWN_SID_TYPE kinds[] = { WinBuiltinUsersSid, WinWorldSid, WinRestrictedCodeSid, WinNullSid, WinAuthenticatedUserSid, WinBuiltinAdministratorsSid, WinLowLabelSid };
+	BYTE sids[7][SECURITY_MAX_SID_SIZE]; SID_AND_ATTRIBUTES list[7] = { 0 };
+	for (int i = 0; i < 7; i++) { DWORD size = sizeof sids[i]; if (!CreateWellKnownSid(kinds[i], NULL, sids[i], &size)) return -1; list[i].Sid = sids[i]; }
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &self) ||
+	    !CreateRestrictedToken(self, DISABLE_MAX_PRIVILEGE, 2, list + 4, 0, NULL, page ? 1 : 3, page ? list + 3 : list, &limited)) return -1;
+	TOKEN_MANDATORY_LABEL low = { { sids[6], SE_GROUP_INTEGRITY } };
+	if (!SetTokenInformation(limited, TokenIntegrityLevel, &low, sizeof low + GetLengthSid(sids[6])) ||
+	    !DuplicateTokenEx(limited, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenImpersonation, &borrowed) || !SetThreadToken(NULL, borrowed)) return -1;
+	gpu = CreateFileA("\\\\.\\LxGpu", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+	RevertToSelf();
+	if (gpu == INVALID_HANDLE_VALUE) return 0;
+	CloseHandle(gpu); return 1;
+}
+
 int main(int argc, char **argv)
 {
 	int seconds = argc > 1 ? atoi(argv[1]) : 3, W = argc > 3 ? atoi(argv[2]) : 640, H = argc > 3 ? atoi(argv[3]) : 480, N = argc > 4 ? atoi(argv[4]) : 300;
@@ -178,6 +198,15 @@ int main(int argc, char **argv)
 	COLORREF far_ = GetPixel(dc, now_.right - 9, now_.bottom - 9);
 	printf("grown to %ldx%ld: its far corner is %06lx\n", now_.right, now_.bottom, far_);
 	if (far_ != CLR_INVALID && far_ != RGB(255, 255, 0)) { puts("the picture did not grow with the window"); wrong++; }
+	// a browser's clock: 30 pictures of the screen take half a second at 60 a second
+	IDXGIOutput *out;
+	if (SUCCEEDED(IDXGISwapChain_GetContainingOutput(sc, &out))) {
+		t = now(); for (int i = 0; i < 30; i++) TRY(IDXGIOutput_WaitForVBlank(out));
+		double took = now() - t; printf("30 waits for the screen: %.0f ms%s\n", took * 1e3, took > 1.5 ? ", TOO SLOW" : ""); wrong += took > 1.5;
+	}
+	int helper = opens(0), page = opens(1);
+	printf("the GPU's device: a browser's helper process %s, a page's %s\n", helper < 0 ? "not tried" : helper ? "opens it" : "DOES NOT", page < 0 ? "not tried" : page ? "OPENS IT" : "does not");
+	wrong += helper == 0 || page == 1;
 	puts(wrong ? "WRONG" : "ok");
 	return wrong ? 1 : 0;
 }

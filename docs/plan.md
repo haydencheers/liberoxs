@@ -44,7 +44,7 @@ Sizes are guesses: small is an evening, large is many.
 | What | Why it matters | Size | Needs the owner |
 |---|---|---|---|
 | Keep up with LiberNT every two weeks or so ([updating.md](updating.md)) | fixes and features from upstream; conflicts grow with the gap | small each time | yes: `--update` of the disks |
-| Direct3D on the GPU in Firefox and other browsers: try it; their sandbox is in the way ([gpu.md](gpu.md)) | heavy 3D pages | medium | yes: a download |
+| Browsers made with Chromium (Chrome, Edge, Electron programs) on the GPU: try one ([gpu.md](gpu.md), "Browsers") | many programs are made with it | medium | yes: a download |
 
 Made a choice against, or low: speed of system calls, threads and windows (5 to 15 times behind QEMU in places); an instant terminal from a
 waiting Windows (costs memory and processor all the time); OpenGL above 3.3; screens of different sharpness.
@@ -62,7 +62,7 @@ output or keyboard, YouTube and downloads in Firefox, a long game.
   one that cannot move does not load.
 - Windows cannot reach services on the Mac's own loopback address; there is no DHCP.
 - UDP published on `127.0.0.1` gets Windows' datagrams but not its answers.
-- Firefox: heavy WebGL is slow (about 10 frames a second); its sandbox blocks the GPU.
+- Firefox: WebGL 2 needs a setting (`webgl.force-enabled`), and pages themselves are drawn by the processor ([gpu.md](gpu.md)).
 - A disk made before 24 December 2026 (`X:`) is held in memory and cannot grow until `--convert` makes it a hard disk.
 - `kill -9` loses the last seconds of disk writes.
 - macOS has panicked twice with liberoxs running. Guards are in place; the

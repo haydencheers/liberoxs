@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Mon, 28 Dec 2026 19:06:25 +1100
+Subject: [PATCH] [DXGI][D3D11][DCOMP] liberoxs: a program with DXVK keeps
+ LiberNT's Direct3D where composition needs it
+
+Microsoft's library for window frames asks for a software device and shows it by DirectComposition; it gets LiberNT's own.
+DirectComposition refuses a device of DXVK's, so that programs draw to their windows without it.
+---
+ dll/directx/wine/d3d11/d3d11_main.c | 13 +++++++++++++
+ dll/directx/wine/dcomp/device.c     | 14 ++++++++++++++
+ dll/directx/wine/dxgi/dxgi.spec     |  1 +
+ dll/directx/wine/dxgi/dxgi_main.c   |  5 +++++
+ 4 files changed, 33 insertions(+)
+
+diff --git a/dll/directx/wine/d3d11/d3d11_main.c b/dll/directx/wine/d3d11/d3d11_main.c
+index 570ff3e63..0c4133bf8 100644
+--- a/dll/directx/wine/d3d11/d3d11_main.c
++++ b/dll/directx/wine/d3d11/d3d11_main.c
+@@ -423,6 +423,19 @@ HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver_t
+         const D3D_FEATURE_LEVEL *feature_levels, UINT levels, UINT sdk_version, ID3D11Device **device_out,
+         D3D_FEATURE_LEVEL *obtained_feature_level, ID3D11DeviceContext **immediate_context)
+ {
++#ifdef LIBEROXS_WRITE_WINDOW
++    /* liberoxs: some libraries need LiberNT's own device whatever the program has (dxgi/lxdxvk.c) */
++    BOOL (WINAPI *keep)(const void *) = (void *)GetProcAddress(GetModuleHandleW(L"dxgi.dll"), "LiberoxsKeepOwn");
++
++    if (keep && keep(__builtin_return_address(0)))
++    {
++        HRESULT hr = d3d11_create_device(adapter, driver_type, swrast, flags, feature_levels,
++                levels, sdk_version, device_out, obtained_feature_level, immediate_context);
++
++        keep(NULL);
++        return hr;
++    }
++#endif
+     return d3d11_create_device(adapter, driver_type, swrast, flags, feature_levels,
+             levels, sdk_version, device_out, obtained_feature_level, immediate_context);
+ }
+diff --git a/dll/directx/wine/dcomp/device.c b/dll/directx/wine/dcomp/device.c
+index 9a26784f8..425668e6c 100644
+--- a/dll/directx/wine/dcomp/device.c
++++ b/dll/directx/wine/dcomp/device.c
+@@ -3925,6 +3925,20 @@ static HRESULT dcomp_create_device(IUnknown *rendering_device, REFIID iid, void
+     if (!out)
+         return E_POINTER;
+     *out = NULL;
++#ifdef LIBEROXS_WRITE_WINDOW
++    if (rendering_device)
++    {
++        /* liberoxs: a device of DXVK's shares no pictures with the compositor; programs then draw to their windows without it */
++        static const GUID interop = {0xe2ef5fa5, 0xdc21, 0x4af7, {0x90, 0xc4, 0xf6, 0x7e, 0xf6, 0xa0, 0x93, 0x23}}; /* IDXGIVkInteropDevice */
++        IUnknown *dxvk;
++
++        if (SUCCEEDED(IUnknown_QueryInterface(rendering_device, &interop, (void **)&dxvk)))
++        {
++            IUnknown_Release(dxvk);
++            return DXGI_ERROR_UNSUPPORTED;
++        }
++    }
++#endif
+     if (!(device = calloc(1, sizeof(*device))))
+         return E_OUTOFMEMORY;
+ 
+diff --git a/dll/directx/wine/dxgi/dxgi.spec b/dll/directx/wine/dxgi/dxgi.spec
+index 9807c9082..0cc5fb8bc 100644
+--- a/dll/directx/wine/dxgi/dxgi.spec
++++ b/dll/directx/wine/dxgi/dxgi.spec
+@@ -10,3 +10,4 @@
+ @ stdcall -private RosDxgiCreateNullAdapter(ptr ptr)
+ @ stdcall -private RosDxgiIsNullAdapter(ptr)
+ @ stdcall -private LiberoxsDxvk(wstr)
++@ stdcall -private LiberoxsKeepOwn(ptr)
+diff --git a/dll/directx/wine/dxgi/dxgi_main.c b/dll/directx/wine/dxgi/dxgi_main.c
+index 0e65dd107..2c2348205 100644
+--- a/dll/directx/wine/dxgi/dxgi_main.c
++++ b/dll/directx/wine/dxgi/dxgi_main.c
+@@ -91,6 +91,11 @@ HMODULE WINAPI LiberoxsDxvk(const WCHAR *name)
+ {
+     return NULL;
+ }
++
++BOOL WINAPI LiberoxsKeepOwn(const void *caller)
++{
++    return FALSE;
++}
+ #endif
+ 
+ HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)

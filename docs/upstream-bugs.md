@@ -518,3 +518,15 @@ hundred bytes of a new buffer.
 before any thread can see it. 300 of 300 runs ended right after that (with the commit just after the buffer was
 shown: 148 of 150). The same code also changes the newest buffer's ends and place without a lock, which we
 have not changed; nothing has been seen to come of it. Not reported.
+
+## DXVK: waiting for the screen takes ten times as long, with a processor busy (28 Dec 2026)
+
+**Project:** DXVK 2.7.1 (`util_sleep.cpp`, used by `IDXGIOutput::WaitForVBlank`). **Found:** 28 Dec 2026, Firefox at 5 frames a second.
+**Confirmed upstream:** not tried; seen in its code.
+
+**What goes wrong.** 60 waits for the screen's next picture took 7 to 13 s in place of 1 s, and all of it was processor time.
+
+**The cause.** The end of each wait is a loop that asks for the time and takes away what has passed since the last turn, in whole steps of 100 ns.
+On this Mac a turn is shorter than that, so it takes away nothing. The same loop is in DXVK's limit of frames a second, which is off unless one sets it.
+
+**What we do.** `dxgi/lxdxvk.c` puts LiberNT's own wait in its place (60 waits: 1.00 s, no processor time). `tests/gpu/d3d11gpu.c` measures it. Not reported.

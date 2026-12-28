@@ -1,6 +1,6 @@
 # Drawing on the Mac's GPU
 
-Windows programs, Arm and Intel, get Vulkan 1.3, OpenGL 3.3 and Direct3D 9 to 11, drawn by the Mac's GPU. Direct3D 12, and Direct3D in Firefox, are drawn by the processor. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
+Windows programs, Arm and Intel, get Vulkan 1.3, OpenGL 3.3 and Direct3D 9 to 11, drawn by the Mac's GPU. Direct3D 12 is drawn by the processor, and so are Firefox's pages, but not their WebGL. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
 
 ![A match of 0 A.D.](0ad.png)
 
@@ -39,7 +39,6 @@ them: it is on Windows' disk (`system32\dxvk`, `SysWOW64\dxvk`, and `system32\dx
 
 - Vulkan does not reach the Mac's GPU, or the Mac's driver is Homebrew's, which lacks what DXVK needs;
 - the program links to `d3d12.dll` (one that only looks for Direct3D 12 as it runs is told there is none, and mostly takes 11);
-- the program is `firefox.exe` (see "Browsers"). `LIBEROXS_D3D=dxvk` lifts this rule and the one before;
 - `LIBEROXS_D3D=libernt` is set. That is the thing to try if a program draws wrongly or fails.
 
 `tests/gpu/d3d11gpu.c` (a geometry shader, a wireframe, a compute shader, 300 triangles) and `tests/gpu/d3d10.c`, 640x480, no wrong pixels:
@@ -140,22 +139,24 @@ Not tried: a long match with hundreds of units, more than one player, and whethe
 
 ## Browsers
 
-Firefox 162 for Arm, unchanged, draws with Direct3D 11 by LiberNT's software driver: no GPU, and its windows show (24 Dec 2026).
-1280x800, processor time of `kstart` over 20 s, frames by the page's own count, one run each [V, 24 Dec 2026]:
+Firefox 162 for Arm, unchanged and with its sandbox on, has DXVK as other programs do, and its WebGL is drawn by the Mac's GPU. 1280x900, 4 processors, frames
+by the page's own count, one or two runs each [V, 28 Dec 2026]:
 
-| Page | Frames/s | Processor, % of one core |
+| Page | LiberNT's software Direct3D | The Mac's GPU |
 |---|---|---|
-| A long page scrolling | 60 | 38 |
-| A video (made and played by the page) | 30, 7 of 1,238 dropped | 26 |
-| Light 3D (WebGL, 4,000 triangles) | 60 | 117 |
-| Heavy 3D (WebGL, a loop for every pixel) | 10 | 200 |
+| Heavy 3D (WebGL, 400 steps for every pixel, 1000x560) | 4.6 frames/s | 60 |
+| Light 3D (WebGL, 4,000 triangles) | 59 | 60 |
+| A long page scrolling | 60 | 60 |
+| A video in the page | 1 frame of about 200 dropped | the same |
 
-So only heavy 3D has much to gain. Tried [V]: `webgl.disable-angle` (WebGL by OpenGL). Firefox's sandbox keeps its graphics process from the GPU
-device, and the processor's OpenGL gives 0.3 frames/s; with that sandbox off (a throwaway disk) the GPU was reached and the page stopped at its start.
-It would be WebGL 1 only.
-
-Not tried: DXVK under Firefox. Its processes share pictures with each other, and the one in the sandbox could not reach the GPU while the others could, so until
-it is tried `firefox.exe` keeps LiberNT's Direct3D. Browsers and programs made with Chromium have such a sandbox too, and were tried with neither.
+- **Pages themselves** are still drawn by the processor ("WebRender (Software)" in `about:support`), and so is WebGL 2 refused: Firefox has the display's driver, LiberNT's
+  "Basic Display Driver", on its list of those not to use. For WebGL 2, which many 3D sites want, set `webgl.force-enabled` to true in `about:config`: 60 frames/s
+  on both pages. `gfx.webrender.all` changed nothing that could be seen.
+- **Who may use the GPU:** `\\.\LxGpu` is open to users, also at low integrity. So a browser's helper processes (graphics, media) reach the GPU's driver and
+  `lxrender`, as they do on Windows; the processes of pages do not (looked up for each of Firefox's processes).
+- WebGL's pictures go to the window through memory: DXVK cannot share pictures between devices here (no `VK_KHR_external_memory_win32`). That was fast enough.
+- DirectComposition refuses a device of DXVK's, and Microsoft's library for window frames, which Firefox brings along, keeps LiberNT's Direct3D (`dxgi/lxdxvk.c`).
+- 8 of 8 starts, menu, maximised, full screen, a second window: right. Not tried: Firefox for Intel, real 3D sites, hours of use, browsers made with Chromium.
 
 ## How Direct3D 11 got here
 

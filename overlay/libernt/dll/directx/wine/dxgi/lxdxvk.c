@@ -7,8 +7,7 @@
  * do not mix. LiberNT's own it stays when
  *  - there is no such file for this kind of program, or no GPU of the Mac's behind Vulkan (then the software driver draws),
  *  - the program itself links to d3d12.dll: its windows need LiberNT's DXGI,
- *  - it is Firefox, whose sandbox keeps one of its processes from the GPU: not tried yet with DXVK, and it works with LiberNT's own,
- *  - the variable LIBEROXS_D3D is "libernt". "dxvk" lets Firefox and programs that link to d3d12.dll have DXVK.
+ *  - the variable LIBEROXS_D3D is "libernt". "dxvk" lets programs that link to d3d12.dll have DXVK.
  */
 
 #define COBJMACROS
@@ -51,15 +50,6 @@ static HMODULE Load(const WCHAR *Name)
     return Module;
 }
 
-static BOOL IsFirefox(void)
-{
-    WCHAR Path[MAX_PATH * 2];
-    DWORD Length = GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
-    static const WCHAR Name[] = L"\\firefox.exe";
-
-    return Length >= ARRAYSIZE(Name) && Length < ARRAYSIZE(Path) && !lstrcmpiW(Path + Length - (ARRAYSIZE(Name) - 1), Name);
-}
-
 static BOOL LinksToD3D12(void)
 {
     const BYTE *Base = (const BYTE *)GetModuleHandleW(NULL);
@@ -77,6 +67,41 @@ static BOOL LinksToD3D12(void)
     return FALSE;
 }
 
+/*
+ * DXVK 2.7.1 waits for the screen's next picture in a loop that adds up the time of each turn in steps of 100 ns. Here a turn is shorter, so it
+ * adds nothing: a wait took 200 ms in place of 17, with a processor busy (28 Dec 2026). LiberNT's own wait takes its place in the table all
+ * outputs of DXVK's share.
+ */
+HRESULT dxgi_wait_wddm_vblank(const WCHAR *device_name);
+static HRESULT (WINAPI *TheirWait)(IDXGIOutput *);
+
+static HRESULT WINAPI WaitForVBlank(IDXGIOutput *Output)
+{
+    DXGI_OUTPUT_DESC Desc;
+
+    if (SUCCEEDED(IDXGIOutput_GetDesc(Output, &Desc)) && SUCCEEDED(dxgi_wait_wddm_vblank(Desc.DeviceName)))
+        return S_OK;
+    return TheirWait(Output);
+}
+
+static void SetWait(IDXGIAdapter1 *Adapter)
+{
+    IDXGIOutput *Output;
+    IDXGIOutputVtbl *Table;
+    DWORD Old;
+
+    if (IDXGIAdapter1_EnumOutputs(Adapter, 0, &Output) != S_OK)
+        return;
+    Table = (IDXGIOutputVtbl *)Output->lpVtbl;
+    if (!TheirWait && VirtualProtect(&Table->WaitForVBlank, sizeof(void *), PAGE_READWRITE, &Old))
+    {
+        TheirWait = Table->WaitForVBlank;
+        InterlockedExchangePointer((void **)&Table->WaitForVBlank, WaitForVBlank);
+        VirtualProtect(&Table->WaitForVBlank, sizeof(void *), Old, &Old);
+    }
+    IDXGIOutput_Release(Output);
+}
+
 /* Only the Mac's GPU will do: with Vulkan drawn by the processor, LiberNT's own driver is the better one */
 static BOOL HasGpu(HMODULE Module)
 {
@@ -91,6 +116,8 @@ static BOOL HasGpu(HMODULE Module)
     if (IDXGIFactory1_EnumAdapters1(Factory, 0, &Adapter) == S_OK)
     {
         Found = SUCCEEDED(IDXGIAdapter1_GetDesc1(Adapter, &Desc)) && wcsstr(Desc.Description, L"Virtio-GPU Venus");
+        if (Found)
+            SetWait(Adapter);
         IDXGIAdapter1_Release(Adapter);
     }
     IDXGIFactory1_Release(Factory);
@@ -109,7 +136,7 @@ static BOOL CALLBACK Decide(INIT_ONCE *Unused, void *Parameter, void **Context)
         Want[0] = 0;
     if (!lstrcmpiW(Want, L"libernt"))
         return TRUE;
-    if (lstrcmpiW(Want, L"dxvk") && (LinksToD3D12() || IsFirefox()))
+    if (lstrcmpiW(Want, L"dxvk") && LinksToD3D12())
         return TRUE;
     /* it would write a file of messages beside every program */
     if (!GetEnvironmentVariableW(L"DXVK_LOG_LEVEL", NULL, 0))
@@ -137,6 +164,35 @@ HMODULE WINAPI LiberoxsDxvk(const WCHAR *Name)
         return NULL;
     InitOnceExecuteOnce(&Once, Decide, NULL, NULL);
     return Dxgi ? Load(Name) : NULL;
+}
+
+/*
+ * Microsoft's library for window frames (Windows App SDK) draws with a device of its own by DirectComposition, which is LiberNT's and takes no
+ * other's. For a call from it this is TRUE, and LiberNT's Direct3D is what this thread gets until the call with NULL.
+ */
+BOOL WINAPI LiberoxsKeepOwn(const void *Caller)
+{
+    WCHAR Path[MAX_PATH * 2];
+    HMODULE Module;
+    WCHAR *Name;
+
+    if (!Caller)
+    {
+        TlsSetValue(Inside, NULL);
+        return FALSE;
+    }
+    if (IsInside())
+        return FALSE;
+    InitOnceExecuteOnce(&Once, Decide, NULL, NULL);
+    if (!Dxgi || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const WCHAR *)Caller, &Module) ||
+        !GetModuleFileNameW(Module, Path, ARRAYSIZE(Path)))
+        return FALSE;
+    Path[ARRAYSIZE(Path) - 1] = 0;
+    Name = wcsrchr(Path, L'\\');
+    if (_wcsnicmp(Name ? Name + 1 : Path, L"Microsoft.UI.", 13))
+        return FALSE;
+    TlsSetValue(Inside, (void *)1);
+    return TRUE;
 }
 
 /* A factory of DXVK's, if the program gets those; Export is which of the three functions */
