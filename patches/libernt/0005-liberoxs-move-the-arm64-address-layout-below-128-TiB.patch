@@ -20,7 +20,7 @@ at the same address with the top 17 bits cleared, the self-map at L0 index
  8 files changed, 107 insertions(+)
 
 diff --git a/ntos/hal/arm64/halarch.h b/ntos/hal/arm64/halarch.h
-index b623cee6..7fb0d1df 100644
+index b623cee65..7fb0d1dff 100644
 --- a/ntos/hal/arm64/halarch.h
 +++ b/ntos/hal/arm64/halarch.h
 @@ -7,9 +7,15 @@
@@ -40,7 +40,7 @@ index b623cee6..7fb0d1df 100644
  #define PSCI_FN_CPU_ON_64 0xC4000003ULL
  
 diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
-index e83ccf76..758f53ce 100644
+index e83ccf760..758f53ce3 100644
 --- a/ntos/include/internal/arm64/ke.h
 +++ b/ntos/include/internal/arm64/ke.h
 @@ -36,8 +36,12 @@
@@ -57,7 +57,7 @@ index e83ccf76..758f53ce 100644
  #define KE_ARM64_TTBR1_L0_OFFSET 0x800ULL
  
 diff --git a/ntos/include/internal/arm64/mm.h b/ntos/include/internal/arm64/mm.h
-index 4d3a5a2b..a106d8a8 100644
+index 4d3a5a2b5..a106d8a8d 100644
 --- a/ntos/include/internal/arm64/mm.h
 +++ b/ntos/include/internal/arm64/mm.h
 @@ -97,6 +97,26 @@ MiArm64ProbeForWrite(
@@ -170,7 +170,7 @@ index 4d3a5a2b..a106d8a8 100644
  
  FORCEINLINE
 diff --git a/ntos/mm/arch/arm64/descriptor.c b/ntos/mm/arch/arm64/descriptor.c
-index 7daed77f..459433de 100644
+index 7daed77fe..459433de1 100644
 --- a/ntos/mm/arch/arm64/descriptor.c
 +++ b/ntos/mm/arch/arm64/descriptor.c
 @@ -30,10 +30,17 @@ static const MI_ARCH_DESCRIPTOR MiArchDescriptor =
@@ -204,7 +204,7 @@ index 7daed77f..459433de 100644
      TRUE,
      0,
 diff --git a/ntos/rtl/arm64/rtlexcpt.c b/ntos/rtl/arm64/rtlexcpt.c
-index 1f0f6497..2e3c302a 100644
+index 1f0f64971..2e3c302a5 100644
 --- a/ntos/rtl/arm64/rtlexcpt.c
 +++ b/ntos/rtl/arm64/rtlexcpt.c
 @@ -128,7 +128,11 @@ RtlWalkFrameChain(OUT PVOID *Callers,
@@ -220,7 +220,7 @@ index 1f0f6497..2e3c302a 100644
  
      if (!Callers || Count == 0) return 0;
 diff --git a/sdk/include/ndk/arm64/ketypes.h b/sdk/include/ndk/arm64/ketypes.h
-index 402bd7d9..37aef5da 100644
+index 402bd7d92..37aef5dac 100644
 --- a/sdk/include/ndk/arm64/ketypes.h
 +++ b/sdk/include/ndk/arm64/ketypes.h
 @@ -6,7 +6,11 @@
@@ -251,7 +251,7 @@ index 402bd7d9..37aef5da 100644
  //
  // Double fault stack size
 diff --git a/sdk/include/xdk/arm64/ke.h b/sdk/include/xdk/arm64/ke.h
-index 0ae891e6..a6276c7d 100644
+index 0ae891e6c..a6276c7dc 100644
 --- a/sdk/include/xdk/arm64/ke.h
 +++ b/sdk/include/xdk/arm64/ke.h
 @@ -13,7 +13,11 @@ $if (_WDMDDK_)
@@ -267,7 +267,7 @@ index 0ae891e6..a6276c7d 100644
  
  #define PAGE_SIZE               0x1000
 diff --git a/sdk/include/xdk/arm64/mm.h b/sdk/include/xdk/arm64/mm.h
-index b857e0c8..f4e1fde3 100644
+index b857e0c83..f4e1fde31 100644
 --- a/sdk/include/xdk/arm64/mm.h
 +++ b/sdk/include/xdk/arm64/mm.h
 @@ -13,6 +13,17 @@ $if (_NTDDK_)

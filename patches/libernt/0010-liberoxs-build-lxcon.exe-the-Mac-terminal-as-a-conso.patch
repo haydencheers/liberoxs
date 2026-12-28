@@ -9,7 +9,7 @@ Subject: [PATCH] liberoxs: build lxcon.exe (the Mac terminal as a console) in
  1 file changed, 3 insertions(+)
 
 diff --git a/base/system/CMakeLists.txt b/base/system/CMakeLists.txt
-index d7468cf3..e7349b00 100644
+index d7468cf3f..e7349b004 100644
 --- a/base/system/CMakeLists.txt
 +++ b/base/system/CMakeLists.txt
 @@ -9,6 +9,9 @@ add_subdirectory(dwm)

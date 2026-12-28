@@ -13,7 +13,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  3 files changed, 37 insertions(+), 3 deletions(-)
 
 diff --git a/ntos/ex/exintrinsics.c b/ntos/ex/exintrinsics.c
-index 7ba80f41..06cb50d3 100644
+index 7ba80f41a..06cb50d36 100644
 --- a/ntos/ex/exintrinsics.c
 +++ b/ntos/ex/exintrinsics.c
 @@ -130,15 +130,20 @@ ProbeForWrite(
@@ -41,7 +41,7 @@ index 7ba80f41..06cb50d3 100644
  
  /* EOF */
 diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
-index ae999a4e..9143fd1a 100644
+index ae999a4e6..9143fd1a1 100644
 --- a/ntos/include/internal/arm64/ke.h
 +++ b/ntos/include/internal/arm64/ke.h
 @@ -1095,6 +1095,11 @@ KiArm64GetCacheLineSizes(
@@ -69,7 +69,7 @@ index ae999a4e..9143fd1a 100644
  
      /* Clean D-cache to PoU for the modified range before invalidating I-cache. */
 diff --git a/ntos/include/internal/arm64/mm.h b/ntos/include/internal/arm64/mm.h
-index a106d8a8..613a051f 100644
+index a106d8a8d..613a051ff 100644
 --- a/ntos/include/internal/arm64/mm.h
 +++ b/ntos/include/internal/arm64/mm.h
 @@ -1047,6 +1047,19 @@ MiArm64UserPteKseg0(_In_ PVOID Address)

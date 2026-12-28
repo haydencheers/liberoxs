@@ -15,7 +15,7 @@ in the gaps.
  3 files changed, 44 insertions(+), 1 deletion(-)
 
 diff --git a/configure.sh b/configure.sh
-index ed7e44f9..353c1481 100755
+index ed7e44f99..353c1481e 100755
 --- a/configure.sh
 +++ b/configure.sh
 @@ -580,6 +580,7 @@ fi
@@ -27,7 +27,7 @@ index ed7e44f9..353c1481 100755
  EXPECTED_BUILD_DIR="$REACTOS_SOURCE_DIR/$REACTOS_OUTPUT_PATH"
  
 diff --git a/ntos/mm/nt/ntimgload.c b/ntos/mm/nt/ntimgload.c
-index 9c49f523..669273b5 100644
+index 9c49f523a..669273b53 100644
 --- a/ntos/mm/nt/ntimgload.c
 +++ b/ntos/mm/nt/ntimgload.c
 @@ -162,6 +162,38 @@ MiDiscardImageCopy(
@@ -82,7 +82,7 @@ index 9c49f523..669273b5 100644
      }
  
 diff --git a/sdk/cmake/clang.cmake b/sdk/cmake/clang.cmake
-index 4cd00641..10d903b2 100644
+index 4cd006419..10d903b24 100644
 --- a/sdk/cmake/clang.cmake
 +++ b/sdk/cmake/clang.cmake
 @@ -402,8 +402,14 @@ function(set_module_type_toolchain MODULE TYPE)

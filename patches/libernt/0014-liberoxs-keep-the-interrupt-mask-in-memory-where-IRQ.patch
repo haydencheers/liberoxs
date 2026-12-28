@@ -16,7 +16,7 @@ every entry invalidates the whole I-cache.
  3 files changed, 16 insertions(+), 8 deletions(-)
 
 diff --git a/ntos/hal/armcommon/halarm64.c b/ntos/hal/armcommon/halarm64.c
-index 6f7f9569..a05944e4 100644
+index 6f7f95693..a05944e48 100644
 --- a/ntos/hal/armcommon/halarm64.c
 +++ b/ntos/hal/armcommon/halarm64.c
 @@ -24,6 +24,7 @@
@@ -75,7 +75,7 @@ index 6f7f9569..a05944e4 100644
  
  /*
 diff --git a/ntos/ke/arm64/irql.c b/ntos/ke/arm64/irql.c
-index f82544ba..2c06b87c 100644
+index f82544bab..2c06b87cf 100644
 --- a/ntos/ke/arm64/irql.c
 +++ b/ntos/ke/arm64/irql.c
 @@ -6,6 +6,7 @@
@@ -96,7 +96,7 @@ index f82544ba..2c06b87c 100644
      {
          return FALSE;
 diff --git a/ntos/ke/arm64/trapc.c b/ntos/ke/arm64/trapc.c
-index b633b4a6..90eb87d3 100644
+index b633b4a6e..90eb87d31 100644
 --- a/ntos/ke/arm64/trapc.c
 +++ b/ntos/ke/arm64/trapc.c
 @@ -2279,6 +2279,12 @@ KiArm64HandleSynchronousException(

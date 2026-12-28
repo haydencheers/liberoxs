@@ -13,7 +13,7 @@ addresses still ask the kernel.
  1 file changed, 35 insertions(+)
 
 diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
-index 0723bf8b..4a9ad96c 100644
+index 0723bf8bf..4a9ad96ce 100644
 --- a/dll/ntdll/chpe.c
 +++ b/dll/ntdll/chpe.c
 @@ -196,6 +196,36 @@ static

@@ -16,10 +16,10 @@ Subject: [PATCH] liberoxs: the Mac's screens are Windows' monitors, all of one
  8 files changed, 200 insertions(+), 3 deletions(-)
 
 diff --git a/subsystems/win/win32k/user/ntuser/composition.c b/subsystems/win/win32k/user/ntuser/composition.c
-index c7775451..47738e62 100644
+index bdb509989..86353ab6c 100644
 --- a/subsystems/win/win32k/user/ntuser/composition.c
 +++ b/subsystems/win/win32k/user/ntuser/composition.c
-@@ -5631,10 +5631,16 @@ IntCompositionIsDwmProcess(VOID)
+@@ -6112,10 +6112,16 @@ IntCompositionIsDwmProcess(VOID)
  }
  
  #if defined(LIBEROXS)
@@ -38,10 +38,10 @@ index c7775451..47738e62 100644
      if (!Plain && !IntCompositionIsProcess(L"\\System32\\dwm.exe"))
          return FALSE;
 diff --git a/subsystems/win/win32k/user/ntuser/composition.h b/subsystems/win/win32k/user/ntuser/composition.h
-index 2d844b73..1641ddb9 100644
+index ad3587eb5..c5ecb0fd7 100644
 --- a/subsystems/win/win32k/user/ntuser/composition.h
 +++ b/subsystems/win/win32k/user/ntuser/composition.h
-@@ -124,6 +124,7 @@ NTSTATUS IntCompositionSetEnabled(BOOL bEnable);
+@@ -127,6 +127,7 @@ NTSTATUS IntCompositionSetEnabled(BOOL bEnable);
   * returns the damage wake + vblank pacing event handles in dwm's process. */
  NTSTATUS IntCompositionDwmAttach(_In_ PVOID pUser);
  #if defined(LIBEROXS)
@@ -50,7 +50,7 @@ index 2d844b73..1641ddb9 100644
  #endif
  
 diff --git a/subsystems/win/win32k/user/ntuser/display.c b/subsystems/win/win32k/user/ntuser/display.c
-index 5387ae59..1a5dd2a0 100644
+index f81bab6ab..14b7413df 100644
 --- a/subsystems/win/win32k/user/ntuser/display.c
 +++ b/subsystems/win/win32k/user/ntuser/display.c
 @@ -2547,8 +2547,13 @@ UserUpdateDisplayInfo(
@@ -162,7 +162,7 @@ index 5387ae59..1a5dd2a0 100644
  static BOOL
  UserChangeDisplayRearranged(
 diff --git a/subsystems/win/win32k/user/ntuser/metric.c b/subsystems/win/win32k/user/ntuser/metric.c
-index 3c5a5834..5446f53d 100644
+index 3c5a58345..5446f53d2 100644
 --- a/subsystems/win/win32k/user/ntuser/metric.c
 +++ b/subsystems/win/win32k/user/ntuser/metric.c
 @@ -236,6 +236,23 @@ InitMetrics(VOID)
@@ -190,7 +190,7 @@ index 3c5a5834..5446f53d 100644
      IntInitMetricValues(piSysMet, Width, Height, VirtualX, VirtualY, VirtualWidth, VirtualHeight, Monitors, FALSE);
      IntInitMetricValues(gaiSysMetVirtual, Width, Height, VirtualX, VirtualY, VirtualWidth, VirtualHeight, Monitors, TRUE);
 diff --git a/subsystems/win/win32k/user/ntuser/monitor.c b/subsystems/win/win32k/user/ntuser/monitor.c
-index df3e2ca6..fda76d3e 100644
+index df3e2ca60..fda76d3e0 100644
 --- a/subsystems/win/win32k/user/ntuser/monitor.c
 +++ b/subsystems/win/win32k/user/ntuser/monitor.c
 @@ -359,6 +359,10 @@ UserSetMonitorDevice(IN HDEV hDevOld, IN HDEV hDevNew)
@@ -288,7 +288,7 @@ index df3e2ca6..fda76d3e 100644
      PDEVOBJ_sizl((PPDEVOBJ)hDev, &DeviceSize);
  
 diff --git a/subsystems/win/win32k/user/ntuser/monitor.h b/subsystems/win/win32k/user/ntuser/monitor.h
-index 862adb95..d94353fd 100644
+index 862adb953..d94353fda 100644
 --- a/subsystems/win/win32k/user/ntuser/monitor.h
 +++ b/subsystems/win/win32k/user/ntuser/monitor.h
 @@ -26,6 +26,13 @@ typedef struct _MONITOR
@@ -306,10 +306,10 @@ index 862adb95..d94353fd 100644
  NTSTATUS NTAPI UserDetachMonitor(HDEV hDev);
  NTSTATUS NTAPI UserUpdateMonitorSize(IN HDEV hDev);
 diff --git a/subsystems/win/win32k/user/ntuser/simplecall.c b/subsystems/win/win32k/user/ntuser/simplecall.c
-index 3acc2026..d613af75 100644
+index 10f20ac6e..9d3ae27e9 100644
 --- a/subsystems/win/win32k/user/ntuser/simplecall.c
 +++ b/subsystems/win/win32k/user/ntuser/simplecall.c
-@@ -566,6 +566,12 @@ NtUserCallOneParam(
+@@ -567,6 +567,12 @@ NtUserCallOneParam(
              break;
          }
  
@@ -323,10 +323,10 @@ index 3acc2026..d613af75 100644
              UNREFERENCED_PARAMETER(Param);
              Result = IntCompositionIsEnabled();
 diff --git a/subsystems/win/win32k/user/ntuser/winpos.c b/subsystems/win/win32k/user/ntuser/winpos.c
-index 655c04be..1946265f 100644
+index 724bcbb50..e421e0d81 100644
 --- a/subsystems/win/win32k/user/ntuser/winpos.c
 +++ b/subsystems/win/win32k/user/ntuser/winpos.c
-@@ -2666,6 +2666,10 @@ co_WinPosBatchApply(PWINPOS_ENTRY Entry)
+@@ -2691,6 +2691,10 @@ co_WinPosBatchApply(PWINPOS_ENTRY Entry)
     if (NewClientRect.left != OldClientRect.left ||
         NewClientRect.top  != OldClientRect.top)
     {

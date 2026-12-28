@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  5 files changed, 68 insertions(+)
 
 diff --git a/ntos/mm/include/misys.h b/ntos/mm/include/misys.h
-index 03631653..683944fd 100644
+index 036316533..683944fdb 100644
 --- a/ntos/mm/include/misys.h
 +++ b/ntos/mm/include/misys.h
 @@ -112,6 +112,9 @@ VOID MiSystemPtesAllowGrowth(_Inout_ PMI_SYSTEM System, _In_ ULONG64 PageLimit,
@@ -30,7 +30,7 @@ index 03631653..683944fd 100644
  NTSTATUS MiReserveSystemPtesEx(_Inout_ PMI_SYSTEM System, _In_ ULONG PageCount, _Out_ PULONG64 Base);
  ULONG64 MiSystemPteCacheHits(_In_ PMI_SYSTEM System);
 diff --git a/ntos/mm/nt/ntimgload.c b/ntos/mm/nt/ntimgload.c
-index 669273b5..7cc8249a 100644
+index 669273b53..7cc8249a2 100644
 --- a/ntos/mm/nt/ntimgload.c
 +++ b/ntos/mm/nt/ntimgload.c
 @@ -14,7 +14,11 @@
@@ -46,7 +46,7 @@ index 669273b5..7cc8249a 100644
  static
  NTSTATUS
 diff --git a/ntos/mm/nt/ntinit.c b/ntos/mm/nt/ntinit.c
-index 672c7e72..be9e7e0c 100644
+index 672c7e721..be9e7e0ca 100644
 --- a/ntos/mm/nt/ntinit.c
 +++ b/ntos/mm/nt/ntinit.c
 @@ -579,6 +579,9 @@ MiInitializePhase0(
@@ -60,7 +60,7 @@ index 672c7e72..be9e7e0c 100644
          MiSystemPtesAllowGrowth(&MiSystem, SystemPteBytes >> PAGE_SHIFT, MI_SYSPTE_32BIT_GROW_BYTES >> PAGE_SHIFT);
  
 diff --git a/ntos/mm/nt/ntsession.c b/ntos/mm/nt/ntsession.c
-index 49d52e2c..0b00ec93 100644
+index 49d52e2c8..0b00ec933 100644
 --- a/ntos/mm/nt/ntsession.c
 +++ b/ntos/mm/nt/ntsession.c
 @@ -452,6 +452,24 @@ MmSessionCreate(
@@ -89,7 +89,7 @@ index 49d52e2c..0b00ec93 100644
  
      MiSessionLockAcquire();
 diff --git a/ntos/mm/sys/syspte.c b/ntos/mm/sys/syspte.c
-index 884d8998..81097d08 100644
+index 884d8998c..81097d08d 100644
 --- a/ntos/mm/sys/syspte.c
 +++ b/ntos/mm/sys/syspte.c
 @@ -253,6 +253,46 @@ MiSystemPtesAllowGrowth(

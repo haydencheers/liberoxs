@@ -12,7 +12,7 @@ and stopped it. Only do it up to 128 MiB.
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/subsystems/win/win32k/gdi/eng/mapping.c b/subsystems/win/win32k/gdi/eng/mapping.c
-index e8a876bf..9d58eaa0 100644
+index e8a876bfb..9d58eaa0f 100644
 --- a/subsystems/win/win32k/gdi/eng/mapping.c
 +++ b/subsystems/win/win32k/gdi/eng/mapping.c
 @@ -322,7 +322,11 @@ EngAllocSectionMem(

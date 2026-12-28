@@ -11,10 +11,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 1 insertion(+)
 
 diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
-index 20fcbcfe..04466f80 100644
+index 51cd95abc..c7a4da220 100644
 --- a/ntos/ntos.cmake
 +++ b/ntos/ntos.cmake
-@@ -532,6 +532,7 @@ elseif(ARCH STREQUAL "arm64")
+@@ -533,6 +533,7 @@ elseif(ARCH STREQUAL "arm64")
          ${REACTOS_SOURCE_DIR}/sdk/lib/crt/string/arm64/strcpy.S
          ${REACTOS_SOURCE_DIR}/sdk/lib/crt/string/arm64/wcscmp.S)
      list(APPEND ASM_SOURCE

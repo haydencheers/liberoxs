@@ -16,7 +16,7 @@ Subject: [PATCH] liberoxs: the Mac's GPU for programs, and what games ask of a
  8 files changed, 93 insertions(+), 2 deletions(-)
 
 diff --git a/dll/opengl/CMakeLists.txt b/dll/opengl/CMakeLists.txt
-index 450509d0..2a213123 100644
+index 59f285a3b..ebddba8ad 100644
 --- a/dll/opengl/CMakeLists.txt
 +++ b/dll/opengl/CMakeLists.txt
 @@ -17,3 +17,6 @@ endif()
@@ -27,7 +27,7 @@ index 450509d0..2a213123 100644
 +    add_subdirectory(lxgpu)
 +endif()
 diff --git a/ntos/ex/exfirmware.c b/ntos/ex/exfirmware.c
-index 3ef69f48..39cbe67a 100644
+index 3ef69f48e..39cbe67a4 100644
 --- a/ntos/ex/exfirmware.c
 +++ b/ntos/ex/exfirmware.c
 @@ -297,6 +297,22 @@ ExpCallAcpiTableInterface(
@@ -89,7 +89,7 @@ index 3ef69f48..39cbe67a 100644
      {
          Entries = ExAllocatePoolWithTag(PagedPool, Capacity * sizeof(*Entries), EXP_FIRMWARE_TAG);
 diff --git a/ntos/hal/armcommon/gic/gic_common.c b/ntos/hal/armcommon/gic/gic_common.c
-index b27c18fa..74e2226c 100644
+index b27c18fa3..74e2226cc 100644
 --- a/ntos/hal/armcommon/gic/gic_common.c
 +++ b/ntos/hal/armcommon/gic/gic_common.c
 @@ -560,6 +560,14 @@ HalpArm64RependInterrupt(
@@ -108,7 +108,7 @@ index b27c18fa..74e2226c 100644
      }
  
 diff --git a/ntos/hal/armcommon/halarm64.c b/ntos/hal/armcommon/halarm64.c
-index 5fae355e..da972a9c 100644
+index 5fae355e5..da972a9c1 100644
 --- a/ntos/hal/armcommon/halarm64.c
 +++ b/ntos/hal/armcommon/halarm64.c
 @@ -3771,7 +3771,13 @@ HalBeginSystemInterrupt(
@@ -127,10 +127,10 @@ index 5fae355e..da972a9c 100644
              }
              else if ((intid >= HAL_ARM64_LPI_BASE) && HalpGicItsEnabled && (cpu < MAXIMUM_PROCESSORS))
 diff --git a/ntos/io/iomgr/ioinit.c b/ntos/io/iomgr/ioinit.c
-index 32cc403c..c3c7f4a3 100644
+index 8ce185070..4285aec64 100644
 --- a/ntos/io/iomgr/ioinit.c
 +++ b/ntos/io/iomgr/ioinit.c
-@@ -1074,6 +1074,9 @@ IoInitSystem(
+@@ -1071,6 +1071,9 @@ IoInitSystem(
          /* the Mac window's keyboard and mouse, when there is a window (ntos/io/liberoxs/lxinput.c) */
          extern VOID NTAPI LiberoxsInputInit(VOID);
          LiberoxsInputInit();
@@ -141,7 +141,7 @@ index 32cc403c..c3c7f4a3 100644
  #endif
  
 diff --git a/ntos/ke/arm64/kiinit.c b/ntos/ke/arm64/kiinit.c
-index 666995fa..433ab439 100644
+index 666995fa6..433ab439a 100644
 --- a/ntos/ke/arm64/kiinit.c
 +++ b/ntos/ke/arm64/kiinit.c
 @@ -817,6 +817,29 @@ KiArm64SaveProcessorClock(_In_ ULONG ProcessorNumber)
@@ -175,10 +175,10 @@ index 666995fa..433ab439 100644
      if (CpuClock >= 10000000ULL)
      {
 diff --git a/ntos/ntos.cmake b/ntos/ntos.cmake
-index 04466f80..fa02b7c4 100644
+index c7a4da220..f05d9d6ce 100644
 --- a/ntos/ntos.cmake
 +++ b/ntos/ntos.cmake
-@@ -565,6 +565,7 @@ elseif(ARCH STREQUAL "arm64")
+@@ -566,6 +566,7 @@ elseif(ARCH STREQUAL "arm64")
          $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/mm/arch/um/umframes.c>
          $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/io/liberoxs/lxshare.c>
          $<$<BOOL:${LIBEROXS}>:${REACTOS_SOURCE_DIR}/ntos/io/liberoxs/lxinput.c>
@@ -187,7 +187,7 @@ index 04466f80..fa02b7c4 100644
          ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/smpdbg.c
          ${REACTOS_SOURCE_DIR}/ntos/ke/arm64/spinlock.c
 diff --git a/sdk/cmake/fex_amd64.cmake b/sdk/cmake/fex_amd64.cmake
-index 87b6fc71..77837cf1 100644
+index 87b6fc71b..77837cf10 100644
 --- a/sdk/cmake/fex_amd64.cmake
 +++ b/sdk/cmake/fex_amd64.cmake
 @@ -118,9 +118,15 @@ endif()

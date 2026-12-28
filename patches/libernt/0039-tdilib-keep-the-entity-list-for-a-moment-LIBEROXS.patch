@@ -9,7 +9,7 @@ nsi.dll and iphlpapi.dll ask for the whole list again for each entry they look a
  1 file changed, 57 insertions(+), 1 deletion(-)
 
 diff --git a/sdk/lib/tdilib/enum.c b/sdk/lib/tdilib/enum.c
-index ee09c386..3c6d99fe 100644
+index ee09c386f..3c6d99fe7 100644
 --- a/sdk/lib/tdilib/enum.c
 +++ b/sdk/lib/tdilib/enum.c
 @@ -110,10 +110,63 @@ VOID tdiFreeThingSet( PVOID things ) {

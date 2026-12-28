@@ -13,7 +13,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 28 insertions(+), 2 deletions(-)
 
 diff --git a/ntos/mm/pool/heap/heaplarge.c b/ntos/mm/pool/heap/heaplarge.c
-index df46b48a..37353842 100644
+index df46b48a0..37353842b 100644
 --- a/ntos/mm/pool/heap/heaplarge.c
 +++ b/ntos/mm/pool/heap/heaplarge.c
 @@ -10,6 +10,14 @@
@@ -50,7 +50,7 @@ index df46b48a..37353842 100644
      Previous = POOL_ATOMIC_ADD32(&Heap->LargeCount, -1);
      POOL_ASSERT(Previous > 0);
 diff --git a/subsystems/win/win32k/gdi/eng/mapping.c b/subsystems/win/win32k/gdi/eng/mapping.c
-index 032f5fe9..e8a876bf 100644
+index 032f5fe9e..e8a876bfb 100644
 --- a/subsystems/win/win32k/gdi/eng/mapping.c
 +++ b/subsystems/win/win32k/gdi/eng/mapping.c
 @@ -293,6 +293,13 @@ EngAllocSectionMem(

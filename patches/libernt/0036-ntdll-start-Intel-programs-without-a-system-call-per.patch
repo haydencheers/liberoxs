@@ -17,7 +17,7 @@ of calling NtFlushInstructionCache for each piece.
  5 files changed, 204 insertions(+)
 
 diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
-index c5124ee4..e2d158fe 100644
+index c5124ee4b..e2d158fe4 100644
 --- a/dll/ntdll/chpe.c
 +++ b/dll/ntdll/chpe.c
 @@ -901,6 +901,13 @@ ChpepSetImageExecuteSections(PVOID ImageBase,
@@ -138,7 +138,7 @@ index c5124ee4..e2d158fe 100644
  NTAPI
  ChpePatchArm64EcAuxiliaryIat(PVOID ImportBase,
 diff --git a/dll/ntdll/chpewrap.c b/dll/ntdll/chpewrap.c
-index 43e53516..bde000ba 100644
+index 43e535167..bde000ba4 100644
 --- a/dll/ntdll/chpewrap.c
 +++ b/dll/ntdll/chpewrap.c
 @@ -414,6 +414,52 @@ ChpepNtUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress)
@@ -237,7 +237,7 @@ index 43e53516..bde000ba 100644
   * Keep native NTDLL service entries interceptable in a suspended ARM64 child.
   * A CHPE process installs its notification wrappers before loading the emulator;
 diff --git a/dll/ntdll/include/ntdllp.h b/dll/ntdll/include/ntdllp.h
-index 184e1cdb..6e7f0f3e 100644
+index 184e1cdbc..6e7f0f3e7 100644
 --- a/dll/ntdll/include/ntdllp.h
 +++ b/dll/ntdll/include/ntdllp.h
 @@ -657,6 +657,24 @@ ChpeGetArm64EcNativeFunction(
@@ -266,7 +266,7 @@ index 184e1cdb..6e7f0f3e 100644
  NTAPI
  ChpePatchArm64EcAuxiliaryIat(
 diff --git a/dll/ntdll/ldr/ldrinit.c b/dll/ntdll/ldr/ldrinit.c
-index eaa4715e..6c346cc7 100644
+index a80b7e456..504f17cda 100644
 --- a/dll/ntdll/ldr/ldrinit.c
 +++ b/dll/ntdll/ldr/ldrinit.c
 @@ -254,6 +254,11 @@ LdrpInitializeWow64(
@@ -282,7 +282,7 @@ index eaa4715e..6c346cc7 100644
      if (!NT_SUCCESS(Status)) return Status;
  
 diff --git a/dll/ntdll/ldr/ldrpe.c b/dll/ntdll/ldr/ldrpe.c
-index 5ebb9cf5..663fa5bd 100644
+index 5ebb9cf50..663fa5bde 100644
 --- a/dll/ntdll/ldr/ldrpe.c
 +++ b/dll/ntdll/ldr/ldrpe.c
 @@ -83,6 +83,10 @@ LdrpSnapIAT(IN PLDR_DATA_TABLE_ENTRY ExportLdrEntry,

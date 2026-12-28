@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  7 files changed, 192 insertions(+), 9 deletions(-)
 
 diff --git a/dll/ntdll/chpe.c b/dll/ntdll/chpe.c
-index 9be0cf2f..4efd0b42 100644
+index 9be0cf2f6..4efd0b423 100644
 --- a/dll/ntdll/chpe.c
 +++ b/dll/ntdll/chpe.c
 @@ -2207,14 +2207,6 @@ ChpepDispatchMixedException(PEXCEPTION_RECORD ExceptionRecord,
@@ -36,7 +36,7 @@ index 9be0cf2f..4efd0b42 100644
      }
  
 diff --git a/ntos/include/internal/ke.h b/ntos/include/internal/ke.h
-index 1ac7cb44..86453979 100644
+index 1ac7cb440..86453979e 100644
 --- a/ntos/include/internal/ke.h
 +++ b/ntos/include/internal/ke.h
 @@ -533,6 +533,18 @@ KiChpeSuspendCheckpoint(
@@ -59,7 +59,7 @@ index 1ac7cb44..86453979 100644
  NTAPI
  KiChpeContinueToEmulation(
 diff --git a/ntos/include/internal/ps.h b/ntos/include/internal/ps.h
-index f8dac962..f928196f 100644
+index 6075303da..54eaffc40 100644
 --- a/ntos/include/internal/ps.h
 +++ b/ntos/include/internal/ps.h
 @@ -58,6 +58,9 @@ typedef struct _GET_SET_CTX_CONTEXT
@@ -73,7 +73,7 @@ index f8dac962..f928196f 100644
  } GET_SET_CTX_CONTEXT, *PGET_SET_CTX_CONTEXT;
  
 diff --git a/ntos/ke/exceptsvc.c b/ntos/ke/exceptsvc.c
-index 5acb65fb..a8b63a13 100644
+index 5acb65fb5..a8b63a135 100644
 --- a/ntos/ke/exceptsvc.c
 +++ b/ntos/ke/exceptsvc.c
 @@ -131,6 +131,17 @@ KiContinueService(
@@ -95,7 +95,7 @@ index 5acb65fb..a8b63a13 100644
      KiExceptionExit(TrapFrame, ExceptionFrame);
  }
 diff --git a/ntos/ke/thrdctrl.c b/ntos/ke/thrdctrl.c
-index 743ffc30..88ee876c 100644
+index 743ffc301..88ee876c4 100644
 --- a/ntos/ke/thrdctrl.c
 +++ b/ntos/ke/thrdctrl.c
 @@ -562,6 +562,103 @@ KiSuspendRundown(
@@ -238,7 +238,7 @@ index 743ffc30..88ee876c 100644
  
  /*
 diff --git a/ntos/ps/arm64/psctx.c b/ntos/ps/arm64/psctx.c
-index 34392570..92193d7c 100644
+index 343925704..92193d7c2 100644
 --- a/ntos/ps/arm64/psctx.c
 +++ b/ntos/ps/arm64/psctx.c
 @@ -10,6 +10,13 @@
@@ -282,7 +282,7 @@ index 34392570..92193d7c 100644
  
  C_ASSERT(FIELD_OFFSET(CONTEXT, ContextFlags) == FIELD_OFFSET(WOW64_CONTEXT, ContextFlags));
 diff --git a/ntos/ps/psthreadctx.c b/ntos/ps/psthreadctx.c
-index 7d339e36..92435a78 100644
+index 7d339e366..92435a78d 100644
 --- a/ntos/ps/psthreadctx.c
 +++ b/ntos/ps/psthreadctx.c
 @@ -34,14 +34,24 @@ PspAskThreadForContext(

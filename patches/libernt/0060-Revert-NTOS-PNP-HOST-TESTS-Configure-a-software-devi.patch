@@ -15,10 +15,10 @@ This reverts commit 630b08899456bae800115744f899b69fb2e16b06.
  delete mode 100644 submodules/host-tests/ke/t_pnp_software_device_database.c
 
 diff --git a/ntos/include/internal/io.h b/ntos/include/internal/io.h
-index d4dd5bf5..296ebe6b 100644
+index 2d4bff64d..092ea4565 100644
 --- a/ntos/include/internal/io.h
 +++ b/ntos/include/internal/io.h
-@@ -535,10 +535,6 @@ VOID
+@@ -540,10 +540,6 @@ VOID
  PnpSwDeviceParentRemoved(
      _In_ PDEVICE_OBJECT Parent);
  
@@ -30,7 +30,7 @@ index d4dd5bf5..296ebe6b 100644
  NTAPI
  IopBootDriverStatusUpdate(
 diff --git a/ntos/io/pnpmgr/pnpdrvdb.c b/ntos/io/pnpmgr/pnpdrvdb.c
-index 53d428bb..7fb8c9b9 100644
+index 53d428bbb..7fb8c9b93 100644
 --- a/ntos/io/pnpmgr/pnpdrvdb.c
 +++ b/ntos/io/pnpmgr/pnpdrvdb.c
 @@ -1167,10 +1167,9 @@ IopConfigureDeviceFromDriverDatabase(
@@ -47,7 +47,7 @@ index 53d428bb..7fb8c9b9 100644
  
      if (!NT_SUCCESS(IopOpenInstanceKeyByPath(&DeviceNode->InstancePath, &InstanceKey)))
 diff --git a/ntos/io/pnpmgr/pnpswdevice.c b/ntos/io/pnpmgr/pnpswdevice.c
-index 10a9cae6..6db3f97a 100644
+index 10a9cae6f..6db3f97a0 100644
 --- a/ntos/io/pnpmgr/pnpswdevice.c
 +++ b/ntos/io/pnpmgr/pnpswdevice.c
 @@ -1205,15 +1205,3 @@ PnpSwDeviceParentRemoved(
@@ -67,20 +67,20 @@ index 10a9cae6..6db3f97a 100644
 -    return PnpSwDriverObject != NULL && DeviceObject->DriverObject == PnpSwDriverObject;
 -}
 diff --git a/submodules/host-tests/ke/CMakeLists.txt b/submodules/host-tests/ke/CMakeLists.txt
-index 40b99c1a..e8b2a17b 100644
+index 66ce303a8..29f7375bc 100644
 --- a/submodules/host-tests/ke/CMakeLists.txt
 +++ b/submodules/host-tests/ke/CMakeLists.txt
-@@ -16,7 +16,6 @@ host_c_test(NAME ke.nx_policy SOURCE t_nx_policy.c COMPONENT ntoskrnl)
- host_c_test(NAME ke.group_affinity_index SOURCE t_group_affinity_index.c COMPONENT ntoskrnl)
- host_c_test(NAME ke.process_flags SOURCE t_process_flags.c COMPONENT ntoskrnl)
+@@ -21,7 +21,6 @@ host_c_test(NAME io.error_log_references SOURCE t_error_log_references.c COMPONE
  host_c_test(NAME ke.pnp_stack_drivers SOURCE t_pnp_stack_drivers.c COMPONENT ntoskrnl)
+ host_c_test(NAME kd.boot_dump_volume_lock SOURCE t_boot_dump_volume_lock.c COMPONENT ntoskrnl)
+ host_c_test(NAME ke.system_start_devices SOURCE t_system_start_devices.c COMPONENT ntoskrnl LIBS pthread)
 -host_c_test(NAME ke.pnp_software_device_database SOURCE t_pnp_software_device_database.c COMPONENT ntoskrnl)
+ host_c_test(NAME ke.pool_kdbg_region SOURCE t_pool_kdbg_region.c COMPONENT ntoskrnl)
  
  host_extract(${CMAKE_CURRENT_BINARY_DIR}/acpi_ecam_offset.h SOURCE ${REACTOS_HOST_SOURCE_ROOT}/ntos/hal/armcommon/acpi/halacpi.c
-     FUNCTIONS HalpAcpiEcamOffsetInAllocation HalpAcpiFindMcfgAllocation HalpAcpiAccessConfigEcam)
 diff --git a/submodules/host-tests/ke/t_pnp_software_device_database.c b/submodules/host-tests/ke/t_pnp_software_device_database.c
 deleted file mode 100644
-index 719106d2..00000000
+index 719106d20..000000000
 --- a/submodules/host-tests/ke/t_pnp_software_device_database.c
 +++ /dev/null
 @@ -1,56 +0,0 @@

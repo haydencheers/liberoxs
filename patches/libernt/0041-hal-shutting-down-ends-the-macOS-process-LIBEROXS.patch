@@ -9,7 +9,7 @@ There is no firmware to turn the machine off, so Windows shut down and then wait
  1 file changed, 10 insertions(+)
 
 diff --git a/ntos/hal/armcommon/halarm64.c b/ntos/hal/armcommon/halarm64.c
-index a05944e4..9e2a98b7 100644
+index a05944e48..9e2a98b74 100644
 --- a/ntos/hal/armcommon/halarm64.c
 +++ b/ntos/hal/armcommon/halarm64.c
 @@ -7435,6 +7435,16 @@ HalReturnToFirmware(

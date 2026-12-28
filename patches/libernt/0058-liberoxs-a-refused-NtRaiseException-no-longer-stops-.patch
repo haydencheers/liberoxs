@@ -12,7 +12,7 @@ one, and detached it with an unfilled state: a write through a null pointer
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/ntos/include/internal/arm64/ke.h b/ntos/include/internal/arm64/ke.h
-index 0ba34c7c..6b13009d 100644
+index 0ba34c7c1..6b13009d0 100644
 --- a/ntos/include/internal/arm64/ke.h
 +++ b/ntos/include/internal/arm64/ke.h
 @@ -1331,7 +1331,11 @@ KiAbortServiceException(

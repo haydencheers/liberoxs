@@ -7,17 +7,17 @@ Subject: [PATCH] mm: query a large reservation without looking at every 2 MiB
 MiQueryVirtualMemory steps over the whole range that a missing higher page
 table covers.
 ---
- ntos/mm/vm/vmops.c | 17 +++++++++++++++++
- 1 file changed, 17 insertions(+)
+ ntos/mm/vm/vmops.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
 
 diff --git a/ntos/mm/vm/vmops.c b/ntos/mm/vm/vmops.c
-index a4e14127..70e6694a 100644
+index 990de454d..ae6a60555 100644
 --- a/ntos/mm/vm/vmops.c
 +++ b/ntos/mm/vm/vmops.c
-@@ -2008,6 +2008,23 @@ MiQueryVirtualMemory(
-         BOOLEAN Clones;
-         BOOLEAN Memo;
+@@ -2016,6 +2016,22 @@ MiQueryVirtualMemory(
+         }
  
+         Slot = MiPtLookup(Space, Va, &TableFrame);
 +#ifdef LIBEROXS
 +        /* Step over what has no higher table either: a large reservation is mostly that */
 +        if (Slot == NULL && Uniform)
@@ -34,7 +34,6 @@ index a4e14127..70e6694a 100644
 +            }
 +        }
 +#endif
-+
+ 
          if (TableEnd > MI_VAD_END(Vad))
              TableEnd = MI_VAD_END(Vad);
-         Clones = MiCloneIntersects(Space, Va, TableEnd);

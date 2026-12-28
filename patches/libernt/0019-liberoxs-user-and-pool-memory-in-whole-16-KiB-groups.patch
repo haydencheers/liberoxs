@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 57 insertions(+), 5 deletions(-)
 
 diff --git a/ntos/mm/nt/ntfault.c b/ntos/mm/nt/ntfault.c
-index f6553141..fc4230ca 100644
+index f6553141d..fc4230cae 100644
 --- a/ntos/mm/nt/ntfault.c
 +++ b/ntos/mm/nt/ntfault.c
 @@ -250,6 +250,12 @@ MmAccessFaultEx(
@@ -38,7 +38,7 @@ index f6553141..fc4230ca 100644
          Status = MiGrantUserExecute(Space, (ULONG64)(ULONG_PTR)Address);
  
 diff --git a/ntos/mm/nt/ntprocess.c b/ntos/mm/nt/ntprocess.c
-index 90fa4566..a43d8abb 100644
+index 90fa45669..a43d8abb1 100644
 --- a/ntos/mm/nt/ntprocess.c
 +++ b/ntos/mm/nt/ntprocess.c
 @@ -611,6 +611,13 @@ MiCreatePebOrTeb(
@@ -56,7 +56,7 @@ index 90fa4566..a43d8abb 100644
      {
          Status = MiAllocateVirtualMemoryEx(MiSpaceOfProcess(Process), &Address, &RegionSize,
 diff --git a/ntos/mm/pool/va/varegion.c b/ntos/mm/pool/va/varegion.c
-index 09bea94d..d41a7906 100644
+index 09bea94db..d41a7906e 100644
 --- a/ntos/mm/pool/va/varegion.c
 +++ b/ntos/mm/pool/va/varegion.c
 @@ -10,6 +10,17 @@
@@ -98,7 +98,7 @@ index 09bea94d..d41a7906 100644
      if (CommitEnd > Region->MetadataCommitted)
      {
 diff --git a/ntos/mm/vm/vmops.c b/ntos/mm/vm/vmops.c
-index a4e14127..cfa2e022 100644
+index 990de454d..083eb06a1 100644
 --- a/ntos/mm/vm/vmops.c
 +++ b/ntos/mm/vm/vmops.c
 @@ -1107,6 +1107,24 @@ MiAllocateVirtualMemoryBounded(
@@ -127,7 +127,7 @@ index a4e14127..cfa2e022 100644
                                          HighestAddress, Alignment, TargetsInvalid);
          return Status;
 diff --git a/subsystems/win/win32k/gdi/ntgdi/gdipool.c b/subsystems/win/win32k/gdi/ntgdi/gdipool.c
-index 6246f070..05b6f092 100644
+index 6246f0701..05b6f092b 100644
 --- a/subsystems/win/win32k/gdi/ntgdi/gdipool.c
 +++ b/subsystems/win/win32k/gdi/ntgdi/gdipool.c
 @@ -198,9 +198,17 @@ GdiPoolAllocate(

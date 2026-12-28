@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 5 insertions(+)
 
 diff --git a/sdk/include/ndk/arm64/mmtypes.h b/sdk/include/ndk/arm64/mmtypes.h
-index cdbd30de..2ac36a27 100644
+index cdbd30de5..2ac36a27c 100644
 --- a/sdk/include/ndk/arm64/mmtypes.h
 +++ b/sdk/include/ndk/arm64/mmtypes.h
 @@ -19,7 +19,12 @@ extern "C" {

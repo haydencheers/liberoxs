@@ -13,10 +13,10 @@ no logon: csrss in the first session, then lxcon.exe there.
  4 files changed, 42 insertions(+), 4 deletions(-)
 
 diff --git a/base/system/smss/sminit.c b/base/system/smss/sminit.c
-index 9096da8b..b7e8643b 100644
+index b1ad86072..1242de886 100644
 --- a/base/system/smss/sminit.c
 +++ b/base/system/smss/sminit.c
-@@ -2612,7 +2612,8 @@ SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
+@@ -2618,7 +2618,8 @@ SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
  
          /* Execute it */
          RegEntry = CONTAINING_RECORD(NextEntry, SMP_REGISTRY_VALUE, Entry);
@@ -26,7 +26,7 @@ index 9096da8b..b7e8643b 100644
  
          /* And free it */
          if (RegEntry->Value.Buffer) RtlFreeHeap(RtlGetProcessHeap(), 0, RegEntry->Value.Buffer);
-@@ -2675,6 +2676,13 @@ SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
+@@ -2681,6 +2682,13 @@ SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
          return Status;
      }
  
@@ -41,7 +41,7 @@ index 9096da8b..b7e8643b 100644
      Status = SmpLoadSubSystemsForMuSession(&MuSessionId,
                                             &SmpWindowsSubSysProcessId,
 diff --git a/base/system/smss/smss.c b/base/system/smss/smss.c
-index c551c272..22316030 100644
+index c551c272a..223160304 100644
 --- a/base/system/smss/smss.c
 +++ b/base/system/smss/smss.c
 @@ -544,9 +544,16 @@ _main(IN INT argc,
@@ -65,7 +65,7 @@ index c551c272..22316030 100644
          /*  Check if we're already attached to a session */
          Status = SmpAcquirePrivilege(SE_LOAD_DRIVER_PRIVILEGE, &State);
 diff --git a/base/system/smss/smss.h b/base/system/smss/smss.h
-index 4174d45e..c3adca00 100644
+index 4174d45e8..c3adca00c 100644
 --- a/base/system/smss/smss.h
 +++ b/base/system/smss/smss.h
 @@ -365,4 +365,20 @@ SmpRestoreBootStatusData(
@@ -90,7 +90,7 @@ index 4174d45e..c3adca00 100644
 +
  #endif /* _SM_ */
 diff --git a/base/system/smss/smsubsys.c b/base/system/smss/smsubsys.c
-index 09247a22..f0ddf547 100644
+index 09247a222..f0ddf5478 100644
 --- a/base/system/smss/smsubsys.c
 +++ b/base/system/smss/smsubsys.c
 @@ -576,6 +576,13 @@ SmpLoadSubSystemsForSystemSession(OUT PHANDLE ProcessId)

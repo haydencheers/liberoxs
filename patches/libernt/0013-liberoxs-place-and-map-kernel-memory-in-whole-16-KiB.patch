@@ -12,15 +12,15 @@ same place in a group as their first frame; large system PTE ranges start on
 a group; pool page runs and kernel heap commits cover whole groups.
 ---
  ntos/mm/pool/heap/heapseg.c |  31 +++++++--
- ntos/mm/section/section.c   | 125 ++++++++++++++++++++++++++++++++++--
+ ntos/mm/section/section.c   | 123 ++++++++++++++++++++++++++++++++++--
  ntos/mm/sys/iospace.c       | 100 ++++++++++++++++++++++++++---
- ntos/mm/sys/mdl.c           |  32 +++++++--
+ ntos/mm/sys/mdl.c           |  32 ++++++++--
  ntos/mm/sys/syspte.c        |  11 +++-
  sdk/lib/rtl/heap.c          |  23 +++++++
- 6 files changed, 296 insertions(+), 26 deletions(-)
+ 6 files changed, 294 insertions(+), 26 deletions(-)
 
 diff --git a/ntos/mm/pool/heap/heapseg.c b/ntos/mm/pool/heap/heapseg.c
-index d85e6066..33030f57 100644
+index d85e60669..33030f57d 100644
 --- a/ntos/mm/pool/heap/heapseg.c
 +++ b/ntos/mm/pool/heap/heapseg.c
 @@ -19,6 +19,19 @@ PoolSegTest(PULONG64 Map, ULONG Bit)
@@ -115,11 +115,11 @@ index d85e6066..33030f57 100644
      POOL_LOCK_ACQUIRE(&Shard->Lock, &OldIrql);
      Shard->RangeFrees++;
 diff --git a/ntos/mm/section/section.c b/ntos/mm/section/section.c
-index 9712847a..b7fca8dd 100644
+index f09df81c7..90a3aa669 100644
 --- a/ntos/mm/section/section.c
 +++ b/ntos/mm/section/section.c
-@@ -141,6 +141,78 @@ MiSegmentProtoPresent(
-     return (Chunk != NULL) ? &Chunk[Page - MiSegmentChunkFirstPage(Number)] : NULL;
+@@ -244,6 +244,76 @@ MiSegmentSparse(
+                      (Segment->Kind == MiSegmentPageFileBacked && Segment->Reserved));
  }
  
 +#if defined(LIBEROXS)
@@ -178,8 +178,6 @@ index 9712847a..b7fca8dd 100644
 +            Neighbor[Other] = Batch[P - BatchFirst];
 +            continue;
 +        }
-+        if (MiSegmentChunkNumber(P) >= Segment->ChunkCount)
-+            continue;
 +        Proto = MiSegmentProtoPresent(Segment, P);
 +        if (Proto == NULL)
 +            continue;
@@ -197,7 +195,7 @@ index 9712847a..b7fca8dd 100644
  static
  MI_PTE
  MiSegmentProtoRead(
-@@ -1544,7 +1616,7 @@ MiSegmentMaterialize(
+@@ -1862,7 +1932,7 @@ MiSegmentMaterialize(
  
      Zero = (BOOLEAN)(Kind == MiSoftDemandZero ||
                       (Kind == MiSoftSubsection && (MiSoftValue(Pte) << MI_SECTOR_SHIFT) >= ZeroFrom));
@@ -206,7 +204,7 @@ index 9712847a..b7fca8dd 100644
      if (Frame == MI_FRAME_INVALID)
          return STATUS_NO_MEMORY;
  
-@@ -2442,11 +2514,12 @@ MiPrototypeFaultAround(
+@@ -2798,11 +2868,12 @@ MiPrototypeFaultAround(
      _In_ PMI_VAD Vad,
      _In_ ULONG64 VirtualAddress,
      _Inout_ PMI_PTE Slot,
@@ -222,7 +220,7 @@ index 9712847a..b7fca8dd 100644
      ULONG64 TableStart = MiPtNextTableBoundary(Space, VirtualAddress) - (1ULL << Space->System->Arch->Level[1].Shift);
      ULONG64 Va;
  
-@@ -2487,6 +2560,12 @@ MiPrototypeFaultAround(
+@@ -2843,6 +2914,12 @@ MiPrototypeFaultAround(
          if (MiSoftKind(ProtoPte) != MiSoftResident ||
              !MiPfnShareIncrementIfMapped(&Space->System->Pfn, Frame, Proto, ProtoPte))
          {
@@ -235,7 +233,7 @@ index 9712847a..b7fca8dd 100644
              continue;
          }
  
-@@ -2564,7 +2643,14 @@ MiResolvePrototypeFault(
+@@ -2920,7 +2997,14 @@ MiResolvePrototypeFault(
                               (BOOLEAN)(Access == MiFaultWrite && MI_PROT_IS_WRITABLE(Protection)));
      MI_ATOMIC_ADD64(&Space->PrototypeFaults, 1);
      if (NT_SUCCESS(Status) && (Access != MiFaultWrite) && !Space->IsSystem)
@@ -251,7 +249,7 @@ index 9712847a..b7fca8dd 100644
      return Status;
  }
  
-@@ -4247,7 +4333,7 @@ MiSegmentPrefetch(
+@@ -4778,7 +4862,7 @@ MiSegmentPrefetch(
              MI_MUTEX_RELEASE(&Segment->Lock);
              return STATUS_INSUFFICIENT_RESOURCES;
          }
@@ -260,7 +258,7 @@ index 9712847a..b7fca8dd 100644
          if (Read->Frame == MI_FRAME_INVALID)
          {
              MI_FREE(Read);
-@@ -4335,7 +4421,11 @@ MiSegmentReadClusterEx(
+@@ -4867,7 +4951,11 @@ MiSegmentReadClusterEx(
              MiSegmentIsCached(Segment, FileOffset, PAGE_SIZE))
              break;
  
@@ -272,7 +270,7 @@ index 9712847a..b7fca8dd 100644
          if (Frame == MI_FRAME_INVALID)
              break;
          Frames[Count] = Frame;
-@@ -4447,6 +4537,29 @@ MiSegmentFaultInEx(
+@@ -5007,6 +5095,29 @@ MiSegmentFaultInEx(
                      Read = (BOOLEAN)(Kind == MiSoftSubsection || Kind == MiSoftPageFile);
                      MiSegmentReleasePage(Segment, Proto, Frame);
                  }
@@ -303,7 +301,7 @@ index 9712847a..b7fca8dd 100644
              if (Trace && NT_SUCCESS(Status))
              {
 diff --git a/ntos/mm/sys/iospace.c b/ntos/mm/sys/iospace.c
-index 85384046..cfdce2cc 100644
+index 853840461..cfdce2ccb 100644
 --- a/ntos/mm/sys/iospace.c
 +++ b/ntos/mm/sys/iospace.c
 @@ -23,6 +23,31 @@ MiCacheTypeLeafFlags(
@@ -490,7 +488,7 @@ index 85384046..cfdce2cc 100644
      MiReturnCommit(&System->SystemSpace, (LONG64)Pages);
  }
 diff --git a/ntos/mm/sys/mdl.c b/ntos/mm/sys/mdl.c
-index 8e4cea32..a57f2f19 100644
+index 88acdf6ed..2bfbfbeca 100644
 --- a/ntos/mm/sys/mdl.c
 +++ b/ntos/mm/sys/mdl.c
 @@ -9,6 +9,24 @@
@@ -518,7 +516,7 @@ index 8e4cea32..a57f2f19 100644
  #define MI_MDL_LOCK_ATTEMPTS 64
  
  static
-@@ -247,14 +265,15 @@ MiMapFrames(
+@@ -258,14 +276,15 @@ MiMapFrames(
                                               : ((CacheType == MiCacheWriteCombined) ? MI_LEAF_WRITECOMBINE : 0);
      NTSTATUS Status;
  
@@ -536,7 +534,7 @@ index 8e4cea32..a57f2f19 100644
          *Base = 0;
      }
  
-@@ -268,7 +287,7 @@ MiUnmapFrames(
+@@ -279,7 +298,7 @@ MiUnmapFrames(
      _In_ ULONG PageCount)
  {
      MiSystemUnmapLocal(System, Base, PageCount);
@@ -545,7 +543,7 @@ index 8e4cea32..a57f2f19 100644
  }
  
  NTSTATUS
-@@ -339,7 +358,9 @@ MiMapPagesForCopy(
+@@ -350,7 +369,9 @@ MiMapPagesForCopy(
      if (NT_SUCCESS(Status))
      {
          Mdl->Locked = TRUE;
@@ -556,7 +554,7 @@ index 8e4cea32..a57f2f19 100644
          if (Mdl->MappedSystemVa == 0)
          {
              Status = STATUS_INSUFFICIENT_RESOURCES;
-@@ -450,6 +471,7 @@ MiUnmapLockedPagesLocal(
+@@ -461,6 +482,7 @@ MiUnmapLockedPagesLocal(
          return;
  
      MiSystemUnmapLocal(Mdl->Space->System, Mdl->MappedSystemVa, Mdl->PageCount);
@@ -566,7 +564,7 @@ index 8e4cea32..a57f2f19 100644
      Mdl->MappedSystemVa = 0;
  }
 diff --git a/ntos/mm/sys/syspte.c b/ntos/mm/sys/syspte.c
-index c5e018b6..884d8998 100644
+index c5e018b69..884d8998c 100644
 --- a/ntos/mm/sys/syspte.c
 +++ b/ntos/mm/sys/syspte.c
 @@ -396,6 +396,13 @@ MiSysPteDrainRetired(
@@ -595,7 +593,7 @@ index c5e018b6..884d8998 100644
              break;
          if (FailureStatus != STATUS_INSUFFICIENT_RESOURCES)
 diff --git a/sdk/lib/rtl/heap.c b/sdk/lib/rtl/heap.c
-index e67a9f34..585dc84e 100644
+index e67a9f340..585dc84e7 100644
 --- a/sdk/lib/rtl/heap.c
 +++ b/sdk/lib/rtl/heap.c
 @@ -691,6 +691,9 @@ RtlpFindAndCommitPages(PHEAP Heap,

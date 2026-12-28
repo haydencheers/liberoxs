@@ -20,7 +20,7 @@ An idle processor polls for 100 us before it sleeps only while work comes back q
  9 files changed, 87 insertions(+), 1 deletion(-)
 
 diff --git a/ntos/ke/arm64/thrdini.c b/ntos/ke/arm64/thrdini.c
-index 557aaa6a..72fae9e1 100644
+index 557aaa6a6..72fae9e13 100644
 --- a/ntos/ke/arm64/thrdini.c
 +++ b/ntos/ke/arm64/thrdini.c
 @@ -249,6 +249,11 @@ KiArm64IdleDispatchNextThread(_In_ PKPRCB Prcb, _In_ BOOLEAN AdvertiseIdle)
@@ -70,7 +70,7 @@ index 557aaa6a..72fae9e1 100644
              _enable();
              KiArm64IdleCounterTicks[Prcb->Number] += IdleEnd - IdleStart;
 diff --git a/subsystems/win/win32k/drivers/displays/cdd/cdd.h b/subsystems/win/win32k/drivers/displays/cdd/cdd.h
-index b378cda3..afd020b7 100644
+index b378cda3e..afd020b76 100644
 --- a/subsystems/win/win32k/drivers/displays/cdd/cdd.h
 +++ b/subsystems/win/win32k/drivers/displays/cdd/cdd.h
 @@ -36,6 +36,9 @@
@@ -84,7 +84,7 @@ index b378cda3..afd020b7 100644
  {
     HANDLE hDriver;             /* Handle to \Device\VideoN served by dxgkrnl */
 diff --git a/subsystems/win/win32k/drivers/displays/cdd/present.c b/subsystems/win/win32k/drivers/displays/cdd/present.c
-index 966a5915..fd0696f0 100644
+index 966a5915f..fd0696f0b 100644
 --- a/subsystems/win/win32k/drivers/displays/cdd/present.c
 +++ b/subsystems/win/win32k/drivers/displays/cdd/present.c
 @@ -167,10 +167,14 @@ RcddAccumulateDirtyRect(
@@ -119,7 +119,7 @@ index 966a5915..fd0696f0 100644
     ppdev->SentRect = *Rect;
     return TRUE;
 diff --git a/subsystems/win/win32k/drivers/displays/cdd/surface.c b/subsystems/win/win32k/drivers/displays/cdd/surface.c
-index 26540607..f30bfb2c 100644
+index 26540607a..f30bfb2c7 100644
 --- a/subsystems/win/win32k/drivers/displays/cdd/surface.c
 +++ b/subsystems/win/win32k/drivers/displays/cdd/surface.c
 @@ -84,6 +84,7 @@ RcddEnableSurface(
@@ -131,7 +131,7 @@ index 26540607..f30bfb2c 100644
        return RcddDxgkEnableSurface(ppdev);
  
 diff --git a/subsystems/win/win32k/gdi/ntgdi/gdibatch.c b/subsystems/win/win32k/gdi/ntgdi/gdibatch.c
-index b716bd55..991c81a5 100644
+index b716bd559..991c81a50 100644
 --- a/subsystems/win/win32k/gdi/ntgdi/gdibatch.c
 +++ b/subsystems/win/win32k/gdi/ntgdi/gdibatch.c
 @@ -80,6 +80,15 @@ SynchronizeDriver(FLONG Flags)
@@ -151,7 +151,7 @@ index b716bd55..991c81a5 100644
      {
          SynchronizeDevice(Device, Flags, Event);
 diff --git a/subsystems/win/win32k/user/ntuser/input.c b/subsystems/win/win32k/user/ntuser/input.c
-index 9b71f6c5..d8f3d6d7 100644
+index 9b71f6c52..d8f3d6d79 100644
 --- a/subsystems/win/win32k/user/ntuser/input.c
 +++ b/subsystems/win/win32k/user/ntuser/input.c
 @@ -1033,6 +1033,7 @@ RawInputThreadTimers(VOID)
@@ -163,7 +163,7 @@ index 9b71f6c5..d8f3d6d7 100644
      UserEnterExclusive();
      StartTheTimers();
 diff --git a/subsystems/win/win32k/user/ntuser/timer.c b/subsystems/win/win32k/user/ntuser/timer.c
-index 13aa8f2d..a0ea8eac 100644
+index 13aa8f2d4..a0ea8eaca 100644
 --- a/subsystems/win/win32k/user/ntuser/timer.c
 +++ b/subsystems/win/win32k/user/ntuser/timer.c
 @@ -16,6 +16,34 @@ DBG_DEFAULT_CHANNEL(UserTimer);
@@ -246,7 +246,7 @@ index 13aa8f2d..a0ea8eac 100644
    TimeLast = Time;
  
 diff --git a/subsystems/win/win32k/user/ntuser/timer.h b/subsystems/win/win32k/user/ntuser/timer.h
-index f5bb4816..c17f2125 100644
+index f5bb4816b..c17f21258 100644
 --- a/subsystems/win/win32k/user/ntuser/timer.h
 +++ b/subsystems/win/win32k/user/ntuser/timer.h
 @@ -31,6 +31,7 @@ typedef struct _TIMER
@@ -258,7 +258,7 @@ index f5bb4816..c17f2125 100644
  CODE_SEG("INIT") NTSTATUS NTAPI InitTimerImpl(VOID);
  VOID NTAPI FreeTimerImpl(VOID);
 diff --git a/subsystems/win/win32k/win32k.spec b/subsystems/win/win32k/win32k.spec
-index 802b8f55..67c8ec40 100644
+index 802b8f55b..67c8ec40a 100644
 --- a/subsystems/win/win32k/win32k.spec
 +++ b/subsystems/win/win32k/win32k.spec
 @@ -119,6 +119,7 @@

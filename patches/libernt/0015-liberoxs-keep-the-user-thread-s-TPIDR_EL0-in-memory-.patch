@@ -12,7 +12,7 @@ KiLiberoxsTpidr instead, and the host gives it to the VM.
  1 file changed, 17 insertions(+)
 
 diff --git a/ntos/ke/arm64/ctxswitch.S b/ntos/ke/arm64/ctxswitch.S
-index 4991e724..d3e93054 100644
+index 4991e7249..d3e930541 100644
 --- a/ntos/ke/arm64/ctxswitch.S
 +++ b/ntos/ke/arm64/ctxswitch.S
 @@ -245,7 +245,14 @@ KiSwapContext:

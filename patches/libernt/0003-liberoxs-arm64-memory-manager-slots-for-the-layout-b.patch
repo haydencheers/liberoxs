@@ -15,7 +15,7 @@ copies follow, and MiArchDebugRootFrame picks TTBR1 by KSEG0_BASE.
  3 files changed, 27 insertions(+), 4 deletions(-)
 
 diff --git a/ntos/mm/arch/arm64/archdef.h b/ntos/mm/arch/arm64/archdef.h
-index d340333c..14f2cd22 100644
+index d340333c5..14f2cd228 100644
 --- a/ntos/mm/arch/arm64/archdef.h
 +++ b/ntos/mm/arch/arm64/archdef.h
 @@ -34,3 +34,12 @@
@@ -32,7 +32,7 @@ index d340333c..14f2cd22 100644
 +#define MI_ARM64_SYSTEM_L0_END   512
 +#endif
 diff --git a/ntos/mm/arch/arm64/cpu.c b/ntos/mm/arch/arm64/cpu.c
-index aa7084c4..c3ca321c 100644
+index aa7084c4d..c3ca321c4 100644
 --- a/ntos/mm/arch/arm64/cpu.c
 +++ b/ntos/mm/arch/arm64/cpu.c
 @@ -201,7 +201,11 @@ MiArchDebugRootFrame(_In_ ULONG64 VirtualAddress)
@@ -57,7 +57,7 @@ index aa7084c4..c3ca321c 100644
          WriteULong64Release((volatile ULONG64 *)&Root[Index], 0ULL);
  #else
 diff --git a/ntos/mm/arch/arm64/root.c b/ntos/mm/arch/arm64/root.c
-index 78dba5c4..160de74c 100644
+index 78dba5c4b..160de74cf 100644
 --- a/ntos/mm/arch/arm64/root.c
 +++ b/ntos/mm/arch/arm64/root.c
 @@ -8,14 +8,24 @@

@@ -13,7 +13,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 7 insertions(+), 18 deletions(-)
 
 diff --git a/ntos/mm/vm/vmops.c b/ntos/mm/vm/vmops.c
-index cfa2e022..a4e14127 100644
+index 083eb06a1..990de454d 100644
 --- a/ntos/mm/vm/vmops.c
 +++ b/ntos/mm/vm/vmops.c
 @@ -1107,24 +1107,6 @@ MiAllocateVirtualMemoryBounded(
@@ -42,7 +42,7 @@ index cfa2e022..a4e14127 100644
                                          HighestAddress, Alignment, TargetsInvalid);
          return Status;
 diff --git a/subsystems/win/win32k/gdi/eng/mem.c b/subsystems/win/win32k/gdi/eng/mem.c
-index 5511f806..e273d305 100644
+index 5511f806b..e273d3052 100644
 --- a/subsystems/win/win32k/gdi/eng/mem.c
 +++ b/subsystems/win/win32k/gdi/eng/mem.c
 @@ -73,6 +73,13 @@ EngAllocUserMem(
