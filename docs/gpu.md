@@ -1,6 +1,6 @@
 # Drawing on the Mac's GPU
 
-Windows programs get Vulkan 1.3, OpenGL 3.3 and Direct3D 9, drawn by the Mac's GPU, and Intel programs Direct3D 10 and 11 too. Those of Arm programs, and Direct3D 12, are drawn by the processor. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
+Windows programs, Arm and Intel, get Vulkan 1.3, OpenGL 3.3 and Direct3D 8 to 11, drawn by the Mac's GPU. Direct3D 12, and Direct3D in Firefox, are drawn by the processor. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
 
 ![A match of 0 A.D.](0ad.png)
 
@@ -33,13 +33,13 @@ Without the renderer, KosmicKrisp or the drivers on Windows' disk, OpenGL is dra
 A test program (`tests/gpu/d3d9.c`, shaders 2.0, a texture, 300 triangles, 640x480), pixels read back: 0 wrong; 1,344 frames/s Arm, 1,376 64-bit Intel, 1,211 32-bit Intel [V, 24 Dec 2026].
 Not tried: a game, Direct3D 8 or DirectDraw on their own. Programs are told the adapter is "Microsoft Basic Render Driver"; one that refuses software drawing could refuse it.
 
-**10 and 11, Intel programs** [V, 28 Dec 2026]: [DXVK](https://github.com/doitsujin/dxvk) 2.7.1, unchanged, which draws them with Vulkan. Programs need nothing beside
-them: it is on Windows' disk (`system32\dxvk`, `SysWOW64\dxvk`), and LiberNT's own `dxgi`, `d3d11` and `d3d10core` hand over to it (patch 0065 and
+**10 and 11** [V, 28 Dec 2026]: [DXVK](https://github.com/doitsujin/dxvk) 2.7.1, which draws them with Vulkan. Programs need nothing beside
+them: it is on Windows' disk (`system32\dxvk`, `SysWOW64\dxvk`, and `system32\dxvk\arm64` for Arm programs), and LiberNT's own `dxgi`, `d3d11` and `d3d10core` hand over to it (patch 0065 and
 `dll/directx/wine/dxgi/lxdxvk.c`). Once for each program, at its first use of DXGI, it is decided who draws. LiberNT's own software driver does when
 
 - Vulkan does not reach the Mac's GPU, or the Mac's driver is Homebrew's, which lacks what DXVK needs;
 - the program links to `d3d12.dll` (one that only looks for Direct3D 12 as it runs is told there is none, and mostly takes 11);
-- the program is an Arm one: DXVK's makers build none for Arm;
+- the program is `firefox.exe` (see "Browsers"). `LIBEROXS_D3D=dxvk` lifts this rule and the one before;
 - `LIBEROXS_D3D=libernt` is set. That is the thing to try if a program draws wrongly or fails.
 
 `tests/gpu/d3d11gpu.c` (a geometry shader, a wireframe, a compute shader, 300 triangles) and `tests/gpu/d3d10.c`, 640x480, no wrong pixels:
@@ -48,7 +48,11 @@ them: it is on Windows' disk (`system32\dxvk`, `SysWOW64\dxvk`), and LiberNT's o
 |---|---|---|---|
 | 64-bit Intel, GPU | 1,864 | 1,964 | 2,217 |
 | 32-bit Intel, GPU | 1,395 | 1,266 | 1,320 |
-| Arm, processor | 306 | 510 | 512 |
+| Arm, GPU | 1,956 | 2,372 | 2,281 |
+| Arm, processor | 275 | 445 | 464 |
+
+For Intel programs these are the files DXVK's makers publish; they publish none for Arm, so `tools/dxvk.sh` builds those from the same version's source, with two
+lines changed for our compiler (`gpu/dxvk/clang.patch`).
 
 The feature level is 11_0. **No real game or program was tried yet.** The 32-bit Intel test stops at its compute shader when the processor draws, also with
 LiberNT's own alone; why is not known.
@@ -58,7 +62,7 @@ its `docs/decisions/0014-gpu.md`), and `gpu/kosmickrisp/wireframe.patch`, ours: 
 third way, are drawn as edges too; Direct3D has no such thing.) `kstart` takes it when `build/kk/libvulkan_kosmickrisp.dylib` is there, else Homebrew's;
 `LIBEROXS_GPU_DRIVER=/path` chooses another. Once a Mesa release has all of it, that will do.
 
-**11 for Arm programs, and 12** [V, 28 Dec 2026]: LiberNT's own runtime and its software drivers. Their frames go to a compositor, which does not run here, so
+**12, and 10 and 11 without DXVK** [V, 28 Dec 2026]: LiberNT's own runtime and its software drivers. Their frames go to a compositor, which does not run here, so
 windows stayed black. Patch 0064 (`LIBEROXS_WRITE_WINDOW`) has them drawn into the window instead, by a way LiberNT has already. Not done: pictures given to
 DirectComposition are not shown; and if the software graphics device is switched off, a Direct3D 12 program learns of it one frame late.
 
@@ -126,7 +130,10 @@ Firefox 162 for Arm, unchanged, draws with Direct3D 11 by LiberNT's software dri
 
 So only heavy 3D has much to gain. Tried [V]: `webgl.disable-angle` (WebGL by OpenGL). Firefox's sandbox keeps its graphics process from the GPU
 device, and the processor's OpenGL gives 0.3 frames/s; with that sandbox off (a throwaway disk) the GPU was reached and the page stopped at its start.
-It would be WebGL 1 only. Not tried: DXVK under Firefox.
+It would be WebGL 1 only.
+
+Not tried: DXVK under Firefox. Its processes share pictures with each other, and the one in the sandbox could not reach the GPU while the others could, so until
+it is tried `firefox.exe` keeps LiberNT's Direct3D. Browsers and programs made with Chromium have such a sandbox too, and were tried with neither.
 
 ## How Direct3D 11 got here
 

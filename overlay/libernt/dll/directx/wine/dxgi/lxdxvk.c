@@ -3,11 +3,12 @@
  * LICENSE:     GPL-3.0-or-later (https://spdx.org/licenses/GPL-3.0-or-later)
  * PURPOSE:     Direct3D 10 and 11 on the Mac's GPU: whether a program gets DXVK (Direct3D as Vulkan) or LiberNT's own
  *
- * DXVK's two files are in system32\dxvk; its d3d11.dll does Direct3D 10 as well. Decided once for each program, at its first use of DXGI, as the objects of the two
+ * DXVK's two files are in system32\dxvk (Arm programs: system32\dxvk\arm64); its d3d11.dll does Direct3D 10 as well. Decided once for each program, at its first use of DXGI, as the objects of the two
  * do not mix. LiberNT's own it stays when
  *  - there is no such file for this kind of program, or no GPU of the Mac's behind Vulkan (then the software driver draws),
  *  - the program itself links to d3d12.dll: its windows need LiberNT's DXGI,
- *  - the variable LIBEROXS_D3D is "libernt".
+ *  - it is Firefox, whose sandbox keeps one of its processes from the GPU: not tried yet with DXVK, and it works with LiberNT's own,
+ *  - the variable LIBEROXS_D3D is "libernt". "dxvk" lets Firefox and programs that link to d3d12.dll have DXVK.
  */
 
 #define COBJMACROS
@@ -16,6 +17,13 @@
 #include <dxgi1_3.h>
 
 BOOL WINAPI SetThreadErrorMode(DWORD, DWORD *);
+
+/* one dxgi.dll serves Arm and 64-bit Intel programs, with code for each; of DXVK there are two files */
+#if defined(__aarch64__) && !defined(__arm64ec__)
+#define FOLDER L"\\dxvk\\arm64\\"
+#else
+#define FOLDER L"\\dxvk\\"
+#endif
 
 typedef HRESULT (WINAPI *CREATE)(REFIID, void **);
 typedef HRESULT (WINAPI *CREATE2)(UINT, REFIID, void **);
@@ -34,13 +42,22 @@ static HMODULE Load(const WCHAR *Name)
 
     if (!Length || Length >= MAX_PATH)
         return NULL;
-    swprintf(Path + Length, 32, L"\\dxvk\\%ls.dll", Name);
+    swprintf(Path + Length, 32, FOLDER L"%ls.dll", Name);
     if (GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES)
         return NULL;
     SetThreadErrorMode(SEM_FAILCRITICALERRORS, &Mode);  /* another processor's file is no reason for a message */
     Module = LoadLibraryExW(Path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     SetThreadErrorMode(Mode, NULL);
     return Module;
+}
+
+static BOOL IsFirefox(void)
+{
+    WCHAR Path[MAX_PATH * 2];
+    DWORD Length = GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    static const WCHAR Name[] = L"\\firefox.exe";
+
+    return Length >= ARRAYSIZE(Name) && Length < ARRAYSIZE(Path) && !lstrcmpiW(Path + Length - (ARRAYSIZE(Name) - 1), Name);
 }
 
 static BOOL LinksToD3D12(void)
@@ -82,15 +99,17 @@ static BOOL HasGpu(HMODULE Module)
 
 static BOOL CALLBACK Decide(INIT_ONCE *Unused, void *Parameter, void **Context)
 {
-    WCHAR Want[16];
+    WCHAR Want[16] = L"";
     HMODULE Module;
 
     Inside = TlsAlloc();
     if (Inside == TLS_OUT_OF_INDEXES)
         return TRUE;
-    if (GetEnvironmentVariableW(L"LIBEROXS_D3D", Want, ARRAYSIZE(Want)) && !lstrcmpiW(Want, L"libernt"))
+    if (GetEnvironmentVariableW(L"LIBEROXS_D3D", Want, ARRAYSIZE(Want)) >= ARRAYSIZE(Want))
+        Want[0] = 0;
+    if (!lstrcmpiW(Want, L"libernt"))
         return TRUE;
-    if (LinksToD3D12())
+    if (lstrcmpiW(Want, L"dxvk") && (LinksToD3D12() || IsFirefox()))
         return TRUE;
     /* it would write a file of messages beside every program */
     if (!GetEnvironmentVariableW(L"DXVK_LOG_LEVEL", NULL, 0))

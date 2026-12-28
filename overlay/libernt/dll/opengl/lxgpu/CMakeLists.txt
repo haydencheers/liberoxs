@@ -16,13 +16,17 @@ else()
     message(STATUS "liberoxs: no graphics drivers in ${_lxgpu} (tools/gpu.sh builds them)")
 endif()
 
-# Direct3D 10 and 11 on that Vulkan: DXVK, unchanged (tools/dxvk.sh gets it). dll/directx/wine/dxgi/lxdxvk.c takes it.
+# Direct3D 10 and 11 on that Vulkan: DXVK (tools/dxvk.sh gets it, and builds the one for Arm programs). dll/directx/wine/dxgi/lxdxvk.c takes it.
 set(_lxdxvk "${REACTOS_SOURCE_DIR}/../build/direct3d")
 foreach(_lib dxgi d3d11)
     if(EXISTS "${_lxdxvk}/system32/${_lib}.dll" AND EXISTS "${_lxdxvk}/SysWOW64/${_lib}.dll")
         add_cd_file(FILE "${_lxdxvk}/system32/${_lib}.dll" DESTINATION reactos/system32/dxvk FOR all)
         add_cd_file(FILE "${_lxdxvk}/SysWOW64/${_lib}.dll" DESTINATION reactos/SysWOW64/dxvk FOR all)
         set_property(GLOBAL APPEND PROPERTY CI_SYSTEM_FILES "${_lxdxvk}/system32/${_lib}.dll" "${_lxdxvk}/SysWOW64/${_lib}.dll")
+        if(EXISTS "${_lxdxvk}/arm64/${_lib}.dll")
+            add_cd_file(FILE "${_lxdxvk}/arm64/${_lib}.dll" DESTINATION reactos/system32/dxvk/arm64 FOR all)
+            set_property(GLOBAL APPEND PROPERTY CI_SYSTEM_FILES "${_lxdxvk}/arm64/${_lib}.dll")
+        endif()
     else()
         message(STATUS "liberoxs: no DXVK in ${_lxdxvk} (tools/dxvk.sh gets it)")
     endif()

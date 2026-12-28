@@ -60,10 +60,10 @@ Before the image is built, as it takes these in. In the liberoxs folder:
 ```sh
 tools/kosmickrisp.sh    # the Mac's Vulkan driver, from a Mesa not yet released: half a minute
 tools/gpu.sh            # Vulkan and OpenGL for Windows programs: some minutes
-tools/dxvk.sh           # Direct3D 10 and 11 for Intel programs: DXVK, as its makers built it
+tools/dxvk.sh           # Direct3D 10 and 11: DXVK, as its makers built it, and built here for Arm: half a minute
 ```
 
-They download, and check: Mesa's source (57 MB, gitlab.freedesktop.org), DXVK 2.7.1 (10 MB, github.com) and some Python packages
+They download, and check: Mesa's source (57 MB, gitlab.freedesktop.org), DXVK 2.7.1 (10 MB, and 57 MB of source; github.com) and some Python packages
 (meson, mako, pyyaml, packaging, from PyPI; they stay in `build/`). All three can be left out: Windows then draws with the
 processor. Without the first, `brew install mesa` gives OpenGL 2.1 and Direct3D 9 on the GPU, no Direct3D 10 and 11.
 More: [gpu.md](gpu.md).

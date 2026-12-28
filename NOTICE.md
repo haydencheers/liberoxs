@@ -24,8 +24,9 @@ Used, not included:
 - **Mesa** (MIT, mostly): the Mac's Vulkan driver, KosmicKrisp, built by
   `tools/kosmickrisp.sh` from Mesa's source with a change of ours
   (`gpu/kosmickrisp/`).
-- **DXVK 2.7.1** (zlib licence), as its makers built it, downloaded by
-  `tools/dxvk.sh` and put on the disk image: Direct3D 10 and 11.
+- **DXVK 2.7.1** (zlib licence), downloaded by `tools/dxvk.sh` and put on the
+  disk image: Direct3D 10 and 11. As its makers built it for Intel programs;
+  built from its source with a change of ours (`gpu/dxvk/`) for Arm ones.
 - **libslirp** (BSD-3-Clause) and **GLib**, which it needs (LGPL-2.1-or-later),
   from Homebrew, linked by the host as shared libraries: the router behind
   Windows' network adapter.

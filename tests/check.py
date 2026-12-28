@@ -26,14 +26,14 @@ def step(name, command):
         print('  ' + '\n  '.join(open('build/tests/%s.log' % name, errors='replace').read().splitlines()[-8:]))
 
 def graphics():
-    """OpenGL, Direct3D 9 and Vulkan, by Arm, x64 and x86 programs, and Direct3D 10 and 11 by the last two: every pixel right"""
+    """OpenGL, Direct3D 9 and Vulkan, by Arm, x64 and x86 programs, and Direct3D 10 and 11: every pixel right"""
     share = libernt.WORK + '/share/gpu'
     os.makedirs(share, exist_ok=True)
     lines = ['set LIBEROXS_D3D=']	# (libernt.boot turns DXVK off)
-    new = os.path.exists('build/kk/libvulkan_kosmickrisp.dylib') and os.path.exists('build/direct3d/system32/d3d11.dll')
+    new = os.path.exists('build/kk/libvulkan_kosmickrisp.dylib') and os.path.exists('build/direct3d/arm64/d3d11.dll')
     d3d1x = [(t, ['-l' + t[:5], '-ldxgi', '-ld3dcompiler', '-lgdi32', '-ldxguid', '-luuid']) for t in ('d3d10', 'd3d11gpu')]
     for chip, c in (('arm', 'aarch64'), ('x64', 'x86_64'), ('x86', 'i686')):
-        for test, libs in (('gl', ['-lopengl32', '-lgdi32']), ('d3d9', ['-ld3d9', '-ld3dcompiler', '-lgdi32']), ('vk', [])) + (tuple(d3d1x) if new and chip != 'arm' else ()):
+        for test, libs in (('gl', ['-lopengl32', '-lgdi32']), ('d3d9', ['-ld3d9', '-ld3dcompiler', '-lgdi32']), ('vk', [])) + (tuple(d3d1x) if new else ()):
             exe = '%s-%s.exe' % (test, chip)
             subprocess.run([MINGW + c + '-w64-mingw32-clang', '-O2', '-w', '-s', '-Ilibernt/submodules/mesa/include',
                             '-o', share + '/' + exe, 'tests/gpu/%s.c' % test] + libs, check=True)
@@ -42,8 +42,8 @@ def graphics():
         os.remove(share + '/1.txt')
     _, done = libernt.boot('gpu', lines, ['1.txt'], 90)
     text = libernt.read(share + '/1.txt')
-    good = done and text.count('== rc 0') == (13 if new else 9) and 'Venus' in text
-    good = good and len(re.findall('Direct3D 1[01], "Virtio-GPU Venus', text)) == (4 if new else 0)
+    good = done and text.count('== rc 0') == (15 if new else 9) and 'Venus' in text
+    good = good and len(re.findall('Direct3D 1[01], "Virtio-GPU Venus', text)) == (6 if new else 0)
     open('build/tests/graphics.log', 'w').write(text)
     print('%-16s %s' % ('graphics', 'ok' if good else 'FAILED (build/tests/graphics.log)'), flush=True)
     if not good:

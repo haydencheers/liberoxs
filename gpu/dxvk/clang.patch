@@ -1,0 +1,25 @@
+DXVK 2.7.1 with Clang's C++ library (tools/dxvk.sh, the build for Arm): an include its makers' library brings by itself, and
+a map's key spelled out, as that library cannot take one made from nothing. Neither changes what DXVK does.
+
+diff --git a/src/dxvk/dxvk_pipemanager.cpp b/src/dxvk/dxvk_pipemanager.cpp
+index b0b03f9..14dee3d 100644
+--- a/src/dxvk/dxvk_pipemanager.cpp
++++ b/src/dxvk/dxvk_pipemanager.cpp
+@@ -394,7 +394,7 @@ namespace dxvk {
+ 
+     auto iter = m_shaderLibraries.emplace(
+       std::piecewise_construct,
+-      std::tuple(),
++      std::tuple(DxvkShaderPipelineLibraryKey()),
+       std::tuple(m_device, this, key));
+     return &iter.first->second;
+   }
+diff --git a/src/util/config/config.cpp b/src/util/config/config.cpp
+index f6f9d6d..81e93f8 100644
+--- a/src/util/config/config.cpp
++++ b/src/util/config/config.cpp
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include <array>
+ #include <fstream>
+ #include <sstream>
