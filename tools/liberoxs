@@ -23,6 +23,7 @@ Environments
   --envs                      list them
   --env NAME --new            make one
   --env NAME --from OTHER --new   make it as a copy of OTHER (which must be shut down)
+                              (either with --set, below: how much of the Mac it gets)
   --env NAME --remove         put it into the Mac's Trash
   --manager                   the app with all of this to click on
 
@@ -89,6 +90,32 @@ setting() {	# setting DISK NAME DEFAULT
 	v=$(sed -n "s/^$2=//p" "$1.settings" 2>/dev/null | tail -1)
 	case $v in ''|*[!0-9]*) echo "$3" ;; *) echo "$v" ;; esac
 }
+check_sets() {	# the values of --set: all are looked at before any is used
+	for one in $sets; do
+		v=${one#*=}
+		case $one in
+		publish=*) case $v in *[!0-9a-z.:,/]*) code=2; fail "publish: [ADDRESS:]MACPORT:WINDOWSPORT[/udp], with commas between; empty for none" ;; esac ;;
+		*) case $v in ''|*[!0-9]*|?????*) code=2; fail "${one%%=*} needs a whole number" ;; esac ;;
+		esac
+		case $one in
+		cpus=*) [ "$v" -ge 1 ] && [ "$v" -le 8 ] || { code=2; fail "processors: 1 to 8"; } ;;
+		memory=*) most=$(($(sysctl -n hw.memsize) >> 30)); [ "$v" -ge 1 ] && [ "$v" -le $((most * 3 / 4)) ] || { code=2; fail "memory: 1 to $((most * 3 / 4)) GB on this Mac"; } ;;
+		disk=*) [ "$v" -ge 64 ] && [ "$v" -le 2000 ] || { code=2; fail "the disk: 64 to 2000 GB"; }
+			[ -z "$from" ] || [ "$(stat -f %z "$from")" -le $((v << 30)) ] || { code=2; fail "a disk can only become larger: the one to copy has $(($(stat -f %z "$from") >> 30)) GB"; } ;;
+		esac
+	done
+}
+apply_sets() {	# apply_sets NAME...: those of --set with these names
+	for one in $sets; do
+		case " $* " in *" ${one%%=*} "*) : ;; *) continue ;; esac
+		v=${one#*=}
+		case $one in
+		disk=*) LIBEROXS_PUBLISH= "$here/tools/grow/grow.sh" "$disk" "$v" || return 1; continue ;;
+		memory=*) v=$((v * 1024)) ;;
+		esac
+		{ grep -v "^${one%%=*}=" "$disk.settings" 2>/dev/null; echo "${one%%=*}=$v"; } >"$disk.settings.new" && mv "$disk.settings.new" "$disk.settings" || return 1
+	done
+}
 # Windows' own files from before this had no idea of several processors: then it starts with one. To be moved on when what
 # they and the host agree on changes (overlay/libernt/sdk/include/libernt/arm64/lxdaif.h): the time of the image
 several=1798012000
@@ -122,7 +149,7 @@ while :; do
 		exec open "$here/build/Liberoxs Manager.app" ;;
 	--now) now=1; shift ;;
 	--set) case $2 in cpus=*|memory=*|disk=*|publish=*) sets="$sets $2" ;; *) code=2; fail "--set takes cpus=, memory=, disk= or publish=" ;; esac
-		action=--set; shift 2 ;;
+		[ -n "$action" ] || action=--set; shift 2 ;;
 	--from) from=$(disk_of "$2") && [ -f "$from" ] || { code=2; fail "--from needs an environment that exists; tools/liberoxs --envs lists them"; }
 		shift 2 ;;
 	--new|--stop|--remove|--fresh|--update|--compact|--convert) action=$1; shift ;;
@@ -145,6 +172,7 @@ while :; do
 	*) break ;;
 	esac
 done
+case $action in ''|--set|--new) : ;; *) [ -z "$sets" ] || { code=2; fail "--set does not go with $action"; } ;; esac
 [ -z "$LIBEROXS_CORE" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--core has no users to log on (--login)"; }
 [ -z "$LIBEROXS_GUI" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--login is for terminals, not for --window or --desktop"; }
 if [ -z "$env" ]; then
@@ -156,6 +184,7 @@ if [ -z "$action" ] || [ "$action" != --new ]; then
 	[ -f "$disk" ] || fail "there is no environment $env; make it with tools/liberoxs --env $env --new"
 else
 	[ ! -e "$disk" ] || fail "$env exists already"
+	check_sets
 fi
 shown=$disk; case $disk in "$HOME"/*) shown="~${disk#"$HOME"}" ;; esac
 : "${LIBEROXS_HOSTLOG:=$(dirname "$disk")/liberoxs.log}"; export LIBEROXS_HOSTLOG
@@ -174,26 +203,7 @@ case $action in
 	if [ -n "$now" ]; then kill -TERM "${how% *}"; else kill -USR1 "${how% *}"; fi
 	exit ;;
 --set)
-	for one in $sets; do	# all are looked at before any is done
-		v=${one#*=}
-		case $one in
-		publish=*) case $v in *[!0-9a-z.:,/]*) code=2; fail "publish: [ADDRESS:]MACPORT:WINDOWSPORT[/udp], with commas between; empty for none" ;; esac ;;
-		*) case $v in ''|*[!0-9]*|?????*) code=2; fail "${one%%=*} needs a whole number" ;; esac ;;
-		esac
-		case $one in
-		cpus=*) [ "$v" -ge 1 ] && [ "$v" -le 8 ] || { code=2; fail "processors: 1 to 8"; } ;;
-		memory=*) most=$(($(sysctl -n hw.memsize) >> 30)); [ "$v" -ge 1 ] && [ "$v" -le $((most * 3 / 4)) ] || { code=2; fail "memory: 1 to $((most * 3 / 4)) GB on this Mac"; } ;;
-		disk=*) [ "$v" -ge 64 ] && [ "$v" -le 2000 ] || { code=2; fail "the disk: 64 to 2000 GB"; } ;;
-		esac
-	done
-	for one in $sets; do
-		v=${one#*=}
-		case $one in
-		disk=*) "$here/tools/grow/grow.sh" "$disk" "$v" || exit 1; continue ;;
-		memory=*) v=$((v * 1024)) ;;
-		esac
-		{ grep -v "^${one%%=*}=" "$disk.settings" 2>/dev/null; echo "${one%%=*}=$v"; } >"$disk.settings.new" && mv "$disk.settings.new" "$disk.settings" || exit 1
-	done
+	check_sets && apply_sets cpus memory publish && apply_sets disk || exit 1
 	running "$disk" && echo "liberoxs: from the next start of $env" >&2
 	exit 0 ;;
 --update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
@@ -211,6 +221,7 @@ if [ -n "$from" ]; then
 	for x in built pwsh programs settings pin; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
 	[ -d "$from.defaults" ] && rm -rf "${disk:?}.defaults" && cp -R "$from.defaults" "$disk.defaults"
 	echo "liberoxs: $env is a copy of $(basename "$(dirname "$from")")" >&2
+	apply_sets cpus memory publish && apply_sets disk || fail "$env is there, but not all of --set was done"
 	exit 0
 fi
 if [ ! -f "$disk" ]; then
@@ -220,6 +231,7 @@ if [ ! -f "$disk" ]; then
 	echo "$pin" > "$disk.pin"
 	python3 "$here/tools/update/defaults.py" save "$image" "$disk.defaults" 2>/dev/null
 	echo "liberoxs: a new disk, $shown, from the built image" >&2
+	apply_sets cpus memory publish || exit 1
 	new=1
 elif [ "$(pin_of "$disk")" != "$pin" ] && [ "$action" != --new ]; then
 	fail "Windows on $shown is from an older LiberNT and would not start: tools/liberoxs --env $env --update first (programs and files stay)"
@@ -245,7 +257,10 @@ if [ -n "$new" ] && ! { [ -n "$desktop" ] && [ $# -eq 0 ] && [ "$action" != --ne
 		LIBEROXS_DISK="$disk" LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" </dev/null >/dev/null 2>"$disk.setup.log" &&
 		rm -f "$disk.setup.log" || echo "liberoxs: that did not finish (see $disk.setup.log); open the desktop once (--desktop)" >&2
 fi
-[ "$action" != --new ] || exit 0
+if [ "$action" = --new ]; then
+	apply_sets disk || fail "$env is there, but its disk was not made larger"
+	exit 0
+fi
 pwshdir='%SystemDrive%\Program Files\PowerShell\7'
 if [ -n "$pwsh" ]; then
 	if [ ! -f "$disk.pwsh" ]; then

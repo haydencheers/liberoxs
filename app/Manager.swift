@@ -4,7 +4,7 @@
 // one does with them, to click on. All of it is done by tools/liberoxs; what is started goes on when this app is quit.
 //
 // For tests, LIBEROXS_MANAGER_SCRIPT: commands separated by ';':
-//   select NAME | open PROGRAM | desktop | stop | stopnow | update | new NAME | copy NAME | remove | search TEXT | sheet new|copy|remove|run|settings | set cpus=N memory=GB disk=GB
+//   select NAME | open PROGRAM | desktop | stop | stopnow | update | new NAME [cpus=N memory=GB disk=GB] | copy NAME [the same] | remove | search TEXT | sheet new|copy|remove|run|settings | set cpus=N memory=GB disk=GB
 //   click X Y | wait SECONDS | until STATE | snapshot FILE.png | print | quit
 // It does nothing to any environment unless LIBEROXS_HOME names a folder of the test's own.
 import AppKit
@@ -273,9 +273,9 @@ final class Model: ObservableObject {
     }
 
     /// what went wrong, or nil
-    func make(_ name: String, from: Profile?) async -> String? {
+    func make(_ name: String, from: Profile?, _ values: [String] = []) async -> String? {
         guard allowed() else { return "not in a test" }
-        let r = await Tool.run(["--env", name] + (from.map { ["--from", $0.name] } ?? []) + ["--new"])
+        let r = await Tool.run(["--env", name] + (from.map { ["--from", $0.name] } ?? []) + ["--new"] + values.flatMap { ["--set", $0] })
         await refresh()
         if r.code == 0 { selected = name; return nil }
         return Tool.reason(r.text) ?? r.text
@@ -485,8 +485,14 @@ struct NewSheet: View {
     let from: Profile?
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var share: Share
     @State private var working = false
     @State private var wrong: String?
+
+    init(model: Model, from: Profile?) {
+        self.model = model; self.from = from
+        _share = State(initialValue: Share(from))
+    }
     var bad: String? { model.badName(name) }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -495,22 +501,57 @@ struct NewSheet: View {
                              : "Another Windows with everything that is in this one. After that the two are apart.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("Name", text: $name).textFieldStyle(.roundedBorder).onSubmit(make)
-            Text(wrong ?? bad ?? " ").font(.callout).foregroundStyle(.red)
+            Text(wrong ?? bad ?? " ").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            SharePickers(share: $share, was: Share(from)).disabled(working)
+            Text("This Mac has \(ProcessInfo.processInfo.processorCount) processors and \(Share.mac) GB of memory. Windows takes memory and disk only as it uses them. All of this can be changed later, but a disk can only become larger.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
+                if working { ProgressView().controlSize(.small); Text(from == nil ? "Windows is setting itself up…" : "Copying…").font(.callout) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
                 Button(from == nil ? "Create" : "Copy", action: make).keyboardShortcut(.defaultAction).disabled(working || bad != nil)
             }
         }
-        .padding(20).frame(width: 380)
+        .padding(20).frame(width: 420)
+        .interactiveDismissDisabled(working)
     }
     func make() {
         guard bad == nil, !working else { return }
         working = true
         Task {
-            wrong = await model.make(name, from: from)
+            wrong = await model.make(name, from: from, share.changes(from: Share(from)))
             working = false
             if wrong == nil { dismiss() }
+        }
+    }
+}
+
+/// How much of the Mac a Windows gets: processors, MB of memory, GB of disk (0: an old one, kept in memory, which cannot grow)
+struct Share: Equatable {
+    var cpus = 2, memory = 2048, size = 64      // a new one, as tools/liberoxs makes it
+    init(_ p: Profile?) { if let p { cpus = p.cpus; memory = p.memory; size = p.size } }
+    static var mac: Int { Int(ProcessInfo.processInfo.physicalMemory >> 30) }
+    /// for --set
+    func changes(from was: Share) -> [String] {
+        (cpus != was.cpus ? ["cpus=\(cpus)"] : []) + (memory != was.memory ? ["memory=\(memory >> 10)"] : []) + (size != was.size ? ["disk=\(size)"] : [])
+    }
+}
+
+struct SharePickers: View {
+    @Binding var share: Share
+    let was: Share
+    var diskFixed = false
+    private var memories: [Int] {      // as tools/liberoxs allows
+        Set([1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128].filter { $0 <= Share.mac * 3 / 4 }.map { $0 << 10 } + [was.memory]).sorted()
+    }
+    private var sizes: [Int] { [was.size] + [128, 256, 512, 1024, 2000].filter { $0 > was.size } }
+    var body: some View {
+        Form {
+            Picker("Processors", selection: $share.cpus) { ForEach(1...8, id: \.self) { Text("\($0)") } }
+            Picker("Memory", selection: $share.memory) { ForEach(memories, id: \.self) { Text(memoryText($0)) } }
+            if was.size > 0 {
+                Picker("Disk", selection: $share.size) { ForEach(sizes, id: \.self) { Text(String($0) + " GB") } }.disabled(diskFixed)
+            }
         }
     }
 }
@@ -522,38 +563,22 @@ struct SettingsSheet: View {
     @ObservedObject var model: Model
     let profile: Profile
     @Environment(\.dismiss) private var dismiss
-    @State private var cpus: Int
-    @State private var memory: Int
-    @State private var size: Int
+    @State private var share: Share
     @State private var working = false
     @State private var wrong: String?
 
     init(model: Model, profile: Profile) {
         self.model = model; self.profile = profile
-        _cpus = State(initialValue: profile.cpus); _memory = State(initialValue: profile.memory); _size = State(initialValue: profile.size)
+        _share = State(initialValue: Share(profile))
     }
-    private var mac: Int { Int(ProcessInfo.processInfo.physicalMemory >> 30) }
-    private var memories: [Int] {      // as tools/liberoxs allows
-        Set([1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128].filter { $0 <= mac * 3 / 4 }.map { $0 << 10 } + [profile.memory]).sorted()
-    }
-    private var sizes: [Int] { [profile.size] + [128, 256, 512, 1024, 2000].filter { $0 > profile.size } }
     private var state: Profile.State { model.profiles.first { $0.name == profile.name }?.state ?? profile.state }
-    private var changes: [String] {
-        (cpus != profile.cpus ? ["cpus=\(cpus)"] : []) + (memory != profile.memory ? ["memory=\(memory >> 10)"] : []) + (size != profile.size ? ["disk=\(size)"] : [])
-    }
+    private var changes: [String] { share.changes(from: Share(profile)) }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Settings of “\(profile.title)”").font(.title2.bold())
-            Form {
-                Picker("Processors", selection: $cpus) { ForEach(1...8, id: \.self) { Text("\($0)") } }
-                Picker("Memory", selection: $memory) { ForEach(memories, id: \.self) { Text(memoryText($0)) } }
-                if profile.size > 0 {
-                    Picker("Disk", selection: $size) { ForEach(sizes, id: \.self) { Text(String($0) + " GB") } }.disabled(state != .stopped)
-                }
-            }
-            .disabled(working)
+            SharePickers(share: $share, was: Share(profile), diskFixed: state != .stopped).disabled(working)
             VStack(alignment: .leading, spacing: 6) {
-                Text("This Mac has \(ProcessInfo.processInfo.processorCount) processors and \(mac) GB of memory. Windows takes memory as it uses it, up to this.")
+                Text("This Mac has \(ProcessInfo.processInfo.processorCount) processors and \(Share.mac) GB of memory. Windows takes memory as it uses it, up to this.")
                 if profile.size > 0 { Text("A disk can only become larger. It takes room on the Mac only for what is on it." + (state == .running ? " Shut Windows down to change it." : "")) }
                 else { Text("This Windows is from before 24 December 2026. Its disk is small, kept in memory, and cannot grow. A new environment has 64 GB.") }
                 if state == .running { Text("Processors and memory change when Windows is next started.") }
@@ -561,7 +586,7 @@ struct SettingsSheet: View {
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let wrong { Text(wrong).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                if working { ProgressView().controlSize(.small); if size != profile.size { Text("Making the disk larger…").font(.callout) } }
+                if working { ProgressView().controlSize(.small); if share.size != profile.size { Text("Making the disk larger…").font(.callout) } }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working)
                 Button("Save", action: save).keyboardShortcut(.defaultAction).disabled(working || changes.isEmpty)
@@ -656,8 +681,8 @@ enum Script {
             case "stop": model.stop(p)
             case "stopnow": model.stop(p, now: true)
             case "update": model.update(p)
-            case "new": print("manager: new \(rest): \(await model.make(rest, from: nil) ?? "made")")
-            case "copy": print("manager: copy \(rest): \(await model.make(rest, from: p) ?? "made")")
+            case "new": print("manager: new \(rest): \(await model.make(w.count > 1 ? w[1] : "", from: nil, Array(w.dropFirst(2))) ?? "made")")
+            case "copy": print("manager: copy \(rest): \(await model.make(w.count > 1 ? w[1] : "", from: p, Array(w.dropFirst(2))) ?? "made")")
             case "remove": model.remove(p)
             case "set": print("manager: set \(rest): \(await model.set(p, Array(w.dropFirst())) ?? "done")")
             case "search": model.search = rest

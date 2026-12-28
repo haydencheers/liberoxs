@@ -94,11 +94,13 @@ tools/liberoxs --env dev --set publish=8080:80                 # for every start
 ## Processors, memory and disk
 
 ```sh
-tools/liberoxs --env dev --set cpus=4 --set memory=4 --set disk=128
+tools/liberoxs --env dev --new --set cpus=4 --set memory=4 --set disk=128     # when it is made
+tools/liberoxs --env dev --set cpus=4 --set memory=4 --set disk=128           # or later
 ```
 
 2 processors, 2 GB and 64 GB unless set. Processors (1 to 8) and memory count from the next start. The disk can
-only grow, and Windows must be shut down. All of them also work with `--env NAME`.
+only grow, and Windows must be shut down. In Liberoxs Manager they are in the
+windows for a new environment and for a copy, and later under Settings.
 
 ## Looking after the disk
 
