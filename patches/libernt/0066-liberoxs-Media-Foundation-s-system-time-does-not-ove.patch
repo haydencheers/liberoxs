@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Mon, 28 Dec 2026 16:52:28 +1100
+Subject: [PATCH] liberoxs: Media Foundation's system time does not overflow
+
+The counter times ten million is more than 64 bits hold after 10.7 hours at 24 MHz: the time was negative for half of every
+21 hours. The multiplication is in two parts now (LiberNT's test evr FilterPresenterClock).
+---
+ dll/win32/mfplat/main.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/dll/win32/mfplat/main.c b/dll/win32/mfplat/main.c
+index 3ef12ac75..38ebebb05 100644
+--- a/dll/win32/mfplat/main.c
++++ b/dll/win32/mfplat/main.c
+@@ -979,7 +979,9 @@ MFTIME WINAPI MFGetSystemTime(void)
+         QueryPerformanceFrequency(&frequency);
+     QueryPerformanceCounter(&counter);
+ 
+-    return counter.QuadPart * 10000000 / frequency.QuadPart;
++    /* liberoxs: in two parts, or it overflows after some hours (10.7 at 24 MHz) */
++    return counter.QuadPart / frequency.QuadPart * 10000000 +
++            counter.QuadPart % frequency.QuadPart * 10000000 / frequency.QuadPart;
+ }
+ 
+ static BOOL mft_is_type_info_match(struct mft_registration *mft, const GUID *category, UINT32 flags,

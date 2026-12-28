@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: liberoxs <liberoxs@localhost>
+Date: Mon, 28 Dec 2026 16:32:34 +1100
+Subject: [PATCH] liberoxs: Direct3D 10 and 11 go to DXVK where the Mac's GPU
+ can be reached
+
+dxgi/lxdxvk.c (ours, from overlay/) decides once for each program; its factories, Direct3D 11 devices and Direct3D 10
+devices are then DXVK's. Direct3D 12 says "unsupported" in such a program, as its windows need LiberNT's DXGI.
+---
+ dll/directx/wine/d3d10core/CMakeLists.txt   |  3 ++
+ dll/directx/wine/d3d10core/d3d10core_main.c | 23 ++++++++++++++
+ dll/directx/wine/d3d11/d3d11_main.c         | 12 ++++++++
+ dll/directx/wine/d3d12/d3d12_main.c         |  7 +++++
+ dll/directx/wine/dxgi/CMakeLists.txt        |  6 ++++
+ dll/directx/wine/dxgi/dxgi.spec             |  1 +
+ dll/directx/wine/dxgi/dxgi_main.c           | 34 +++++++++++++++++++++
+ 7 files changed, 86 insertions(+)
+
+diff --git a/dll/directx/wine/d3d10core/CMakeLists.txt b/dll/directx/wine/d3d10core/CMakeLists.txt
+index 282ca87fb..29316d432 100644
+--- a/dll/directx/wine/d3d10core/CMakeLists.txt
++++ b/dll/directx/wine/d3d10core/CMakeLists.txt
+@@ -11,6 +11,9 @@ add_library(d3d10core MODULE
+ 
+ set_module_type(d3d10core win32dll)
+ target_compile_definitions(d3d10core PRIVATE __WINESRC__)
++if(LIBEROXS_WRITE_WINDOW)
++    target_compile_definitions(d3d10core PRIVATE LIBEROXS_WRITE_WINDOW)
++endif()
+ target_link_libraries(d3d10core dx10guid uuid wine)
+ add_importlibs(d3d10core d3d11 dxgi msvcrt kernel32 ntdll)
+ add_dependencies(d3d10core d3d_idl_headers)
+diff --git a/dll/directx/wine/d3d10core/d3d10core_main.c b/dll/directx/wine/d3d10core/d3d10core_main.c
+index e23ab0b05..7da2c9f70 100644
+--- a/dll/directx/wine/d3d10core/d3d10core_main.c
++++ b/dll/directx/wine/d3d10core/d3d10core_main.c
+@@ -43,6 +43,29 @@ HRESULT WINAPI RosD3D10CoreCreateDevice(IDXGIAdapter *adapter, unsigned int flag
+     HRESULT (WINAPI *create_native)(IDXGIAdapter *, UINT, D3D_FEATURE_LEVEL, ID3D10Device **);
+     HMODULE d3d11 = LoadLibraryA("d3d11.dll");
+     HRESULT hr;
++#ifdef LIBEROXS_WRITE_WINDOW
++    /* liberoxs: on the Mac's GPU, if the program's DXGI is DXVK's too (dxgi/lxdxvk.c). Its Direct3D 11 devices are 10's as well */
++    HMODULE (WINAPI *find)(const WCHAR *) = (void *)GetProcAddress(GetModuleHandleW(L"dxgi.dll"), "LiberoxsDxvk");
++    HMODULE dxvk = find ? find(L"d3d11") : NULL;
++    HRESULT (WINAPI *create)(IDXGIAdapter *, UINT, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT, IUnknown **,
++            D3D_FEATURE_LEVEL *, void **) = dxvk ? (void *)GetProcAddress(dxvk, "D3D11CreateDevice") : NULL;
++    ID3D10Multithread *multithread;
++    IUnknown *both;
++
++    if (create)
++    {
++        if (FAILED(hr = create(adapter, 0, NULL, flags, &feature_level, 1, 7, &both, NULL, NULL)))
++            return hr;
++        if (SUCCEEDED(IUnknown_QueryInterface(both, &IID_ID3D10Multithread, (void **)&multithread)))
++        {
++            ID3D10Multithread_SetMultithreadProtected(multithread, !(flags & D3D10_CREATE_DEVICE_SINGLETHREADED));
++            ID3D10Multithread_Release(multithread);
++        }
++        hr = IUnknown_QueryInterface(both, &IID_ID3D10Device, (void **)device);
++        IUnknown_Release(both);
++        return hr;
++    }
++#endif
+ 
+     create_native = d3d11 ? (void *)GetProcAddress(d3d11, "RosD3D11CreateD3D10Device") : NULL;
+     hr = create_native ? create_native(adapter, flags, feature_level, device) : DXGI_ERROR_UNSUPPORTED;
+diff --git a/dll/directx/wine/d3d11/d3d11_main.c b/dll/directx/wine/d3d11/d3d11_main.c
+index 390761be9..570ff3e63 100644
+--- a/dll/directx/wine/d3d11/d3d11_main.c
++++ b/dll/directx/wine/d3d11/d3d11_main.c
+@@ -230,6 +230,18 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
+         return E_INVALIDARG;
+     }
+ #endif
++#ifdef LIBEROXS_WRITE_WINDOW
++    {
++        /* liberoxs: on the Mac's GPU, if the program's DXGI is DXVK's too (dxgi/lxdxvk.c) */
++        HMODULE (WINAPI *find)(const WCHAR *) = (void *)GetProcAddress(GetModuleHandleW(L"dxgi.dll"), "LiberoxsDxvk");
++        HMODULE dxvk = find ? find(L"d3d11") : NULL;
++        PFN_D3D11_CREATE_DEVICE create = dxvk ? (void *)GetProcAddress(dxvk, "D3D11CreateDevice") : NULL;
++
++        if (create)
++            return create(adapter, driver_type, swrast, flags, feature_levels, levels, sdk_version,
++                    device_out, obtained_feature_level, immediate_context);
++    }
++#endif
+ 
+     if (adapter)
+     {
+diff --git a/dll/directx/wine/d3d12/d3d12_main.c b/dll/directx/wine/d3d12/d3d12_main.c
+index 8e567de89..3b8cee043 100644
+--- a/dll/directx/wine/d3d12/d3d12_main.c
++++ b/dll/directx/wine/d3d12/d3d12_main.c
+@@ -106,6 +106,13 @@ d3d12_create_configured_device(IUnknown *adapter, D3D_FEATURE_LEVEL minimum_feat
+         D3D12_DRED_ENABLEMENT auto_breadcrumbs, D3D12_DRED_ENABLEMENT page_fault, UINT configuration_flags,
+         UINT factory_flags, REFIID iid, void **device)
+ {
++#ifdef LIBEROXS_WRITE_WINDOW
++    /* liberoxs: a program with DXVK's DXGI (dxgi/lxdxvk.c) could show nothing it drew; without Direct3D 12 it takes 11 */
++    HMODULE (WINAPI *find)(const WCHAR *) = (void *)GetProcAddress(GetModuleHandleW(L"dxgi.dll"), "LiberoxsDxvk");
++
++    if (find && find(L"dxgi"))
++        return DXGI_ERROR_UNSUPPORTED;
++#endif
+ #ifdef REACTOS_D3D12_NATIVE_UMD
+     BOOL driver_found = FALSE;
+     HRESULT hr = d3d12_native_create_device(adapter, minimum_feature_level, independent, factory_flags,
+diff --git a/dll/directx/wine/dxgi/CMakeLists.txt b/dll/directx/wine/dxgi/CMakeLists.txt
+index 3b16c9c0c..11f66cf4a 100644
+--- a/dll/directx/wine/dxgi/CMakeLists.txt
++++ b/dll/directx/wine/dxgi/CMakeLists.txt
+@@ -17,6 +17,12 @@ add_library(dxgi MODULE
+     ${CMAKE_CURRENT_BINARY_DIR}/dxgi.def
+     ${CMAKE_CURRENT_BINARY_DIR}/dxgi_stubs.c)
+ 
++if(LIBEROXS_WRITE_WINDOW)
++    # liberoxs: Direct3D 10 and 11 on the Mac's GPU
++    target_sources(dxgi PRIVATE lxdxvk.c)
++    set_source_files_properties(lxdxvk.c PROPERTIES COMPILE_OPTIONS "-U__WINESRC__")
++    target_compile_definitions(dxgi PRIVATE LIBEROXS_WRITE_WINDOW)
++endif()
+ set_module_type(dxgi win32dll)
+ target_compile_definitions(dxgi PRIVATE __WINESRC__ REACTOS_DXGI_D3DKMT_ADAPTER_ORDER)
+ target_include_directories(dxgi PRIVATE
+diff --git a/dll/directx/wine/dxgi/dxgi.spec b/dll/directx/wine/dxgi/dxgi.spec
+index f794fdb3b..9807c9082 100644
+--- a/dll/directx/wine/dxgi/dxgi.spec
++++ b/dll/directx/wine/dxgi/dxgi.spec
+@@ -9,3 +9,4 @@
+ @ stdcall -private RosDxgiSetOutputOwned(ptr long)
+ @ stdcall -private RosDxgiCreateNullAdapter(ptr ptr)
+ @ stdcall -private RosDxgiIsNullAdapter(ptr)
++@ stdcall -private LiberoxsDxvk(wstr)
+diff --git a/dll/directx/wine/dxgi/dxgi_main.c b/dll/directx/wine/dxgi/dxgi_main.c
+index 9818cd3a0..0e65dd107 100644
+--- a/dll/directx/wine/dxgi/dxgi_main.c
++++ b/dll/directx/wine/dxgi/dxgi_main.c
+@@ -83,8 +83,22 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
+     return TRUE;
+ }
+ 
++#ifdef LIBEROXS_WRITE_WINDOW
++/* lxdxvk.c: the program's factories may be DXVK's */
++BOOL LiberoxsFactory(const void *caller, const char *name, UINT flags, REFIID iid, void **factory, HRESULT *hr);
++#else
++HMODULE WINAPI LiberoxsDxvk(const WCHAR *name)
++{
++    return NULL;
++}
++#endif
++
+ HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)
+ {
++#ifdef LIBEROXS_WRITE_WINDOW
++    HRESULT hr;
++
++#endif
+     TRACE("flags %#x, iid %s, factory %p.\n", flags, debugstr_guid(iid), factory);
+ 
+     if (flags & DXGI_CREATE_FACTORY_DEBUG)
+@@ -94,23 +108,43 @@ HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID iid, void **factory)
+         return DXGI_ERROR_INVALID_CALL;
+     }
+ 
++#ifdef LIBEROXS_WRITE_WINDOW
++    if (LiberoxsFactory(__builtin_return_address(0), "CreateDXGIFactory2", flags, iid, factory, &hr))
++        return hr;
++#endif
+     return dxgi_factory_create(iid, factory, TRUE, flags);
+ }
+ 
+ HRESULT WINAPI CreateDXGIFactory1(REFIID iid, void **factory)
+ {
++#ifdef LIBEROXS_WRITE_WINDOW
++    HRESULT hr;
++
++#endif
+     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
+ 
+ #ifdef __LIBERNT__
+     (void)dcomp_create_device3_import;
++#endif
++#ifdef LIBEROXS_WRITE_WINDOW
++    if (LiberoxsFactory(__builtin_return_address(0), "CreateDXGIFactory1", 0, iid, factory, &hr))
++        return hr;
+ #endif
+     return dxgi_factory_create(iid, factory, TRUE, 0);
+ }
+ 
+ HRESULT WINAPI CreateDXGIFactory(REFIID iid, void **factory)
+ {
++#ifdef LIBEROXS_WRITE_WINDOW
++    HRESULT hr;
++
++#endif
+     TRACE("iid %s, factory %p.\n", debugstr_guid(iid), factory);
+ 
++#ifdef LIBEROXS_WRITE_WINDOW
++    if (LiberoxsFactory(__builtin_return_address(0), "CreateDXGIFactory", 0, iid, factory, &hr))
++        return hr;
++#endif
+     return dxgi_factory_create(iid, factory, FALSE, DXGI_FACTORY_LEGACY);
+ }
+ 

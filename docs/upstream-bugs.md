@@ -427,6 +427,23 @@ either may be ours meeting theirs. Not reported.
   twice) and `erf_special` fail. It may depend on the optimisation level, which is ours (`OPTIMIZE=5`).
   No longer needed: on `5420fca27a` both pass without our revert, which is dropped (28 Dec 2026).
 
+## LiberNT: Media Foundation's clock is negative half of the time (28 Dec 2026)
+
+`MFGetSystemTime` (`dll/win32/mfplat/main.c`) multiplies the performance counter by ten million before dividing: too much for 64 bits after 10.7 hours at the Mac's
+24 MHz, and again every 21 hours. Video that keeps time by it could stall or jump. Seen as `evr FilterPresenterClock` failing with the Mac up for three days.
+**What we do.** Patch 0066 does the sum in two parts. Not reported.
+
+## Mesa's KosmicKrisp: the last corner's colour after a geometry shader (28 Dec 2026)
+
+With "the last corner decides" (OpenGL's rule for one-coloured shapes) the driver still takes the first corner of the triangles a geometry shader makes. OpenGL's squares
+go that way with our driver, and had the wrong colour. **What we do.** `gpu/venus/venus.cmake` has Zink put the last corner first for squares. A program's own geometry
+shaders with `flat` outputs that differ by corner are still wrong; Direct3D is not concerned, its first corner decides. Not reported.
+
+## LiberNT: a compute shader of a 32-bit Intel program stops, drawn by the processor (28 Dec 2026)
+
+`tests/gpu/d3d11gpu.c` as a 32-bit program with LiberNT's software Direct3D 11 (`LIBEROXS_D3D=libernt`): everything before is right, then the compute shader's result is
+waited for without end. 64-bit Intel and Arm pass. Seen on liberoxs only; it may be LiberNT's, FEX's or ours. With the GPU (DXVK) it passes. Not reported.
+
 ## LiberNT: six tests that went back between `630b088994` and `5420fca27a` (28 Dec 2026)
 
 Seen on liberoxs, where the version before passed them; plain LiberNT was not tried. Accepted by the owner for now, not worked around, not reported. The commits are from

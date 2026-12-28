@@ -21,6 +21,11 @@ Used, not included:
 - **ICU 72.1**: the full `icu.dll` that LiberNT's build downloads (its
   `icu-payload` release) goes into the liberoxs disk image in place of
   LiberNT's small stand-in. Unicode licence, as ICU.
+- **Mesa** (MIT, mostly): the Mac's Vulkan driver, KosmicKrisp, built by
+  `tools/kosmickrisp.sh` from Mesa's source with a change of ours
+  (`gpu/kosmickrisp/`).
+- **DXVK 2.7.1** (zlib licence), as its makers built it, downloaded by
+  `tools/dxvk.sh` and put on the disk image: Direct3D 10 and 11.
 - **libslirp** (BSD-3-Clause) and **GLib**, which it needs (LGPL-2.1-or-later),
   from Homebrew, linked by the host as shared libraries: the router behind
   Windows' network adapter.

@@ -1,6 +1,6 @@
 # Drawing on the Mac's GPU
 
-Windows programs get Vulkan 1.3, OpenGL 2.1 and Direct3D 9, drawn by the Mac's GPU. Direct3D 11 and 12 are drawn by the processor. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
+Windows programs get Vulkan 1.3, OpenGL 3.3 and Direct3D 9, drawn by the Mac's GPU, and Intel programs Direct3D 10 and 11 too. Those of Arm programs, and Direct3D 12, are drawn by the processor. [V] is checked on this Mac (M4 Pro); [I] is from reading or judgement.
 
 ![A match of 0 A.D.](0ad.png)
 
@@ -15,7 +15,7 @@ program (Arm, or Intel by FEX)
     \\.\LxGpu   ntos/io/liberoxs/lxgpu.c, in Windows' kernel
       kstart    host/kgpu.c
         lxrender   one process per program: virglrenderer's Venus part, in a sandbox
-          KosmicKrisp (Vulkan on Metal; brew install mesa) -> the GPU
+          KosmicKrisp (Vulkan on Metal; tools/kosmickrisp.sh) -> the GPU
 ```
 
 Messages and pictures are in memory that the program and the renderer both have; Windows' kernel is asked only to make it, to wake the renderer and to wait.
@@ -33,16 +33,37 @@ Without the renderer, KosmicKrisp or the drivers on Windows' disk, OpenGL is dra
 A test program (`tests/gpu/d3d9.c`, shaders 2.0, a texture, 300 triangles, 640x480), pixels read back: 0 wrong; 1,344 frames/s Arm, 1,376 64-bit Intel, 1,211 32-bit Intel [V, 24 Dec 2026].
 Not tried: a game, Direct3D 8 or DirectDraw on their own. Programs are told the adapter is "Microsoft Basic Render Driver"; one that refuses software drawing could refuse it.
 
-**11 and 12** [V, 28 Dec 2026]: LiberNT's own runtime and its software drivers, for Arm and both Intel kinds. Their frames go to a compositor, which does not run here, so
-windows stayed black. Patch 0064 (`LIBEROXS_WRITE_WINDOW`) has them drawn into the window instead, by a way LiberNT has already. A Direct3D 11 test program: every pixel
-right on Arm, 64-bit and 32-bit Intel, 333 to 421 frames/s. Not done: pictures given to DirectComposition are not shown; and if the software graphics device is switched off,
-a Direct3D 12 program learns of it one frame late. Direct3D 10 on its own, games and Firefox were not tried on this version.
+**10 and 11, Intel programs** [V, 28 Dec 2026]: [DXVK](https://github.com/doitsujin/dxvk) 2.7.1, unchanged, which draws them with Vulkan. Programs need nothing beside
+them: it is on Windows' disk (`system32\dxvk`, `SysWOW64\dxvk`), and LiberNT's own `dxgi`, `d3d11` and `d3d10core` hand over to it (patch 0065 and
+`dll/directx/wine/dxgi/lxdxvk.c`). Once for each program, at its first use of DXGI, it is decided who draws. LiberNT's own software driver does when
+
+- Vulkan does not reach the Mac's GPU, or the Mac's driver is Homebrew's, which lacks what DXVK needs;
+- the program links to `d3d12.dll` (one that only looks for Direct3D 12 as it runs is told there is none, and mostly takes 11);
+- the program is an Arm one: DXVK's makers build none for Arm;
+- `LIBEROXS_D3D=libernt` is set. That is the thing to try if a program draws wrongly or fails.
+
+`tests/gpu/d3d11gpu.c` (a geometry shader, a wireframe, a compute shader, 300 triangles) and `tests/gpu/d3d10.c`, 640x480, no wrong pixels:
+
+| Frames/s | Direct3D 11 | 10 | 10.1 |
+|---|---|---|---|
+| 64-bit Intel, GPU | 1,864 | 1,964 | 2,217 |
+| 32-bit Intel, GPU | 1,395 | 1,266 | 1,320 |
+| Arm, processor | 306 | 510 | 512 |
+
+The feature level is 11_0. **No real game or program was tried yet.** The 32-bit Intel test stops at its compute shader when the processor draws, also with
+LiberNT's own alone; why is not known.
+
+**The Mac's driver** is a build of our own, `tools/kosmickrisp.sh`: Mesa's development version with merge request !44928 (transform feedback; the same as linoxs tried,
+its `docs/decisions/0014-gpu.md`), and `gpu/kosmickrisp/wireframe.patch`, ours: Metal can draw the edges of triangles, the driver did not offer it. (Corners only, Vulkan's
+third way, are drawn as edges too; Direct3D has no such thing.) `kstart` takes it when `build/kk/libvulkan_kosmickrisp.dylib` is there, else Homebrew's;
+`LIBEROXS_GPU_DRIVER=/path` chooses another. Once a Mesa release has all of it, that will do.
+
+**11 for Arm programs, and 12** [V, 28 Dec 2026]: LiberNT's own runtime and its software drivers. Their frames go to a compositor, which does not run here, so
+windows stayed black. Patch 0064 (`LIBEROXS_WRITE_WINDOW`) has them drawn into the window instead, by a way LiberNT has already. Not done: pictures given to
+DirectComposition are not shown; and if the software graphics device is switched off, a Direct3D 12 program learns of it one frame late.
 
 LiberNT also installs software Vulkan and OpenGL drivers now. Patch 0063 keeps ours in front of them, or programs would leave the GPU. The graphics comparison before and
-after the update showed no slowdown [V]. Looked at on the way to the GPU:
-
-- *DXVK* (Direct3D as Vulkan, what Linux games use): **works in a trial** (25 December 2026, below).
-- *Mesa's own driver for them on Zink* (`d3d10zink`) builds from LiberNT's sources, at most to Direct3D 10.
+after the update showed no slowdown [V].
 
 ## Waiting for ever for a picture
 
@@ -85,10 +106,10 @@ Not tried: a long match with hundreds of units, more than one player, and whethe
 
 ## Known limits
 
-- OpenGL is 2.1; `MESA_GL_VERSION_OVERRIDE=3.3` lets programs try 3.3 [I, as in linoxs].
+- OpenGL is 3.3 with our own driver, 2.1 with Homebrew's. `GL_PRIMITIVES_GENERATED` gives 0 without transform feedback running.
 - No `VK_EXT_custom_border_color`: some edges of textures may be the wrong colour. Zink says so once per program.
 - A picture is copied twice on its way to the screen.
-- No geometry shaders and no transform feedback: Apple's GPUs have none.
+- Geometry shaders and transform feedback are imitated by the driver (Apple's GPUs have none), so they cost more than elsewhere.
 - Clipping planes set without a shader (`glClipPlane`, old programs) cut nothing off. With a shader they do (`wgl_render`).
 
 ## Browsers
@@ -107,36 +128,8 @@ So only heavy 3D has much to gain. Tried [V]: `webgl.disable-angle` (WebGL by Op
 device, and the processor's OpenGL gives 0.3 frames/s; with that sandbox off (a throwaway disk) the GPU was reached and the page stopped at its start.
 It would be WebGL 1 only. Not tried: DXVK under Firefox.
 
-## Trial: Direct3D 11 through DXVK (25 December 2026)
+## How Direct3D 11 got here
 
-DXVK 2.7.1's `d3d11.dll` and `dxgi.dll` beside the test programs (64-bit and 32-bit Intel; DXVK ships none for Arm), and
-a copy of the renderer that claims what the Mac's driver does not have (`geometryShader`, `fillModeNonSolid`,
-`VK_KHR_pipeline_library`) and leaves them out again when it makes the real device.
-
-| | Feature level | Wrong pixels | Frames a second |
-|---|---|---|---|
-| 64-bit Intel | 11_0 | 0 | 2,476 |
-| 32-bit Intel | 11_0 | 0 | 2,315 |
-
-Without the claims DXVK makes no device (`80004005`). The same small scene in Direct3D 9 here: about 1,400 to 1,550.
-
-This is not something to use: a program that draws with a geometry shader or in wireframe would be told it can and then
-fail. What it would take to be real: a Mac driver with geometry shaders (Mesa's KosmicKrisp has them for 27.0, expected
-early 2027), a newer renderer protocol, and an answer for wireframe. Mesa 27.0 would also allow DXVK 3.
-
-The trial's files are not in the repository (`build/dxvk/`).
-
-### With a newer Mac driver (25 December 2026)
-
-linoxs built KosmicKrisp by hand from Mesa with merge request !44928 (transform feedback, on a tree with geometry
-shaders; how, in linoxs `docs/decisions/0014-gpu.md`). Neither is in a Mesa release yet. A copy of that build, chosen
-with `LIBEROXS_GPU_DRIVER=/path/to/libvulkan_kosmickrisp.dylib`, and the normal renderer:
-
-- OpenGL is **3.3** (compatibility profile) instead of 2.1, for Arm and both Intel kinds; OpenGL, Direct3D 9 and Vulkan
-  test programs have no wrong pixels, at about the same speed. A known gap of that driver: `GL_PRIMITIVES_GENERATED`
-  gives 0 without transform feedback running. Games and long runs were not tried.
-- DXVK needs only two claims now, `fillModeNonSolid` and `VK_KHR_pipeline_library`. Direct3D 11 with a geometry shader
-  draws correctly (2,200 to 2,500 frames a second). So of the two gaps above, only wireframe is left.
-
-liberoxs does not use or build that driver by itself.
-
+A trial on 25 December 2026 put DXVK beside a test program and claimed three things Homebrew's driver lacks: it drew, but a program using them would have failed.
+The newer driver has geometry shaders; wireframe was ours to add; the third, `VK_KHR_pipeline_library`, does nothing by itself and is now offered by the driver.
+DXVK 3 would want a newer renderer protocol.

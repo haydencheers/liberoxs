@@ -8,7 +8,7 @@ here=$PWD
 mingw=$HOME/.local/opt/rosbe/llvm-mingw/bin
 if [ ! -x build/pyenv/bin/python3 ]; then
 	python3 -m venv build/pyenv
-	build/pyenv/bin/pip install -q Mako PyYAML
+	build/pyenv/bin/pip install -q Mako PyYAML packaging
 fi
 for a in ${@:-arm64 arm64ec x86}; do
 	case $a in

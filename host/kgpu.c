@@ -503,9 +503,14 @@ uint64_t kgpu_init(uint64_t ram_end)
 	uint64_t all = 0;
 	size_t len = sizeof all;
 	if ((want && !strcmp(want, "none")) || ram_end > KGPU_PAGE || _NSGetExecutablePath(self, &n)) return 0;
-	snprintf(driver_path, sizeof driver_path, "%s", driver ? driver : "/opt/homebrew/opt/mesa/lib/libvulkan_kosmickrisp.dylib");
 	char *slash = strrchr(self, '/');
 	if (slash) *slash = 0;
+	/* the driver of our own (tools/kosmickrisp.sh), which Direct3D 10 and 11 need, or Homebrew's */
+	char real[1024];
+	snprintf(driver_path, sizeof driver_path, "%s/kk/libvulkan_kosmickrisp.dylib", self);
+	if (driver) snprintf(driver_path, sizeof driver_path, "%s", driver);
+	else if (access(driver_path, R_OK)) snprintf(driver_path, sizeof driver_path, "/opt/homebrew/opt/mesa/lib/libvulkan_kosmickrisp.dylib");
+	else if (realpath(driver_path, real)) snprintf(driver_path, sizeof driver_path, "%s", real);
 	snprintf(renderer_path, sizeof renderer_path, "%s/lxrender", self);
 	if (access(driver_path, R_OK) || access(renderer_path, X_OK)) {
 		if (want) fprintf(stderr, "liberoxs: no GPU for programs: %s is missing\n", access(driver_path, R_OK) ? driver_path : renderer_path);

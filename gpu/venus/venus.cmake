@@ -122,6 +122,15 @@ function(liberoxs_venus)
     get_target_property(_wglsources wgl SOURCES)
     list(FILTER _wglsources EXCLUDE REGEX "/stw_(pixelformat|framebuffer)\\.c$")
     set_target_properties(wgl PROPERTIES SOURCES "${_wglsources};${_formats};${_framebuffer}")
+    # OpenGL's squares, by a geometry shader where the Mac's driver has those: a square of one colour takes its last corner's,
+    # but the driver always takes the first corner of a geometry shader's triangles. So the last corner goes first.
+    # (LiberNT's test opengl32 wgl_flat_shading; a program's own geometry shaders with "flat" outputs are not helped.)
+    liberoxs_changed(_zinkcompiler src/gallium/drivers/zink/zink_compiler.c
+        "int mapping_last[] = {0, 1, 3, 1, 2, 3};" "int mapping_last[] = {3, 0, 1, 3, 1, 2};")
+    get_target_property(_zinksources zink SOURCES)
+    list(FILTER _zinksources EXCLUDE REGEX "/zink_compiler\\.c$")
+    set_target_properties(zink PROPERTIES SOURCES "${_zinksources};${_zinkcompiler}")
+    target_include_directories(zink PRIVATE "${PROJECT_SOURCE_DIR}/src/gallium/drivers/zink")
     # LiberNT's build tells only the last step about Zink; without this no window is ever a swap chain
     target_compile_definitions(wgl PRIVATE GALLIUM_ZINK VK_USE_PLATFORM_WIN32_KHR)
     target_include_directories(mesa_gallium PRIVATE "${PROJECT_SOURCE_DIR}/src/gallium/targets/wgl")

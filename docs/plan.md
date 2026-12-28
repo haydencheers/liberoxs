@@ -32,8 +32,8 @@ works in [architecture.md](architecture.md), why in [design.md](design.md).
 
 The command line, the desktop, windows as Mac windows, several
 processors, Arm and Intel programs, networking in both directions, sound both ways,
-clipboard, files, environments with a manager app, and graphics up to Direct3D 9,
-OpenGL 2.1 and Vulkan 1.3 all work. What has been checked and how:
+clipboard, files, environments with a manager app, and graphics up to Direct3D 11
+(Intel programs), OpenGL 3.3 and Vulkan 1.3 all work. What has been checked and how:
 [tests.md](tests.md), [performance.md](performance.md), [gpu.md](gpu.md),
 [README](../README.md).
 
@@ -44,11 +44,10 @@ Sizes are guesses: small is an evening, large is many.
 | What | Why it matters | Size | Needs the owner |
 |---|---|---|---|
 | Keep up with LiberNT every two weeks or so ([updating.md](updating.md)) | fixes and features from upstream; conflicts grow with the gap | small each time | yes: `--update` of the disks |
-| Direct3D 10 and 11 through DXVK, for real: the trial worked ([gpu.md](gpu.md)); works with a hand-built Mac driver, else waits for Mesa 27.0 (early 2027) | most games since about 2010 | large | yes: downloads |
-| Commands run in the Mac's current folder, with its variables | terminal integration | medium | |
+| Direct3D 10 and 11 on the GPU for Arm programs: DXVK built from its source ([gpu.md](gpu.md)) | Arm programs are few; Firefox is one | medium | yes: a download |
 
 Made a choice against, or low: speed of system calls, threads and windows (5 to 15 times behind QEMU in places); an instant terminal from a
-waiting Windows (costs memory and processor all the time); OpenGL above 2.1; screens of different sharpness.
+waiting Windows (costs memory and processor all the time); OpenGL above 3.3; screens of different sharpness.
 
 ## For the owner to try
 

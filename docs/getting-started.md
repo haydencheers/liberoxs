@@ -13,9 +13,9 @@ kernel is built for Arm64 and runs directly on the CPU).
 |---|---|
 | Mac | Apple silicon, macOS 26 |
 | Xcode command-line tools | `xcode-select --install`: the host is built with the Mac's `cc` |
-| Homebrew packages | `brew install cmake ninja bison flex python libslirp` (LiberNT's build needs newer bison and flex than macOS has; libslirp is the network's router). For graphics on the Mac's GPU also `brew install mesa`, and `tools/gpu.sh arm64 arm64ec x86` before the image is built (`gpu.md`) |
+| Homebrew packages | `brew bundle` in the liberoxs folder installs what [Brewfile](../Brewfile) lists, with what each is for. ([Homebrew](https://brew.sh) itself comes first.) |
 | RosBE | LiberNT's toolchain (Clang for Windows targets), installed in `~/.local/opt/rosbe`: see step 2 |
-| Disk | About 17 GB: LiberNT's sources (about 2 GB), the liberoxs build (12 GB), RosBE (2.3 GB) |
+| Disk | About 22 GB: LiberNT's sources (about 2 GB), the liberoxs build (12 GB), RosBE (2.3 GB), the Homebrew packages (about 4 GB), the graphics parts (about 1 GB) |
 
 Optional: PowerShell 7 for Windows on Arm64, for `--pwsh` ([using.md](using.md)).
 
@@ -53,7 +53,22 @@ build/pyenv/bin/pip install mako pyyaml packaging
 `tools/libernt-env.sh` puts RosBE, Homebrew's bison and flex, and that Python
 first on the `PATH`. Source it in every shell you build LiberNT in.
 
-## 3. Configure LiberNT for liberoxs
+## 3. Graphics on the Mac's GPU
+
+Before the image is built, as it takes these in. In the liberoxs folder:
+
+```sh
+tools/kosmickrisp.sh    # the Mac's Vulkan driver, from a Mesa not yet released: half a minute
+tools/gpu.sh            # Vulkan and OpenGL for Windows programs: some minutes
+tools/dxvk.sh           # Direct3D 10 and 11 for Intel programs: DXVK, as its makers built it
+```
+
+They download, and check: Mesa's source (57 MB, gitlab.freedesktop.org), DXVK 2.7.1 (10 MB, github.com) and some Python packages
+(meson, mako, pyyaml, packaging, from PyPI; they stay in `build/`). All three can be left out: Windows then draws with the
+processor. Without the first, `brew install mesa` gives OpenGL 2.1 and Direct3D 9 on the GPU, no Direct3D 10 and 11.
+More: [gpu.md](gpu.md).
+
+## 4. Configure LiberNT for liberoxs
 
 ```sh
 . tools/libernt-env.sh
@@ -69,7 +84,7 @@ drawing. The two together build in their own folder,
 the sources LiberNT's build needs (`feeds.conf`); add `--no-feeds-update` on
 later runs to skip that.
 
-## 4. Build the kernel and the disk image
+## 5. Build the kernel and the disk image
 
 ```sh
 cd output-Clang-arm64-debug-liberoxs-O2
@@ -87,7 +102,7 @@ disk, `ninja liberntimg`, then one of:
 
 More about environments and disks: [using.md](using.md), "Looking after the disk".
 
-## 5. Run it
+## 6. Run it
 
 From the liberoxs folder:
 

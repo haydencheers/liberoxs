@@ -60,8 +60,8 @@ system drive](docs/first-desktop.png)
   written in place.
 - PowerShell 7 and .NET run (`--pwsh`), typed into in your terminal, line
   editor included. PowerShell is downloaded separately.
-- Graphics on the Mac's GPU: Vulkan, OpenGL 2.1 and Direct3D 9, for Arm and Intel
-  programs. The game 0 A.D. plays ([docs/gpu.md](docs/gpu.md)).
+- Graphics on the Mac's GPU: Vulkan, OpenGL 3.3 and Direct3D 9, for Arm and Intel
+  programs, and Direct3D 10 and 11 for Intel ones. The game 0 A.D. plays ([docs/gpu.md](docs/gpu.md)).
 - Networking: Windows is a computer behind a router (libslirp), reaching
   the internet through the Mac's own connections, so the Mac's VPN and DNS
   apply. `ping`, DNS, and HTTP and HTTPS from PowerShell work. Downloads run at
@@ -83,7 +83,7 @@ system drive](docs/first-desktop.png)
 
 ## What doesn't (yet)
 
-- Direct3D 10, 11 and 12 on the GPU (11 and 12 are drawn by the processor, slowly); OpenGL beyond 2.1.
+- Direct3D 10 and 11 on the GPU for Arm programs (Intel ones have it), and Direct3D 12: the processor draws, slowly.
 - Intel programs run (Python 3.15, Java 21, the Go compiler, the game 0 A.D.),
   but no real 32-bit x86 software has been tried.
 - Without a desktop, terminals and `--window` run as Windows' user, but as SYSTEM when that user has a password
