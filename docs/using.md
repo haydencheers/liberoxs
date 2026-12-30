@@ -82,6 +82,10 @@ many pixels as before). Quit closes the program's windows as their close buttons
 
 A program in Windows that can reach `M:` can change or delete what is there. Share only what it should reach.
 
+Windows' kernel runs in macOS' sandbox: even a program that breaks into it reaches only its own disk, the shared
+folder, what you drop or paste, and the network ([architecture.md](architecture.md), "The sandbox"). That is one more
+wall, not a promise: do not run programs you believe to be harmful.
+
 ## Network
 
 Windows reaches the internet through the Mac's connections (VPN and DNS included), as a computer behind a router.
@@ -165,6 +169,7 @@ For tests and debugging:
 |---|---|
 | `LIBEROXS_GUI=headless` | Windows' screen with no Mac window |
 | `LIBEROXS_SCRIPT="wait 30; click X Y; shot NAME"` | Drives mouse and keyboard; `shot` saves `build/NAME.bmp` |
+| `LIBEROXS_SANDBOX=0` | Windows' kernel without macOS' sandbox, to find out whether it is to blame |
 | `LIBEROXS_TYPE=text`, `LIBEROXS_TYPE_AFTER=seconds` | Types into the window |
 
 How to run the tests: [tests.md](tests.md).

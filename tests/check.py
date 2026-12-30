@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Is this build of liberoxs sound? Everything on copies of disks made from the built image.
 
-  check.py quick   about 10 minutes: starts, terminals, log on, files, Intel programs, graphics
+  check.py quick   about 10 minutes: the sandbox, starts, terminals, log on, files, Intel programs, graphics
   check.py full    quick, then LiberNT's own tests against the baseline (about an hour more),
                    then 20 minutes of the long run (soak/soak.py)
 
@@ -57,6 +57,7 @@ def graphics():
 if len(sys.argv) != 2 or sys.argv[1] not in ('quick', 'full'):
     sys.exit(__doc__)
 disk = libernt.base()
+step('sandbox', ['python3', 'tests/sandbox.py'])
 step('starts', ['python3', 'tests/starts.py', '36', disk])
 step('terminals', ['python3', 'tests/terms.py', disk])
 step('terminals-desk', ['python3', 'tests/terms.py', disk, 'desktop'])

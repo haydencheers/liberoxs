@@ -40,6 +40,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include "kcpu.h"
+#include "kgrant.h"
 #include "kmem.h"
 #include "kshare.h"
 
@@ -441,21 +442,6 @@ static void do_rw(struct lxreq *r, int write)
 	r->status = ST_SUCCESS;
 }
 
-/* a folder too large to give for one file in it */
-static int wide(const char *folder)
-{
-	static const char *const in_home[] = { "", "/Desktop", "/Documents", "/Downloads", "/Library" };
-	static const char *const system[] = { "/", "/Applications", "/Library", "/System", "/Users", "/Volumes", "/private", "/private/tmp", "/private/var", "/opt", "/usr" };
-	const char *home = getenv("HOME");
-	char p[PATH_MAX];
-	for (unsigned i = 0; home && i < sizeof in_home / sizeof *in_home; i++) {
-		snprintf(p, sizeof p, "%s%s", home, in_home[i]);
-		if (!strcasecmp(folder, p)) return 1;
-	}
-	for (unsigned i = 0; i < sizeof system / sizeof *system; i++) if (!strcasecmp(folder, system[i])) return 1;
-	return !strchr(folder + 1, '/');	/* a folder right at the top */
-}
-
 static size_t windows_path(const char *top, const char *rest, uint16_t *w, size_t room)
 {
 	char p[PATH_MAX + 32];
@@ -472,14 +458,11 @@ size_t kshare_path(const char *mac, uint16_t *w, size_t room)
 	static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
 	char real[PATH_MAX], folder[PATH_MAX], name[300], p[PATH_MAX + 300];
 	size_t got = 0;
+	int narrow;	/* that one, not all beside it */
 	if (!root_len || !scratch[0] || !realpath(mac, real)) return 0;
 	if (inside(real, root)) return windows_path("", real + root_len, w, room);
+	if (!kgrant_what(mac, real, folder, &narrow)) return 0;
 	char *slash = strrchr(real, '/');
-	if (!slash || !slash[1]) return 0;
-	struct stat st;
-	int dir = !stat(real, &st) && S_ISDIR(st.st_mode);
-	snprintf(folder, sizeof folder, "%.*s", slash == real ? 1 : (int)(slash - real), real);
-	int narrow = dir || wide(folder);	/* a folder: that one, not all beside it */
 	kcpu_devices(1);	/* not while Windows is in kshare_call */
 	pthread_mutex_lock(&one);
 	int i = 0;
@@ -510,6 +493,12 @@ size_t kshare_path(const char *mac, uint16_t *w, size_t room)
 	pthread_mutex_unlock(&one);
 	kcpu_devices(0);
 	return got;
+}
+
+const char *kshare_folder(int i)
+{
+	const char *all[] = { root, scratch, copied };
+	return i < 3 && all[i][0] ? all[i] : NULL;
 }
 
 int kshare_letter(void) { return copied[0] ? letter : 0; }

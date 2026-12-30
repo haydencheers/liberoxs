@@ -42,6 +42,7 @@
 
 #include "kagent.h"
 #include "kcon.h"
+#include "kgrant.h"
 #include "kmem.h"
 #include "kscreen.h"
 #include "kshare.h"
@@ -49,7 +50,7 @@
 
 enum { T_HELLO = 1, T_KEYS, T_SIZE, T_EOF,		/* to Windows */
 	T_OUTPUT = 16, T_EXIT, T_SAY, T_READY, T_ERROR };	/* from it */
-struct hello { uint32_t version, window; uint16_t columns, rows; uint32_t who, streams; };	/* then the command and the folder to share, each with a 0 */
+struct hello { uint32_t version, window; uint16_t columns, rows; uint32_t who, streams; };	/* then the command, the folder to share and the right to it (kgrant.h), each with a 0 */
 #define VERSION 3
 static uint32_t who(void)	/* LIBEROXS_USER, tools/liberoxs --system and --login */
 {
@@ -137,6 +138,12 @@ static int address(const char *disk, struct sockaddr_un *a)
 	return snprintf(a->sun_path, sizeof a->sun_path, "%sliberoxs-%x-%llx", dir, (unsigned)st.st_dev, (unsigned long long)st.st_ino) < (int)sizeof a->sun_path;
 }
 
+int kterm_place(const char *disk, char *path, size_t room)
+{
+	struct sockaddr_un a;
+	return address(disk, &a) && snprintf(path, room, "%s", a.sun_path) < (int)room;
+}
+
 /* ---- in the kstart that is Windows ---- */
 
 /* input that is not typed, a pipe or a file: its line ends become the Enter key */
@@ -189,6 +196,8 @@ static void *serve_one(void *arg)
 	if (h.version != VERSION) { say(fd, "the running Windows was started by another version of liberoxs; close it first"); goto end; }
 	char *command = (char *)b + sizeof h, *share = command + strlen(command) + 1;
 	if (share < (char *)b + n && *share) {
+		char *right = share + strlen(share) + 1;	/* to that folder: we are in a sandbox, the other terminal is not */
+		if (right < (char *)b + n && *right == KGRANT_MARK) sandbox_extension_consume(right + 1);
 		uint16_t w[1024];
 		char text[1100] = "that folder is ";
 		size_t at = strlen(text), len = kshare_path(share, w, 1000);
@@ -499,11 +508,14 @@ int kterm_join(const char *disk)
 	if ((streams & 2) && !fstat(1, &os) && !fstat(2, &es) && (os.st_dev != es.st_dev || os.st_ino != es.st_ino)) streams |= 4;
 	struct hello h = { VERSION, (uint32_t)window, ws.ws_col, ws.ws_row, who(), (uint32_t)streams };
 	size_t rl = strlen(run) + 1, sl = strlen(share) + 1;
-	if (sizeof h + rl + sl > RING) { fprintf(stderr, "liberoxs: the command is too long\n"); return 1; }
+	char *right = *share ? kgrant_right(share) : NULL;
+	size_t gl = right ? strlen(right) + 2 : 0;
+	if (sizeof h + rl + sl + gl > RING) { fprintf(stderr, "liberoxs: the command is too long\n"); return 1; }
 	memcpy(b, &h, sizeof h);
 	memcpy(b + sizeof h, run, rl);
 	memcpy(b + sizeof h + rl, share, sl);
-	if (!send_frame(s, T_HELLO, b, (uint32_t)(sizeof h + rl + sl))) return -1;
+	if (gl) { b[sizeof h + rl + sl] = KGRANT_MARK; memcpy(b + sizeof h + rl + sl + 1, right, gl - 1); }
+	if (!send_frame(s, T_HELLO, b, (uint32_t)(sizeof h + rl + sl + gl))) return -1;
 	if (out && !window) fprintf(stderr, "liberoxs: joining the Windows that is running\r\n");
 	if (tty && !tcgetattr(0, &before)) {
 		struct termios t = before;

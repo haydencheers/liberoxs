@@ -11,18 +11,17 @@
  * sound is ready in the shared ring and runs up to 0.5% faster or slower to
  * keep it at KSOUND_AHEAD.
  */
+#include "ksandbox.h"
 #include "ksound.h"
 #include "kirq.h"
 #include "kmem.h"
 #include <fcntl.h>
-#include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,8 +85,7 @@ static void start_helper(void)	/* under the lock */
 	static int tried;
 	if (tried) return;
 	tried = 1;
-	char name[64], self[1024], path[1100], a1[16];
-	uint32_t n = sizeof self;
+	char name[64];
 	snprintf(name, sizeof name, "/liberoxs-sound-%d", (int)getpid());
 	int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600), p[2];
 	if (fd < 0) { perror("sound: shared memory"); return; }
@@ -96,24 +94,10 @@ static void start_helper(void)	/* under the lock */
 	if (m == MAP_FAILED || pipe(p)) { perror("sound: shared memory"); close(fd); return; }
 	fcntl(p[1], F_SETFD, FD_CLOEXEC);
 	fcntl(p[1], F_SETFL, O_NONBLOCK);
-	if (_NSGetExecutablePath(self, &n)) return;
-	char *slash = strrchr(self, '/');
-	if (slash) *slash = 0;
-	snprintf(path, sizeof path, "%s/lxsound", self);
-	snprintf(a1, sizeof a1, "%d", fd);
-	fcntl(fd, F_SETFD, 0);
-	posix_spawn_file_actions_t fa;
-	posix_spawn_file_actions_init(&fa);
-	posix_spawn_file_actions_adddup2(&fa, p[0], 0);
-	posix_spawn_file_actions_addclose(&fa, p[0]);
-	char *argv[] = { path, a1, NULL };
-	extern char **environ;
-	pid_t pid;
-	int e = posix_spawn(&pid, path, &fa, NULL, argv, environ);
-	posix_spawn_file_actions_destroy(&fa);
+	int e = khelper_run(KHELP_SOUND, (int[]){ fd, p[0] }, 2, 0, 0);
 	close(p[0]);
 	close(fd);
-	if (e) { fprintf(stderr, "sound: %s: %s\n", path, strerror(e)); close(p[1]); return; }
+	if (e) { fprintf(stderr, "sound: lxsound: %s\n", strerror(e)); close(p[1]); return; }
 	signal(SIGPIPE, SIG_IGN);
 	helper = p[1];
 	ring = m;

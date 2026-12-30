@@ -18,19 +18,18 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <dispatch/dispatch.h>
-#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <signal.h>
-#include <spawn.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #include "kagent.h"
 #include "kmem.h"
 #include "kuser.h"
 #include <sys/time.h>
 #include "kscreen.h"
+#include "kgrant.h"
+#include "ksandbox.h"
 #include "kshare.h"
 
 static const uint8_t *screen;
@@ -323,13 +322,14 @@ static void ask_size(uint32_t w, uint32_t h)
 	to_windows(AGENT_SCREEN, size, sizeof size);
 }
 
-/* files of the Mac, for Windows: kshare.c gives each a path there */
+/* files of the Mac, for Windows: kshare.c gives each a path there. The rights to them come first (kgrant.h) */
 static void paths_to_windows(uint32_t type, const char *p, size_t bytes)
 {
 	size_t room = 8192, have = 0;
 	uint16_t *w = malloc(room * 2);
 	for (const char *end = p + bytes; w && p < end; p += strlen(p) + 1) {
 		if (have + 2048 > room) { uint16_t *more = realloc(w, (room *= 2) * 2); if (!more) break; w = more; }
+		if (*p == KGRANT_MARK) { sandbox_extension_consume(p + 1); continue; }
 		size_t n = kshare_path(p, w + have, 2047);
 		if (!n) continue;
 		w[have + n] = 0;
@@ -651,43 +651,19 @@ static void *watcher(void *arg)
 	return NULL;
 }
 
-extern char **environ;
-
-/* the viewer lies beside this program */
-static int viewer_path(char *viewer, size_t room)
-{
-	char self[1024];
-	uint32_t n = sizeof self;
-	if (_NSGetExecutablePath(self, &n)) { fprintf(stderr, "kstart: cannot find lxview\n"); return 0; }
-	char *slash = strrchr(self, '/');
-	if (slash) *slash = 0;
-	/* in an app of its own, for the Dock's name and icon (tools/viewer.sh) */
-	snprintf(viewer, room, "%s/liberoxs.app/Contents/MacOS/liberoxs", self);
-	if (access(viewer, X_OK)) snprintf(viewer, room, "%s/lxview", self);
-	return 1;
-}
-
 /* "lxview size" (or "size full"): the room on the Mac's screen, in points, , its pixels in a point, the largest screen's size and that of all of them together in points */
 static int mac_room(uint32_t *w, uint32_t *h, uint32_t *d, uint32_t *mw, uint32_t *mh, uint32_t *aw, uint32_t *ah)
 {
-	char viewer[1100], line[96] = "";
+	char line[96] = "";
 	int p[2];
-	pid_t pid;
-	if (!viewer_path(viewer, sizeof viewer) || pipe(p)) return 0;
-	char *argv[] = { viewer, "size", full ? "full" : apart ? "windows" : NULL, NULL };
-	posix_spawn_file_actions_t fa;
-	posix_spawn_file_actions_init(&fa);
-	posix_spawn_file_actions_adddup2(&fa, p[1], 1);
-	posix_spawn_file_actions_addclose(&fa, p[0]);
-	posix_spawn_file_actions_addclose(&fa, p[1]);
-	int bad = posix_spawn(&pid, viewer, &fa, NULL, argv, environ);
-	posix_spawn_file_actions_destroy(&fa);
+	if (pipe(p)) return 0;
+	fcntl(p[0], F_SETFD, FD_CLOEXEC);
+	int bad = khelper_run(KHELP_ROOM, &p[1], 1, full ? 1 : apart ? 2 : 0, 0);
 	close(p[1]);
 	size_t have = 0;
 	ssize_t got;
 	while (!bad && have < sizeof line - 1 && (got = read(p[0], line + have, sizeof line - 1 - have)) > 0) have += got;
 	close(p[0]);
-	if (!bad) waitpid(pid, NULL, 0);
 	return sscanf(line, "%u %u %u %u %u %u %u", w, h, d, mw, mh, aw, ah) == 7;
 }
 
@@ -756,7 +732,7 @@ static void start_window(void)
 {
 	place_pictures();
 	size_t bytes = apart ? pictures_at + PICTURES * picture_bytes : screen_bytes + HEADER;
-	char name[64], viewer[1100], a1[16], a2[24], a3[16], a4[16];
+	char name[64];
 	snprintf(name, sizeof name, "/liberoxs-screen-%d", (int)getpid());
 	int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
 	if (fd < 0) { perror("kstart: screen memory"); return; }
@@ -769,11 +745,6 @@ static void start_window(void)
 	}
 	int sv[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) { perror("kstart: socketpair"); return; }
-	if (!viewer_path(viewer, sizeof viewer)) return;
-	snprintf(a1, sizeof a1, "%d", fd);
-	snprintf(a2, sizeof a2, "%zu", bytes);
-	snprintf(a3, sizeof a3, "%d", sv[1]);
-	snprintf(a4, sizeof a4, "%u", density);
 	((uint32_t *)(void *)shared)[1] = screen_w;
 	((uint32_t *)(void *)shared)[2] = screen_h;
 	if (apart) {	/* where the windows' pixels are: lxview.m, picture_of */
@@ -782,12 +753,10 @@ static void start_window(void)
 		((uint32_t *)(void *)shared)[5] = (uint32_t)(picture_bytes >> 16);
 		((uint32_t *)(void *)shared)[6] = PICTURE_HEAD;
 	}
-	fcntl(fd, F_SETFD, 0);	/* both kept across the launch (shm_open sets close-on-exec) */
-	fcntl(sv[1], F_SETFD, 0);
 	fcntl(sv[0], F_SETFD, FD_CLOEXEC);
-	char *argv[] = { viewer, a1, a2, a3, a4, full ? "full" : apart ? "windows" : NULL, NULL };
-	pid_t pid;
-	if (posix_spawn(&pid, viewer, NULL, NULL, argv, environ)) { perror(viewer); return; }
+	int e = khelper_run(KHELP_WINDOW, (int[]){ fd, sv[1] }, 2, (full ? 1 : apart ? 2 : 0) | density << 16, bytes);
+	if (e) { fprintf(stderr, "liberoxs: the window: %s\n", strerror(e)); return; }
+	close(fd);
 	close(sv[1]);
 	sock = sv[0];
 	signal(SIGPIPE, SIG_IGN);

@@ -154,6 +154,11 @@ VPN and DNS still apply. Using the Mac's sockets directly would be closer to the
 Windows' kernel. `lxview`, `lxsound` and `lxrender` talk to it through shared memory and sockets; a failure or a
 hang in one does not take Windows with it. `lxrender` is also sandboxed, one for each program.
 
+**The kernel's process is sandboxed too** (31 December 2026), so that a hole in LiberNT is not a hole in the Mac. It
+then cannot start those programs itself; a small helper outside does, and takes only numbers and open descriptors
+from it ([architecture.md](architecture.md), "The sandbox"). Starting the window first and the sandbox after was
+turned down: sound and renderers start when a program wants them, and the disk is read before the window opens.
+
 ### 14. A helper inside Windows does what only Windows can
 
 **Why.** The clipboard, the screen's size, opening a file and listing windows are ordinary Windows calls.

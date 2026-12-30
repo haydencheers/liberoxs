@@ -18,14 +18,13 @@
 #include "kgpu.h"
 #include "kirq.h"
 #include "kmem.h"
+#include "ksandbox.h"
 #include "../gpu/renderer/gpu.h"
 #include "../overlay/libernt/sdk/include/libernt/lxgpu.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +34,6 @@
 #include <unistd.h>
 
 #define PAGE 16384ull
-extern char **environ;
 
 static int memory_fd = -1, usage_fd = -1;
 static uint8_t *window;
@@ -180,14 +178,7 @@ static int queue(struct context *c, struct msg m, const void *p)
 /* a new renderer's socket, or -1; it says R_HELLO when it can draw */
 static int spawn(void)
 {
-	int s[2], fd = -1;
-	char lim[32];
-	pid_t pid;
-	posix_spawn_file_actions_t f;
-	posix_spawnattr_t a;
-	sigset_t all, none;
-	snprintf(lim, sizeof lim, "%llu", (unsigned long long)limit);
-	char *argv[] = { renderer_path, driver_path, lim, NULL };
+	int s[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, s)) return -1;
 	for (int i = 0; i < 2; i++) {
 		fcntl(s[i], F_SETFD, FD_CLOEXEC);
@@ -195,34 +186,12 @@ static int spawn(void)
 		setsockopt(s[i], SOL_SOCKET, SO_RCVBUF, &(int){ 1 << 20 }, sizeof(int));
 	}
 	setsockopt(s[0], SOL_SOCKET, SO_NOSIGPIPE, &(int){ 1 }, sizeof(int));
-	posix_spawn_file_actions_init(&f);
-	posix_spawn_file_actions_addopen(&f, 0, "/dev/null", O_RDONLY, 0);
-	posix_spawn_file_actions_adddup2(&f, 2, 1);
-	posix_spawn_file_actions_addinherit_np(&f, 2);
-	/* over 3, 4, 5, which may be the sources: by way of higher ones */
-	posix_spawn_file_actions_adddup2(&f, s[1], 213);
-	posix_spawn_file_actions_adddup2(&f, memory_fd, 214);
-	posix_spawn_file_actions_adddup2(&f, usage_fd, 215);
-	posix_spawn_file_actions_adddup2(&f, 213, FD_DEVICE);
-	posix_spawn_file_actions_adddup2(&f, 214, FD_MEMORY);
-	posix_spawn_file_actions_adddup2(&f, 215, FD_USAGE);
-	for (int i = 213; i < 216; i++) posix_spawn_file_actions_addclose(&f, i);
-	posix_spawnattr_init(&a);
-	posix_spawnattr_setflags(&a, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
-	sigfillset(&all);
-	sigemptyset(&none);
-	posix_spawnattr_setsigdefault(&a, &all);
-	posix_spawnattr_setsigmask(&a, &none);
-	int e = posix_spawn(&pid, renderer_path, &f, &a, argv, environ);
-	if (e) {
-		fprintf(stderr, "liberoxs: %s: %s\n", renderer_path, strerror(e));
-		close(s[0]);
-	} else
-		fd = s[0];
-	posix_spawn_file_actions_destroy(&f);
-	posix_spawnattr_destroy(&a);
+	int e = khelper_run(KHELP_RENDERER, (int[]){ s[1], memory_fd, usage_fd }, 3, 0, limit);
 	close(s[1]);
-	return fd;
+	if (!e) return s[0];
+	fprintf(stderr, "liberoxs: %s: %s\n", renderer_path, strerror(e));
+	close(s[0]);
+	return -1;
 }
 
 /* It takes a tenth of a second until a renderer can draw, most of it Metal's, so once
@@ -495,27 +464,34 @@ static int shared(uint64_t size, const char *what)
 	return fd;
 }
 
+int kgpu_find(const char **renderer, const char **driver)
+{
+	static int found = -1;
+	const char *want = getenv("LIBEROXS_GPU"), *own = getenv("LIBEROXS_GPU_DRIVER");
+	char real[1024], beside[1100];
+	if (found < 0) {
+		found = 0;
+		if (want && !strcmp(want, "none")) return 0;
+		/* the driver of our own (tools/kosmickrisp.sh), which Direct3D 10 and 11 need, or Homebrew's */
+		if (own) snprintf(driver_path, sizeof driver_path, "%s", own);
+		else if (khelper_beside("kk/libvulkan_kosmickrisp.dylib", R_OK, beside, sizeof beside) && realpath(beside, real)) snprintf(driver_path, sizeof driver_path, "%s", real);
+		else snprintf(driver_path, sizeof driver_path, "/opt/homebrew/opt/mesa/lib/libvulkan_kosmickrisp.dylib");
+		found = khelper_beside("lxrender", X_OK, renderer_path, sizeof renderer_path);
+		if (access(driver_path, R_OK) || !found) {
+			if (want) fprintf(stderr, "liberoxs: no GPU for programs: %s is missing\n", found ? driver_path : renderer_path);
+			found = 0;
+		}
+	}
+	if (renderer) *renderer = renderer_path;
+	if (driver) *driver = driver_path;
+	return found;
+}
+
 uint64_t kgpu_init(uint64_t ram_end)
 {
-	const char *want = getenv("LIBEROXS_GPU"), *driver = getenv("LIBEROXS_GPU_DRIVER");
-	char self[1024];
-	uint32_t n = sizeof self;
 	uint64_t all = 0;
 	size_t len = sizeof all;
-	if ((want && !strcmp(want, "none")) || ram_end > KGPU_PAGE || _NSGetExecutablePath(self, &n)) return 0;
-	char *slash = strrchr(self, '/');
-	if (slash) *slash = 0;
-	/* the driver of our own (tools/kosmickrisp.sh), which Direct3D 10 and 11 need, or Homebrew's */
-	char real[1024];
-	snprintf(driver_path, sizeof driver_path, "%s/kk/libvulkan_kosmickrisp.dylib", self);
-	if (driver) snprintf(driver_path, sizeof driver_path, "%s", driver);
-	else if (access(driver_path, R_OK)) snprintf(driver_path, sizeof driver_path, "/opt/homebrew/opt/mesa/lib/libvulkan_kosmickrisp.dylib");
-	else if (realpath(driver_path, real)) snprintf(driver_path, sizeof driver_path, "%s", real);
-	snprintf(renderer_path, sizeof renderer_path, "%s/lxrender", self);
-	if (access(driver_path, R_OK) || access(renderer_path, X_OK)) {
-		if (want) fprintf(stderr, "liberoxs: no GPU for programs: %s is missing\n", access(driver_path, R_OK) ? driver_path : renderer_path);
-		return 0;
-	}
+	if (ram_end > KGPU_PAGE || !kgpu_find(NULL, NULL)) return 0;
 	sysctlbyname("hw.memsize", &all, &len, NULL, 0);
 	/* a quarter of the Mac's memory, in a window twice as large, so that there is always a piece in one */
 	uint64_t size = all / 2 / PAGE * PAGE;

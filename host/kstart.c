@@ -18,6 +18,7 @@
 #include "kgpu.h"
 #include "kdisk.h"
 #include "kntfs.h"
+#include "ksandbox.h"
 #include "kscreen.h"
 #include <sys/time.h>
 #include <time.h>
@@ -941,6 +942,7 @@ static void reserve_images(char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "helper")) return khelper_main();	/* ksandbox.c */
 	const char *own = getenv("LIBEROXS_DISK"), *kept = getenv("LIBEROXS_DISK_KEEP");
 	if (own && kept && atoi(kept) && !getenv("LIBEROXS_NOJOIN")) {	/* that Windows is running already? */
 		int code = kterm_join(own);
@@ -949,6 +951,7 @@ int main(int argc, char **argv)
 	reserve_images(argv);
 	if (argc < 3) { fprintf(stderr, "usage: kstart ntoskrnl.exe ntoskrnl.syms [step]\n"); return 2; }
 	setvbuf(stdout, NULL, _IONBF, 0);
+	if (!khelper_start()) return 1;	/* outside the sandbox: starts the window, the sound, the renderers */
 	if ((times = getenv("LIBEROXS_TIMES") != NULL)) { kuser_on_program = on_program; ktrap_slow_ms = atoi(getenv("LIBEROXS_TIMES")) > 1 ? atoi(getenv("LIBEROXS_TIMES")) : 0; kstart_time("the host"); }
 	if (getenv("LIBEROXS_WAKES")) {
 		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(wakes_freq));
@@ -1022,6 +1025,7 @@ int main(int argc, char **argv)
 	uint64_t disk_off = 0, disk_len = 0, disk_page = 0;	/* its first page in RAM */
 	uint8_t *disk_hive = NULL;	/* the SYSTEM hive on it */
 	uint64_t disk_hive_len = 0, disk_bytes = 0;
+	int copy_fd = -1, copy_errno = 0;	/* a disk whose changes are dropped */
 	int real_disk = 0, has_agent = 0;	/* has_agent: lxagent.exe is on it (not on one from before 24 December 2026) */
 	/* one Windows for a disk: two would destroy it */
 	if (kterm_claim >= 0) close(kterm_claim);
@@ -1036,7 +1040,8 @@ int main(int argc, char **argv)
 		if (keep) {	/* for tools/liberoxs --envs and --stop: who runs it, and how */
 			char mode[1100];
 			snprintf(mode, sizeof mode, "%s.mode", disk);
-			FILE *f = fopen(mode, "w");
+			int m = open(mode, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+			FILE *f = m < 0 ? NULL : fdopen(m, "w");
 			const char *run = getenv("LIBEROXS_RUN"), *apps = getenv("LIBEROXS_WINDOWS");
 			if (f) {
 				if (getenv("LIBEROXS_GUI")) signal(SIGUSR1, SIG_IGN);	/* until kscreen_init */
@@ -1044,6 +1049,13 @@ int main(int argc, char **argv)
 				fclose(f);
 			}
 		}
+		if (!keep) { copy_fd = throwaway(disk); copy_errno = errno; }
+	}
+	/* What is on the disk is Windows' programs' doing. From before it is read this process has only what it needs */
+	kgpu_find(NULL, NULL);
+	const char *why = ksandbox_enter(outdir, argv[2], disk, keep);
+	if (why) { fprintf(stderr, "liberoxs: the sandbox: %s\n", why); return 1; }
+	if (disk_fd >= 0) {
 		struct stat st;
 		fstat(disk_fd, &st);
 		disk_bytes = st.st_size;
@@ -1071,7 +1083,7 @@ int main(int argc, char **argv)
 	if (real_disk) {
 		if (!keep) {
 			close(disk_fd);
-			if ((disk_fd = throwaway(disk)) < 0) { perror(disk); return 1; }
+			if ((disk_fd = copy_fd) < 0) { errno = copy_errno; perror(disk); return 1; }
 		}
 		uint32_t mbr[128];
 		if (pread(disk_fd, mbr, 512, 0) != 512) { perror(disk); return 1; }

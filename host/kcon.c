@@ -62,7 +62,7 @@ void kcon_log(int terminal)
 	/* LIBEROXS_QUIET (tools/liberoxs): in a pipe too, the host's messages are not the program's */
 	if (!isatty(terminal) && !getenv("LIBEROXS_QUIET")) return;
 	const char *log = getenv("LIBEROXS_HOSTLOG") ? getenv("LIBEROXS_HOSTLOG") : "build/liberoxs.log";
-	int lf = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	int lf = open(log, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
 	if (lf < 0) return;
 	if (isatty(terminal)) dprintf(terminal, "liberoxs: starting Windows; the host's messages go to %s\r\n", log);
 	dup2(lf, 2);

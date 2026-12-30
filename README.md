@@ -79,6 +79,8 @@ system drive](docs/first-desktop.png)
 - Microphone: Windows programs record from the Mac's current input. It is open
   only while a program records, and macOS asks you first. Tried with a test tone
   in place of the microphone; not yet with a real one.
+- Windows' kernel runs in macOS' sandbox: a program that breaks out of Windows still cannot read your other files or
+  start programs on the Mac ([docs/architecture.md](docs/architecture.md)). One more wall, not a promise.
 - Windows' clock and time zone are the Mac's, also after the Mac has slept.
 - Of the 330 `kernel32_apitest` tests that report a result, 321 pass with no
   failures. What else was run, and what still fails, is in [docs/tests.md](docs/tests.md).

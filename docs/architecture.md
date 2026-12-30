@@ -16,6 +16,8 @@ how to use it.
  └───────┬──────────────┬───────────────┘          └──────────────────────────────┘
       lxview         lxsound, lxrender
    (the window)     (sound, the GPU)
+
+kstart is in macOS' sandbox. A helper outside it, lxhelper, starts the three below it.
 ```
 
 ## The processes
@@ -23,7 +25,8 @@ how to use it.
 | Program | What it is |
 |---|---|
 | `build/kstart` (`host/*.c`) | The kernel's machine: it loads the kernel and boot drivers, gives them memory, a timer, interrupts and devices, and runs Windows programs in the VM. One process holds all of Windows. |
-| `build/liberoxs.app` (`host/lxview.m`, called `lxview` below) | A small Mac app: the window that shows Windows' screen and sends it the keyboard and mouse, with the Mac's side of the clipboard, dropped files and the pointer. `kstart` starts it when there is a window. |
+| `lxhelper` (`host/ksandbox.c`) | `kstart` a second time, small and outside the sandbox: starts the window, the sound and the renderers when `kstart` asks. |
+| `build/liberoxs.app` (`host/lxview.m`, called `lxview` below) | A small Mac app: the window that shows Windows' screen and sends it the keyboard and mouse, with the Mac's side of the clipboard, dropped files and the pointer. |
 | `build/lxsound` (`host/lxsound.c`) | Plays Windows' sound and records the microphone. |
 | `build/lxrender` | Draws on the GPU for one program ([gpu.md](gpu.md)). |
 | `build/Liberoxs Manager.app` (`app/`) | Environments and programs to click on; runs `tools/liberoxs`. |
@@ -59,6 +62,40 @@ There is no GIC. The interrupt controller is a set of pending, enabled and
 held bits in kernel memory (`liberoxs.c`), which the host raises and the HAL
 reads through its interface for controllers without hardware
 (`HAL_ARM64_INTERRUPT_CONTROLLER`).
+
+## The sandbox
+
+The VM holds Windows' programs, but the kernel is a Mac process with the rights of the Mac's user. A program that
+finds a hole in LiberNT would have those too. So `kstart` gives up what it does not need (`host/ksandbox.c`, macOS'
+`sandbox_init`), before it reads anything from Windows' disk. What is left:
+
+- the disk, open already; next to it the list of programs, and the log;
+- the shared folder; what the user drops, pastes or opens;
+- the network, unless it is off, but no service of this Mac except its name server; TCP calls from outside only with
+  a published port;
+- reading macOS' own libraries and LiberNT's build; pictures of the screen (`.bmp`) into `build/`.
+
+It cannot start programs, open or list other files, make links, signal or look into other processes, reach the Mac's
+clipboard, or type into the terminal it was started from. It can still learn whether a file it knows the path of is
+there and how large it is, because resolving a path needs that.
+
+Three things follow from how macOS does it:
+
+- **The helper.** A sandbox holds for all that is started from inside it. The window and the sound need more, and a
+  renderer has a stricter sandbox of its own, which it cannot enter from within another. So `lxhelper` starts them.
+  It is asked with a number for which one, sizes, and open descriptors, never with a path or a command.
+- **Files the user gives.** The right to one comes from a program outside: `lxview`, or the second terminal that
+  brings a folder, makes a token (`sandbox_extension_issue_file`) for just what is given, and `kstart` takes it up
+  (`host/kgrant.h`).
+- **Files others trust.** What `kstart` may write next to the disk must be a real file. A symbolic link there would
+  have the next start, outside a sandbox, write where the link leads.
+
+`tests/sandbox.py` has `kstart` try 25 things from inside, and the same without the sandbox, so that a refusal
+proves something. `LIBEROXS_SANDBOX=0` turns it off, to find out whether it is to blame for something.
+
+This is one more wall, not a promise. Nobody has reviewed liberoxs' security. The window, the sound and the renderers
+take data from `kstart`, and a hole in them, in macOS or in what the user shares is still a way out. Within one
+Windows nothing is added: a program that breaks into the kernel has that whole disk.
 
 ## Memory
 

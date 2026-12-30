@@ -12,6 +12,8 @@ void kshare_call(uint64_t req);	/* brk #0x5ec9 from the kernel: x1 = the request
  * UTF-16 into w (room characters), with no 0; its length, 0 if it cannot be */
 size_t kshare_path(const char *mac, uint16_t *w, size_t room);
 
+const char *kshare_folder(int i);	/* 0 to 2: the folders of the Mac it always works in, for the sandbox; NULL: not that one */
+
 /* the other way, for files copied in Windows (called where kshare_call is: one processor at a time) */
 int kshare_letter(void);	/* the drive with the Mac's files; 0: there is none, or no window */
 size_t kshare_out(uint16_t *w, size_t room);	/* a new empty folder of the Mac for them: as kshare_path */

@@ -39,6 +39,7 @@
 #include <math.h>
 
 #include "kagent.h"
+#include "kgrant.h"
 #include "kterm.h"
 
 #define HEADER 4096
@@ -104,6 +105,8 @@ static void send_paths(uint8_t what, NSArray<NSURL *> *files)
 	NSMutableData *d = [NSMutableData dataWithBytes:&what length:1];
 	for (NSURL *u in files) {
 		const char *p = u.fileURL ? u.path.fileSystemRepresentation : NULL;
+		char *right = p && !(apart && !hub) ? kgrant_right(p) : NULL;	/* a program's app: Hub does it */
+		if (right) { [d appendBytes:&(char){ KGRANT_MARK } length:1]; [d appendBytes:right length:strlen(right) + 1]; free(right); }
 		if (p) [d appendBytes:p length:strlen(p) + 1];
 	}
 	if (d.length > 1) send_message(VIEW_PATHS, d);
@@ -1713,6 +1716,15 @@ static BOOL take_screen(int fd, size_t bytes, double left, double top)
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self order:n]; });
 	} else if (e.code == VIEW_YIELD && d.length == 4) {
 		for (Program *o in self.programs.objectEnumerator) if (o.fd >= 0 && (uint32_t)o.pid == v[0]) [self come:o];
+	} else if (e.code == VIEW_PATHS && d.length > 1) {	/* with the rights to them (send_paths) */
+		NSMutableArray<NSURL *> *files = [NSMutableArray new];
+		const char *at = d.bytes, *end = at + d.length;
+		uint8_t what = (uint8_t)*at++;
+		for (size_t n; at < end; at += n + 1) {
+			n = strnlen(at, (size_t)(end - at));
+			if (n && at + n < end) [files addObject:[NSURL fileURLWithFileSystemRepresentation:at isDirectory:NO relativeToURL:nil]];
+		}
+		send_paths(what, files);
 	} else send_message(e.code, d);
 }
 
