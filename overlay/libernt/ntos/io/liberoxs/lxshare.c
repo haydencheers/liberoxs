@@ -373,6 +373,7 @@ LxsCreate(PIRP Irp, PIO_STACK_LOCATION Stack)
         if (Options & FILE_DIRECTORY_FILE) Flags |= 0x100;
         if (Options & FILE_NON_DIRECTORY_FILE) Flags |= 0x200;
         if (Access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) Flags |= 0x400;
+        if (Options & FILE_DELETE_ON_CLOSE) Flags |= 0x800;
         if (Disposition > FILE_MAXIMUM_DISPOSITION)
         {
             Status = STATUS_INVALID_PARAMETER;
@@ -800,17 +801,28 @@ static
 NTSTATUS
 LxsSetDelete(PLXS_FCB Fcb, BOOLEAN Delete)
 {
+    PLXREQ R;
+    NTSTATUS Status;
+    ULONG Attributes;
+    BOOLEAN ReadOnly;
+
     if (!Delete)
     {
         Fcb->DeleteOnClose = FALSE;
         return STATUS_SUCCESS;
     }
     if (Fcb->Path.Length <= sizeof(WCHAR)) return STATUS_CANNOT_DELETE;
+    /* the file goes at the last close, when nobody can be told any more that it may not */
+    Status = LxsStat(Fcb, &R);
+    if (!NT_SUCCESS(Status)) return Status;
+    Attributes = R->Attributes;
+    ReadOnly = R->Info != 0;    /* the Mac's files are Windows' to read only */
+    ExFreePoolWithTag(R, LXS_TAG);
+    if (ReadOnly) return STATUS_ACCESS_DENIED;
     if (Fcb->IsDirectory)
     {
         /* a folder must be empty: its listing has more than "." and ".." */
         PLXREQ Request = LxsAllocRequest(LxOpReadDir);
-        NTSTATUS Status;
         if (!Request) return STATUS_INSUFFICIENT_RESOURCES;
         Request->Handle = Fcb->Handle;
         Request->Offset = 2;
@@ -821,12 +833,7 @@ LxsSetDelete(PLXS_FCB Fcb, BOOLEAN Delete)
     }
     else
     {
-        PLXREQ R;
-        NTSTATUS Status = LxsStat(Fcb, &R);
-        if (!NT_SUCCESS(Status)) return Status;
-        Status = (R->Attributes & FILE_ATTRIBUTE_READONLY) ? STATUS_CANNOT_DELETE : STATUS_SUCCESS;
-        ExFreePoolWithTag(R, LXS_TAG);
-        if (!NT_SUCCESS(Status)) return Status;
+        if (Attributes & FILE_ATTRIBUTE_READONLY) return STATUS_CANNOT_DELETE;
         if (!MmFlushImageSection(&Fcb->Sections, MmFlushForDelete)) return STATUS_CANNOT_DELETE;
     }
     Fcb->DeleteOnClose = TRUE;

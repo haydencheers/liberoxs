@@ -801,6 +801,9 @@ static void script(NSString *all, void (^run)(NSString *))
 
 static void open_link(NSData *d)
 {
+	const char *net = getenv("LIBEROXS_NET");
+	/* an address can carry what Windows is not to send */
+	if (net && !strcmp(net, "none")) { fprintf(stderr, "lxview: a web address was not opened: this Windows has no network\n"); return; }
 	NSURL *u = [NSURL URLWithString:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @""];
 	if ([@[ @"http", @"https" ] containsObject:u.scheme.lowercaseString ?: @""]) [NSWorkspace.sharedWorkspace openURL:u];
 }

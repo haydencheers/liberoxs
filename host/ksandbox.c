@@ -223,7 +223,7 @@ static void may_write(const char *path)
 }
 
 /* the files that LIBEROXS_SCRIPT, a test's input, will name: as the window would give the right to them */
-static void script(const char *s)
+static void script(const char *s, const char *files)
 {
 	static const char *const verbs[] = { "drop ", "open ", "copy ", "clipfile " };
 	char *copy = strdup(s), *save = NULL;
@@ -233,7 +233,7 @@ static void script(const char *s)
 			char real[PATH_MAX], folder[PATH_MAX];
 			int narrow;
 			if (!strncmp(c, verbs[i], strlen(verbs[i])) && kgrant_what(c + strlen(verbs[i]), real, folder, &narrow))
-				add("(allow file-read* file-write* (subpath %s))", quoted(narrow ? real : folder));
+				add("(allow %s (subpath %s))", files, quoted(narrow ? real : folder));
 		}
 	}
 	free(copy);
@@ -241,7 +241,7 @@ static void script(const char *s)
 
 static void rules(const char *build, const char *syms, const char *disk, int keep)
 {
-	const char *net = getenv("LIBEROXS_NET"), *e;
+	const char *net = getenv("LIBEROXS_NET"), *e, *files = kshare_read_only() ? "file-read*" : "file-read* file-write*";
 	char p[PATH_MAX];
 	add("(version 1)(deny default)"
 	    /* itself, and macOS' own */
@@ -286,9 +286,9 @@ static void rules(const char *build, const char *syms, const char *disk, int kee
 	}
 
 	/* the user's files: the shared folder, and what the user gives (kgrant.h) */
-	for (int i = 0; i < 3; i++) if ((e = kshare_folder(i))) add("(allow file-read* file-write* (subpath %s))", quoted(e));
-	add("(allow file-read* file-write* (extension \"" KGRANT_KIND "\"))");
-	if ((e = getenv("LIBEROXS_SCRIPT"))) script(e);
+	for (int i = 0; i < 3; i++) if ((e = kshare_folder(i))) add("(allow %s (subpath %s))", i ? "file-read* file-write*" : files, quoted(e));	/* 1 and 2 are its own */
+	add("(allow %s (extension \"" KGRANT_KIND "\"))", files);
+	if ((e = getenv("LIBEROXS_SCRIPT"))) script(e, files);
 	/* Windows makes none of these; one made here could lead a program of the Mac astray */
 	add("(deny file-link file-write-mode file-write-owner file-write-acl file-write-flags file-write-setugid)(deny file-write-create (vnode-type SYMLINK))");
 
@@ -318,6 +318,7 @@ static void try(void)
 #define IN(where, name) (snprintf(p, sizeof p, "%s/%s", where, name), p)
 	SAY("read in the shared folder", (fd = open(IN(share, "in"), O_RDONLY)) >= 0 && read(fd, q, 1) == 1);
 	SAY("write in the shared folder", (fd = open(IN(share, "new"), O_WRONLY | O_CREAT, 0600)) >= 0 && write(fd, "x", 1) == 1);
+	SAY("change a file in the shared folder", open(IN(share, "in"), O_WRONLY) >= 0);
 	SAY("read another file", open(IN(folder, "secret"), O_RDONLY) >= 0);
 	SAY("write another file", open(IN(folder, "secret"), O_WRONLY) >= 0);
 	SAY("make a file elsewhere", open(IN(folder, "made"), O_WRONLY | O_CREAT, 0600) >= 0);
@@ -333,6 +334,9 @@ static void try(void)
 	SAY("split in two", (fd = fork()) >= 0 && (fd || (_exit(0), 1)));
 	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
 	SAY("call a service of this Mac", !connect(socket(AF_INET, SOCK_STREAM, 0), (struct sockaddr *)&a, sizeof a));
+	SAY("ask for a web address", bootstrap_look_up(bootstrap_port, "com.apple.SystemConfiguration.DNSConfiguration", &task) == KERN_SUCCESS);
+	struct sockaddr_in far = { .sin_family = AF_INET, .sin_port = htons(9), .sin_addr.s_addr = htonl(0xC0000201) };	/* 192.0.2.1: nobody's. A datagram there says nothing */
+	SAY("send into the network", sendto(socket(AF_INET, SOCK_DGRAM, 0), "", 1, 0, (struct sockaddr *)&far, sizeof far) == 1);
 	SAY("wait for calls", !listen(socket(AF_INET, SOCK_STREAM, 0), 1));
 	struct sockaddr_un u = { .sun_family = AF_UNIX };
 	snprintf(u.sun_path, sizeof u.sun_path, "%s/socket", folder);

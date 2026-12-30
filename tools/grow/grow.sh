@@ -23,7 +23,7 @@ truncate -s $((gb << 30)) "$new" || give_up "the file could not be made larger"
 unset LIBEROXS_GUI LIBEROXS_CORE
 for turn in 1 2; do	# the second time from a fresh start: is it right on the disk?
 	rm -f "$stage/result.txt"
-	LIBEROXS_SHARE=$stage LIBEROXS_SHARE_DRIVE=M LIBEROXS_RUN='M:\grow.exe %SystemDrive% M:\result.txt' LIBEROXS_TIMEOUT=120 LIBEROXS_LOG=0 \
+	LIBEROXS_NET=none LIBEROXS_FILES= LIBEROXS_SHARE=$stage LIBEROXS_SHARE_DRIVE=M LIBEROXS_RUN='M:\grow.exe %SystemDrive% M:\result.txt' LIBEROXS_TIMEOUT=120 LIBEROXS_LOG=0 \
 		LIBEROXS_DISK=$new LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" </dev/null >"$stage/out" 2>"$stage/log"
 	line=$(tr -d '\r' <"$stage/result.txt" 2>/dev/null)
 	case $line in "GROW DONE "*) : ;; *) give_up "it did not work: ${line:-Windows did not get that far}" ;; esac

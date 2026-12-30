@@ -114,4 +114,5 @@ The last unexplained ones (25 December 2026):
 
 `tests/check.py quick` (a few minutes) or `full` (an hour more, with LiberNT's tests against
 `tests/libernt/baseline.tsv`); the latter needs a build with `ENABLE_ROSTESTS=TRUE`, which an update
-([updating.md](updating.md)) makes by itself. `tests/sandbox.py` (a second) checks the sandbox around the kernel; it is part of both.
+([updating.md](updating.md)) makes by itself. `tests/sandbox.py` (a second) checks the sandbox around the kernel,
+and `tests/rules.py DISK` (a minute) the rules an environment can have; both are part of `quick` and `full`.

@@ -90,8 +90,19 @@ Three things follow from how macOS does it:
 - **Files others trust.** What `kstart` may write next to the disk must be a real file. A symbolic link there would
   have the next start, outside a sandbox, write where the link leads.
 
-`tests/sandbox.py` has `kstart` try 25 things from inside, and the same without the sandbox, so that a refusal
-proves something. `LIBEROXS_SANDBOX=0` turns it off, to find out whether it is to blame for something.
+**Rules.** `--set network=off`, `files=read` and `clipboard=off` are in `DISK.settings`, which `kstart` cannot write.
+`tools/liberoxs` turns them into `LIBEROXS_NET=none`, `LIBEROXS_FILES=read` and `LIBEROXS_CLIPBOARD=0`, whatever the
+caller had set. Each is kept twice or outside `kstart`:
+
+- network: no libslirp, and the sandbox allows no connection; `lxview` opens no web links;
+- files: `kshare.c` answers "access denied" (all but `\Dropped\Copied`, a temporary folder of its own), and the sandbox
+  gives these files to read only. The share driver asks before it promises a deletion, which happens only at the last close;
+- clipboard: `lxview` does not look at the Mac's, and `lxagent` is told there is none.
+
+`--update`, `--compact`, `--convert` and a larger disk start Windows without a network, whatever the rules.
+
+`tests/sandbox.py` has `kstart` try 28 things from inside, with rules and without, and the same without the sandbox, so
+that a refusal proves something. `tests/rules.py` does the same with a program in Windows. `LIBEROXS_SANDBOX=0` turns it off, to find out whether it is to blame for something.
 
 This is one more wall, not a promise. Nobody has reviewed liberoxs' security. The window, the sound and the renderers
 take data from `kstart`, and a hole in them, in macOS or in what the user shares is still a way out. Within one
@@ -418,7 +429,7 @@ command that it runs. The menu bar's icon is filled while an environment runs, a
 Whether a program started, `lxagent` tells for each (`AGENT_STARTED`); then the command that asked for it says why not and ends with an error. A name
 that is no file is looked up as the Start menu's Run does (App Paths, documents, folders).
 
-**What a Windows gets.** `--set cpus=, memory=, disk=` (Settings in the app) keeps processors and memory in `DISK.settings`; `LIBEROXS_CPUS` and
+**What a Windows gets.** `--set cpus=, memory=, disk=` (Settings in the app) keeps processors and memory in `DISK.settings`, with the rules ("The sandbox", above); `LIBEROXS_CPUS` and
 `LIBEROXS_RAM` win over it for one start. A larger disk is made on an APFS clone (`tools/grow`): the file gets longer, a program in Windows grows the
 partition and NTFS over it, a second start checks the size from the disk, and only then does the clone take the disk's name.
 

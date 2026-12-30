@@ -47,7 +47,7 @@ windows() {	# windows ARGS...: run update.exe on the copy; its result in $line
 	# display drivers stopped Windows with a blue screen). Core mode needs few of them; the check starts all of it
 	case $* in */check) ;; *) LIBEROXS_CORE=1; export LIBEROXS_CORE ;; esac
 	rm -f "$stage/result.txt"
-	LIBEROXS_SHARE=$stage LIBEROXS_SHARE_DRIVE=M LIBEROXS_RUN="M:\\update.exe M: %SystemDrive% $*" LIBEROXS_TIMEOUT=600 LIBEROXS_LOG=20000 \
+	LIBEROXS_NET=none LIBEROXS_FILES= LIBEROXS_SHARE=$stage LIBEROXS_SHARE_DRIVE=M LIBEROXS_RUN="M:\\update.exe M: %SystemDrive% $*" LIBEROXS_TIMEOUT=600 LIBEROXS_LOG=20000 \
 		LIBEROXS_DISK=$new LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" </dev/null >"$log.out" 2>>"$log"
 	code=$?
 	rm -f "$new.mode"	# only for a Windows that others may join

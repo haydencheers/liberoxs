@@ -80,11 +80,34 @@ many pixels as before). Quit closes the program's windows as their close buttons
 | Keyboard and clock | Follow the Mac's |
 | Sound and microphone | The Mac's current output and input. macOS asks before the first recording. `LIBEROXS_SOUND=none`, `LIBEROXS_MICROPHONE=0` turn them off |
 
-A program in Windows that can reach `M:` can change or delete what is there. Share only what it should reach.
+A program in Windows that can reach `M:` can change or delete what is there, unless you say `--read-only`. Share only
+what it should reach.
 
 Windows' kernel runs in macOS' sandbox: even a program that breaks into it reaches only its own disk, the shared
 folder, what you drop or paste, and the network ([architecture.md](architecture.md), "The sandbox"). That is one more
 wall, not a promise: do not run programs you believe to be harmful.
+
+## Rules for an environment
+
+For programs you trust less, take away what they do not need:
+
+```sh
+tools/liberoxs --env test --set network=off --set files=read --set clipboard=off    # for every start
+tools/liberoxs --env test --no-network --read-only --no-clipboard --desktop         # for this start only
+```
+
+| | |
+|---|---|
+| `network=off` | No network at all. Web links do not open in the Mac's browser either: an address can carry data out |
+| `files=read` | A shared folder, and files you drop, paste or open, can be read, not changed. Saving there says "access denied" |
+| `clipboard=off` | The Mac's clipboard and Windows' stay apart |
+
+`on` (`write` for `files`) takes a rule back. In Liberoxs Manager they are under Settings and in the windows for a
+new environment and a copy. They can also go with `--new`. Changes count from the next start. No option or variable
+of a start lifts a rule; an option for a Windows that is running is refused.
+
+The rules are kept by the Mac's side, not by Windows. They do not cover what is inside Windows, or the
+microphone (`LIBEROXS_MICROPHONE=0`; macOS asks before its first use).
 
 ## Network
 
@@ -161,7 +184,8 @@ The first time copies it onto Windows' disk, which takes a few minutes.
 | `LIBEROXS_CLIPBOARD=0` | As `--no-clipboard` |
 | `LIBEROXS_SOUND=none` | No sound card. `=FILE.wav`: into a file |
 | `LIBEROXS_MICROPHONE=0` | No microphone. `=FILE.wav`: record that file instead |
-| `LIBEROXS_NET=none` | No network |
+| `LIBEROXS_NET=none` | As `--no-network` |
+| `LIBEROXS_FILES=read` | As `--read-only` |
 
 For tests and debugging:
 

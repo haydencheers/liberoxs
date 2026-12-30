@@ -39,7 +39,10 @@ How to start it
   --publish 8080:80           the Mac's port 8080 leads to port 80 in Windows, for this Mac only
                               (0.0.0.0:8080:80 for others too, .../udp for UDP; repeat for more)
   --screen 1600x900           the size of Windows' screen, or full
+  --no-network                no network; web links do not open on the Mac either
+  --read-only                 the Mac's files (--share, dropped, pasted, opened) to read, not to change
   --no-clipboard              keep the Mac's clipboard and Windows' apart
+                              (these three for every start: --set, below)
   --login                     as Windows' user when they have a password (in a terminal)
   --system                    as SYSTEM, not as Windows' user
 
@@ -49,6 +52,9 @@ Looking after one (--env NAME with each)
   --set memory=GB             memory it starts with (2)
   --set disk=GB               a larger disk, 64 to 2000; Windows must be off
   --set publish=8080:80,...   ports for every start
+  --set network=off           rules for every start; no option of a start lifts them (on)
+  --set clipboard=off         (on)
+  --set files=read            as --read-only (write)
   --update                    bring Windows' own files up to the built image; programs, accounts and files stay
   --compact                   give the room of deleted files back to the Mac
   --convert                   turn an old X: disk (before 24 December 2026) into a hard disk
@@ -90,11 +96,18 @@ setting() {	# setting DISK NAME DEFAULT
 	v=$(sed -n "s/^$2=//p" "$1.settings" 2>/dev/null | tail -1)
 	case $v in ''|*[!0-9]*) echo "$3" ;; *) echo "$v" ;; esac
 }
+rule() {	# rule NAME WORD: does this environment have that rule? Any word but WORD, the one for "no rule", is one
+	v=$(sed -n "s/^$1=//p" "$disk.settings" 2>/dev/null | tail -1)
+	[ -n "$v" ] && [ "$v" != "$2" ]
+}
+kept="cpus memory publish network clipboard files"	# what of --set is in DISK.settings
 check_sets() {	# the values of --set: all are looked at before any is used
 	for one in $sets; do
 		v=${one#*=}
 		case $one in
 		publish=*) case $v in *[!0-9a-z.:,/]*) code=2; fail "publish: [ADDRESS:]MACPORT:WINDOWSPORT[/udp], with commas between; empty for none" ;; esac ;;
+		network=*|clipboard=*) case $v in on|off) ;; *) code=2; fail "${one%%=*}: on or off" ;; esac ;;
+		files=*) case $v in write|read) ;; *) code=2; fail "files: write or read" ;; esac ;;
 		*) case $v in ''|*[!0-9]*|?????*) code=2; fail "${one%%=*} needs a whole number" ;; esac ;;
 		esac
 		case $one in
@@ -125,7 +138,7 @@ mode_of() {	# how a running one was started: "pid desktop|apps|window|terminal"
 	kill -0 "$p" 2>/dev/null && lsof -t -- "$1" 2>/dev/null | grep -qx "$p" && echo "$p $m"
 }
 plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, 1 from the latest build, 0 older, -1 with one processor for that, disk,
-	# processors, MB of memory, GB of its disk (0: an old one, kept in memory)
+	# processors, MB of memory, GB of its disk (0: an old one, kept in memory), 1 or 0: has network, clipboard, may change the Mac's files
 	for n in $(env_names); do
 		d=$LIBEROXS_HOME/envs/$n/disk.img
 		s=stopped m=
@@ -134,10 +147,11 @@ plain() {	# for the app: name, state, how it runs, KB on the Mac, last used, 1 f
 		c=1; [ ! -f "$image" ] || [ "$(image_state)" = "$(cat "$d.built" 2>/dev/null)" ] || { c=0; one_only "$d" && c=-1; }
 		g=$(($(stat -f %z "$d") >> 30)); [ $g -ge 64 ] || g=0
 		if kill -0 "$(cat "$d.grow/pid" 2>/dev/null)" 2>/dev/null; then s=growing; fi
-		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" $s "$m" "$(du -k "$d" | cut -f1 | tr -d ' ')" "$(used "$d")" $c "$d" "$(setting "$d" cpus 2)" "$(setting "$d" memory 2048)" $g
+		disk=$d; w=1 b=1 f=1; rule network on && w=0; rule clipboard on && b=0; rule files write && f=0
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" $s "$m" "$(du -k "$d" | cut -f1 | tr -d ' ')" "$(used "$d")" $c "$d" "$(setting "$d" cpus 2)" "$(setting "$d" memory 2048)" $g $w $b $f
 	done
 }
-env= disk= now= sets= action= from= pwsh= desktop= code= publishing= new=	# not what the shell has under these names
+no_network= no_clipboard= read_only= only= env= disk= now= sets= action= from= pwsh= desktop= code= publishing= new=	# not what the shell has under these names
 [ $# -gt 0 ] || { usage >&2; exit 2; }
 while :; do
 	case $1 in
@@ -148,7 +162,7 @@ while :; do
 	--manager) [ -d "$here/build/Liberoxs Manager.app" ] || "$here/tools/manager.sh" || exit 1
 		exec open "$here/build/Liberoxs Manager.app" ;;
 	--now) now=1; shift ;;
-	--set) case $2 in cpus=*|memory=*|disk=*|publish=*) sets="$sets $2" ;; *) code=2; fail "--set takes cpus=, memory=, disk= or publish=" ;; esac
+	--set) case $2 in cpus=*|memory=*|disk=*|publish=*|network=*|clipboard=*|files=*) sets="$sets $2" ;; *) code=2; fail "--set takes cpus=, memory=, disk=, publish=, network=, clipboard= or files=" ;; esac
 		[ -n "$action" ] || action=--set; shift 2 ;;
 	--from) from=$(disk_of "$2") && [ -f "$from" ] || { code=2; fail "--from needs an environment that exists; tools/liberoxs --envs lists them"; }
 		shift 2 ;;
@@ -166,13 +180,16 @@ while :; do
 		LIBEROXS_SCREEN=$2; export LIBEROXS_SCREEN; shift 2 ;;
 	--share) [ -d "$2" ] || { echo "liberoxs: --share needs a folder" >&2; exit 2; }
 		LIBEROXS_SHARE=$2; export LIBEROXS_SHARE; shift 2 ;;
-	--no-clipboard) shift; LIBEROXS_CLIPBOARD=0; export LIBEROXS_CLIPBOARD ;;
+	--no-network) shift; no_network=1 only="--no-network (always: --set network=off)" ;;
+	--no-clipboard) shift; no_clipboard=1 only="--no-clipboard (always: --set clipboard=off)" ;;
+	--read-only) shift; read_only=1 only="--read-only (always: --set files=read)" ;;
 	--*) [ -n "$pwsh" ] || { code=2; fail "there is no option $1; tools/liberoxs --help lists them"; }
 		break ;;
 	*) break ;;
 	esac
 done
 case $action in ''|--set|--new) : ;; *) [ -z "$sets" ] || { code=2; fail "--set does not go with $action"; } ;; esac
+case $action in ''|--fresh) : ;; *) [ -z "$only" ] || { code=2; fail "$only is for a start, not for $action"; } ;; esac
 [ -z "$LIBEROXS_CORE" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--core has no users to log on (--login)"; }
 [ -z "$LIBEROXS_GUI" ] || [ "$LIBEROXS_USER" != login ] || { code=2; fail "--login is for terminals, not for --window or --desktop"; }
 if [ -z "$env" ]; then
@@ -203,7 +220,7 @@ case $action in
 	if [ -n "$now" ]; then kill -TERM "${how% *}"; else kill -USR1 "${how% *}"; fi
 	exit ;;
 --set)
-	check_sets && apply_sets cpus memory publish && apply_sets disk || exit 1
+	check_sets && apply_sets $kept && apply_sets disk || exit 1
 	running "$disk" && echo "liberoxs: from the next start of $env" >&2
 	exit 0 ;;
 --update) exec "$here/tools/update/update.sh" "$disk" "$image" ;;
@@ -221,7 +238,7 @@ if [ -n "$from" ]; then
 	for x in built pwsh programs settings pin; do [ -f "$from.$x" ] && cp "$from.$x" "$disk.$x"; done
 	[ -d "$from.defaults" ] && rm -rf "${disk:?}.defaults" && cp -R "$from.defaults" "$disk.defaults"
 	echo "liberoxs: $env is a copy of $(basename "$(dirname "$from")")" >&2
-	apply_sets cpus memory publish && apply_sets disk || fail "$env is there, but not all of --set was done"
+	apply_sets $kept && apply_sets disk || fail "$env is there, but not all of --set was done"
 	exit 0
 fi
 if [ ! -f "$disk" ]; then
@@ -231,7 +248,7 @@ if [ ! -f "$disk" ]; then
 	echo "$pin" > "$disk.pin"
 	python3 "$here/tools/update/defaults.py" save "$image" "$disk.defaults" 2>/dev/null
 	echo "liberoxs: a new disk, $shown, from the built image" >&2
-	apply_sets cpus memory publish || exit 1
+	apply_sets $kept || exit 1
 	new=1
 elif [ "$(pin_of "$disk")" != "$pin" ] && [ "$action" != --new ]; then
 	fail "Windows on $shown is from an older LiberNT and would not start: tools/liberoxs --env $env --update first (programs and files stay)"
@@ -243,6 +260,15 @@ elif [ -f "$image" ] && [ "$(image_state)" != "$(cat "$disk.built" 2>/dev/null)"
 		LIBEROXS_CPUS=1
 	fi
 fi
+# Its rules, and those of this start. They are for a Windows that starts: one that runs keeps its own
+[ -z "$only" ] || ! running "$disk" || fail "$env is running already, and $only is for its start; shut it down first"
+[ ! -e "$disk.settings" ] || [ -r "$disk.settings" ] || fail "$disk.settings, with the rules for $env, cannot be read"
+rule network on && no_network=1
+rule clipboard on && no_clipboard=1
+rule files write && read_only=1
+[ -z "$no_network" ] || [ -z "$publishing" ] || { code=2; fail "--publish needs the network, which $env does not get"; }
+[ -z "$no_network" ] || { LIBEROXS_NET=none; export LIBEROXS_NET; }
+[ -z "$no_clipboard" ] || { LIBEROXS_CLIPBOARD=0; export LIBEROXS_CLIPBOARD; }
 : "${LIBEROXS_CPUS:=$(setting "$disk" cpus 2)}" "${LIBEROXS_RAM:=$(setting "$disk" memory 2048)}"
 [ -z "$publishing" ] || ! running "$disk" || echo "liberoxs: $env is running already; --publish takes effect when it is started" >&2
 : "${LIBEROXS_PUBLISH:=$(sed -n 's/^publish=//p' "$disk.settings" 2>/dev/null | tail -1)}"
@@ -266,7 +292,7 @@ if [ -n "$pwsh" ]; then
 	if [ ! -f "$disk.pwsh" ]; then
 		[ -f "$LIBEROXS_HOME/pwsh/pwsh.exe" ] || { echo "liberoxs: --pwsh needs PowerShell unpacked in $LIBEROXS_HOME/pwsh (PowerShell-*-win-arm64.zip)" >&2; exit 2; }
 		echo "liberoxs: copying PowerShell onto Windows' disk (once)" >&2
-		LIBEROXS_NOJOIN=1 LIBEROXS_USER=system LIBEROXS_SHARE=$LIBEROXS_HOME/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
+		LIBEROXS_NOJOIN=1 LIBEROXS_NET=none LIBEROXS_USER=system LIBEROXS_SHARE=$LIBEROXS_HOME/pwsh LIBEROXS_RUN="cmd /c xcopy /e /i /q /y M:\\ \"$pwshdir\"" \
 			LIBEROXS_TIMEOUT=0 LIBEROXS_LOG=0 LIBEROXS_DISK=$disk LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" < /dev/null || exit 1
 		touch "$disk.pwsh"
 	fi
@@ -279,6 +305,8 @@ if [ -n "$LIBEROXS_WINDOWS" ] && [ $# -gt 0 ]; then
 	folders=$(printf '%s\n' "$command" | sed -E 's/^("([^"]*\\)?|([^" ]*\\)?)[Ee][Xx][Pp][Ll][Oo][Rr][Ee][Rr](\.[Ee][Xx][Ee])?("| |$)/filebrowser.exe\5/; s/^filebrowser\.exe"/filebrowser.exe/')
 	[ "$folders" = "$command" ] || set -- "$folders"
 fi
+# only now: --set disk= starts Windows too, and has it write its answer into a shared folder
+[ -z "$read_only" ] || { LIBEROXS_FILES=read; export LIBEROXS_FILES; }
 if [ $# -gt 0 ]; then LIBEROXS_RUN="$*"; export LIBEROXS_RUN
 elif [ -n "$desktop" ]; then unset LIBEROXS_RUN; fi
 : "${LIBEROXS_TIMEOUT:=0}"

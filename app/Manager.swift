@@ -6,7 +6,7 @@
 // in the menu bar too, also with its window closed.
 //
 // For tests, LIBEROXS_MANAGER_SCRIPT: commands separated by ';':
-//   select NAME | open PROGRAM | desktop | stop | stopnow | update | new NAME [cpus=N memory=GB disk=GB] | copy NAME [the same] | remove | search TEXT | sheet new|copy|remove|run|settings | set cpus=N memory=GB disk=GB
+//   select NAME | open PROGRAM | desktop | stop | stopnow | update | new NAME [cpus=N memory=GB disk=GB network=on|off …] | copy NAME [the same] | remove | search TEXT | sheet new|copy|remove|run|settings | set cpus=N memory=GB disk=GB
 //   menu (what the menu bar's menu has) | menu NAME/ACTION | menu BUTTON | click X Y | close | wait SECONDS | until STATE | snapshot FILE.png | print | quit
 // It does nothing to any environment unless LIBEROXS_HOME names a folder of the test's own.
 import AppKit
@@ -77,13 +77,14 @@ struct Profile: Identifiable, Equatable {
     let slow: Bool          // so old that it runs with one processor
     let disk: String
     let cpus: Int, memory: Int, size: Int   // memory in MB; of the disk in GB, 0: an old one, kept in memory
+    let network: Bool, clipboard: Bool, writes: Bool    // its rules; writes: it may change the Mac's files it is given
     var id: String { name }
     var title: String { name }
     var arguments: [String] { ["--env", name] }
 
     init?(_ line: String) {
         let f = line.components(separatedBy: "\t")
-        guard f.count == 10, let s = State(rawValue: f[1]) else { return nil }
+        guard f.count == 13, let s = State(rawValue: f[1]) else { return nil }
         name = f[0]; state = s
         let how = f[2].split(separator: " ")
         pid = how.first.flatMap { pid_t($0) } ?? 0
@@ -92,6 +93,7 @@ struct Profile: Identifiable, Equatable {
         used = Date(timeIntervalSince1970: Double(f[4]) ?? 0)
         current = f[5] == "1"; slow = f[5] == "-1"; disk = f[6]
         cpus = Int(f[7]) ?? 2; memory = Int(f[8]) ?? 2048; size = Int(f[9]) ?? 0
+        network = f[10] == "1"; clipboard = f[11] == "1"; writes = f[12] == "1"
     }
 }
 
@@ -430,6 +432,9 @@ struct Detail: View {
             Label(memoryText(profile.memory), systemImage: "memorychip")
             Label("\(n) CPU\(n == 1 ? "" : "s")", systemImage: "cpu")
             if profile.size > 0 { Label("\(profile.size) GB disk", systemImage: "internaldrive") }
+            if !profile.network { Label("No network", systemImage: "wifi.slash") }
+            if !profile.writes { Label("Mac files read only", systemImage: "lock") }
+            if !profile.clipboard { Label("Own clipboard", systemImage: "clipboard") }
         }
         .font(.caption).foregroundStyle(.secondary).labelStyle(.titleAndIcon)
     }
@@ -604,10 +609,13 @@ struct NewSheet: View {
     }
 }
 
-/// How much of the Mac a Windows gets: processors, MB of memory, GB of disk (0: an old one, kept in memory, which cannot grow)
+/// How much of the Mac a Windows gets: processors, MB of memory, GB of disk (0: an old one, kept in memory, which cannot grow); and its rules
 struct Share: Equatable {
     var cpus = 2, memory = 2048, size = 64      // a new one, as tools/liberoxs makes it
-    init(_ p: Profile?) { if let p { cpus = p.cpus; memory = p.memory; size = p.size } }
+    var network = true, clipboard = true, writes = true
+    init(_ p: Profile?) {
+        if let p { cpus = p.cpus; memory = p.memory; size = p.size; network = p.network; clipboard = p.clipboard; writes = p.writes }
+    }
     static var mac: Int { Int(ProcessInfo.processInfo.physicalMemory >> 30) }
     /// What is free at once
     static var free: Int {
@@ -618,7 +626,14 @@ struct Share: Equatable {
     func allowed(from was: Share) -> Bool { size == was.size || size > was.size && size <= Share.most }
     /// for --set
     func changes(from was: Share) -> [String] {
-        (cpus != was.cpus ? ["cpus=\(cpus)"] : []) + (memory != was.memory ? ["memory=\(memory >> 10)"] : []) + (size != was.size ? ["disk=\(size)"] : [])
+        var all: [String] = []
+        if cpus != was.cpus { all.append("cpus=\(cpus)") }
+        if memory != was.memory { all.append("memory=\(memory >> 10)") }
+        if size != was.size { all.append("disk=\(size)") }
+        if network != was.network { all.append("network=" + (network ? "on" : "off")) }
+        if clipboard != was.clipboard { all.append("clipboard=" + (clipboard ? "on" : "off")) }
+        if writes != was.writes { all.append("files=" + (writes ? "write" : "read")) }
+        return all
     }
 }
 
@@ -644,6 +659,11 @@ struct ShareFields: View {
             }.disabled(diskFixed)
         }
         Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Divider()
+        Toggle("Use the network", isOn: $share.network)
+        Toggle("Share the Mac’s clipboard", isOn: $share.clipboard)
+        Toggle("Change the Mac’s files it is given", isOn: $share.writes)
+        Text("Files you share, drop or open. When off, Windows can only read them.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -849,7 +869,7 @@ enum Script {
             let w = one.trimmingCharacters(in: .whitespaces).components(separatedBy: " "), rest = w.dropFirst().joined(separator: " ")
             // with no environment yet, only what needs none
             if model.current == nil && !["new", "wait", "print", "quit", "snapshot", "click", "menu"].contains(w[0]) && one.trimmingCharacters(in: .whitespaces) != "sheet new" { continue }
-            let p = model.current ?? Profile("\tstopped\t\t0\t0\t1\t\t2\t2048\t64")!
+            let p = model.current ?? Profile("\tstopped\t\t0\t0\t1\t\t2\t2048\t64\t1\t1\t1")!
             switch w[0] {
             case "select": model.selected = rest
             case "open": if let x = model.list(p).first(where: { $0.name == rest }) { model.open(x, in: p) } else { print("manager: no program \(rest)") }
@@ -875,7 +895,7 @@ enum Script {
                 }
                 print(String(format: "manager: \(rest) after %.1f s", -from.timeIntervalSinceNow))
             case "print":
-                for q in model.profiles { print("manager: \(q.name) \(q.state) \(q.mode) current \(q.current) \(q.cpus) cpus \(q.memory) MB disk \(q.size) programs \(model.programs[q.name]?.count ?? -1) \(q.name == model.selected ? "*" : "")") }
+                for q in model.profiles { print("manager: \(q.name) \(q.state) \(q.mode) current \(q.current) \(q.cpus) cpus \(q.memory) MB disk \(q.size) network \(q.network) clipboard \(q.clipboard) writes \(q.writes) programs \(model.programs[q.name]?.count ?? -1) \(q.name == model.selected ? "*" : "")") }
                 if let x = model.problem { print("manager: problem: \(x.title): \(x.text)"); model.problem = nil }
             case "menu":
                 if rest == "Shut Down All" { model.stopAll(); break }

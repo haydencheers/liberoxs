@@ -22,6 +22,7 @@
  * as the program needs to save; but only the file itself when it lies in the
  * home folder, Desktop, Documents, Downloads or a folder of the system.
  * Files copied in Windows go to \Dropped\Copied\<number>\, a temporary folder of the Mac (kshare_out).
+ * LIBEROXS_FILES=read: all of it but that last one is Windows' to read, not to change.
  */
 #include <dirent.h>
 #include <dispatch/dispatch.h>
@@ -88,6 +89,7 @@ _Static_assert(sizeof(struct lxreq) == 112 + 4 * NAME_CHARS, "the kernel's LXREQ
 static char root[PATH_MAX];	/* the folder, resolved */
 static size_t root_len;
 static char letter = 'M';
+static int read_only;	/* LIBEROXS_FILES=read */
 
 /* folders the user gave this Windows, at \Dropped\name */
 struct given { char *name, *path, **only; int count; };	/* only: the files of it Windows may reach; NULL: all */
@@ -162,11 +164,18 @@ struct handle {
 #define HANDLES 4096
 static struct handle handles[HANDLES];
 
+int kshare_read_only(void)
+{
+	const char *e = getenv("LIBEROXS_FILES");
+	return e && *e && strcmp(e, "write");	/* a word it does not know: rather too little */
+}
+
 int kshare_init(void)
 {
 	const char *dir = getenv("LIBEROXS_SHARE"), *l = getenv("LIBEROXS_SHARE_DRIVE");
 	for (int i = 0; i < HANDLES; i++) handles[i].fd = -1;
 	if (l && ((*l >= 'A' && *l <= 'Z') || (*l >= 'a' && *l <= 'z'))) letter = *l & ~0x20;
+	read_only = kshare_read_only();
 	int window = getenv("LIBEROXS_GUI") && make_scratch();
 	if (!dir || !*dir) {
 		if (!window) return 0;
@@ -356,6 +365,9 @@ static void read_names(struct handle *h, int is_root, const struct given *only)
 	qsort(h->names + (is_root ? 0 : 2), h->count - (is_root ? 0 : 2), sizeof *h->names, by_name);
 }
 
+/* may Windows change what is there? A path of mac_path's */
+static int may_change(const char *path) { return !read_only || (copied[0] && inside(path, copied)); }
+
 /* the parent of a path, resolved, is inside the folder (for calls that follow links in the parent) */
 static int parent_inside(const char *path)
 {
@@ -382,6 +394,8 @@ static void do_open(struct lxreq *r)
 	if (!exists && !parent_inside(path)) { r->status = ST_PATH_NOT_FOUND; return; }
 	if (exists && disp == 2) { r->status = ST_NAME_COLLISION; return; }	/* FILE_CREATE */
 	if (!exists && (disp == 1 || disp == 4)) { r->status = ST_NAME_NOT_FOUND; return; }	/* FILE_OPEN, FILE_OVERWRITE */
+	/* 0x800: to be deleted at the end */
+	if ((!exists || disp == 0 || disp == 4 || disp == 5 || (r->flags & 0x800) || (want_write && !S_ISDIR(st.st_mode))) && !may_change(path)) { r->status = ST_ACCESS_DENIED; return; }
 	if (exists && S_ISDIR(st.st_mode) && want_file) { r->status = ST_IS_A_DIRECTORY; return; }
 	if (exists && !S_ISDIR(st.st_mode) && want_dir) { r->status = ST_NOT_A_DIRECTORY; return; }
 
@@ -423,6 +437,7 @@ static void do_rw(struct lxreq *r, int write)
 	struct handle *h = get(r->handle);
 	if (!h) { r->status = ST_INVALID_HANDLE; return; }
 	if (h->isdir) { r->status = ST_IS_A_DIRECTORY; return; }
+	if (write && !may_change(h->path)) { r->status = ST_ACCESS_DENIED; return; }
 	uint64_t done = 0;
 	while (done < r->length) {
 		size_t n = r->length - done > sizeof buf ? sizeof buf : r->length - done;
@@ -552,6 +567,7 @@ void kshare_call(uint64_t req)
 		if (!(h = get(r.handle))) { r.status = ST_INVALID_HANDLE; break; }
 		fstat(h->fd, &st);
 		put_attrs(&r, &st, h->top ? NULL : strrchr(h->path, '/') + 1);
+		r.info = !may_change(h->path);
 		r.status = ST_SUCCESS;
 		break;
 	case OP_READDIR:	/* entry number r.offset of a directory */
@@ -570,17 +586,19 @@ void kshare_call(uint64_t req)
 		break;
 	case OP_TRUNCATE:
 		if (!(h = get(r.handle))) { r.status = ST_INVALID_HANDLE; break; }
+		if (!may_change(h->path)) { r.status = ST_ACCESS_DENIED; break; }
 		r.status = ftruncate(h->fd, r.offset) ? from_errno(errno) : ST_SUCCESS;
 		break;
 	case OP_DELETE:
 		if (!(h = get(r.handle))) { r.status = ST_INVALID_HANDLE; break; }
-		if (h->top) { r.status = ST_ACCESS_DENIED; break; }
+		if (h->top || !may_change(h->path)) { r.status = ST_ACCESS_DENIED; break; }
 		r.status = (h->isdir ? rmdir(h->path) : unlink(h->path)) ? from_errno(errno) : ST_SUCCESS;
 		break;
 	case OP_RENAME: {
 		static char to[PATH_MAX];
 		if (!(h = get(r.handle))) { r.status = ST_INVALID_HANDLE; break; }
 		if (!mac_path(r.name2, r.name2_len, to, sizeof to) || strlen(to) == base_len || h->top) { r.status = ST_NAME_INVALID; break; }
+		if (!may_change(h->path) || !may_change(to)) { r.status = ST_ACCESS_DENIED; break; }
 		if (!parent_inside(to)) { r.status = ST_PATH_NOT_FOUND; break; }
 		if (!(r.flags & 1) && !lstat(to, &st) && strcasecmp(to, h->path)) { r.status = ST_NAME_COLLISION; break; }
 		if (rename(h->path, to)) { r.status = from_errno(errno); break; }
@@ -605,6 +623,7 @@ void kshare_call(uint64_t req)
 		break;
 	case OP_SETTIMES: {	/* r.atime, r.mtime as NT times; 0 keeps one */
 		if (!(h = get(r.handle))) { r.status = ST_INVALID_HANDLE; break; }
+		if (!may_change(h->path)) { r.status = ST_ACCESS_DENIED; break; }
 		struct timespec ts[2] = { { .tv_nsec = UTIME_OMIT }, { .tv_nsec = UTIME_OMIT } };
 		uint64_t t[2] = { r.atime, r.mtime };
 		for (int i = 0; i < 2; i++)

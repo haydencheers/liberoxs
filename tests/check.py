@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Is this build of liberoxs sound? Everything on copies of disks made from the built image.
 
-  check.py quick   about 10 minutes: the sandbox, starts, terminals, log on, files, Intel programs, graphics
+  check.py quick   about 10 minutes: the sandbox, starts, terminals, log on, files, rules, Intel programs, graphics
   check.py full    quick, then LiberNT's own tests against the baseline (about an hour more),
                    then 20 minutes of the long run (soak/soak.py)
 
@@ -63,6 +63,7 @@ step('terminals', ['python3', 'tests/terms.py', disk])
 step('terminals-desk', ['python3', 'tests/terms.py', disk, 'desktop'])
 step('login', ['python3', 'tests/login.py', disk])
 step('files', ['python3', 'tests/files.py', disk])
+step('rules', ['python3', 'tests/rules.py', disk])
 step('locks', ['python3', 'tests/locks.py', disk])
 step('pipes', ['python3', 'tests/pipes.py', disk])
 step('microphone', ['python3', 'tests/mic.py', disk])

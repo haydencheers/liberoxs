@@ -24,7 +24,7 @@ cp -c "$disk" "$new" 2>/dev/null || cp "$disk" "$new" || give_up "no copy could 
 
 windows() {	# windows COMMAND: run it on the copy, as SYSTEM and with few services; its result in $line
 	rm -f "$stage/result.txt"
-	env -u LIBEROXS_GUI -u LIBEROXS_USER LIBEROXS_CORE=1 LIBEROXS_CPUS=1 LIBEROXS_SHARE="$stage" LIBEROXS_SHARE_DRIVE=M \
+	env -u LIBEROXS_GUI -u LIBEROXS_USER LIBEROXS_CORE=1 LIBEROXS_CPUS=1 LIBEROXS_NET=none LIBEROXS_FILES= LIBEROXS_SHARE="$stage" LIBEROXS_SHARE_DRIVE=M \
 		LIBEROXS_RUN="$1" LIBEROXS_TIMEOUT=600 LIBEROXS_LOG=0 LIBEROXS_SOUND=none LIBEROXS_CLIPBOARD=0 LIBEROXS_NOJOIN=1 \
 		LIBEROXS_DISK="$new" LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" </dev/null >"$stage/out" 2>>"$log"
 	rm -f "$new.mode"

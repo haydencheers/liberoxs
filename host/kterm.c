@@ -202,7 +202,7 @@ static void *serve_one(void *arg)
 		char text[1100] = "that folder is ";
 		size_t at = strlen(text), len = kshare_path(share, w, 1000);
 		for (size_t i = 0; i < len; i++) text[at++] = w[i] < 127 ? (char)w[i] : '?';
-		snprintf(text + at, sizeof text - at, " in this Windows");
+		snprintf(text + at, sizeof text - at, " in this Windows%s", kshare_read_only() ? ", to read only" : "");
 		say(fd, len ? text : "--share works only when Windows starts, or with a desktop open; this terminal goes without");
 	}
 	if (h.window) {	/* a program for the desktop */

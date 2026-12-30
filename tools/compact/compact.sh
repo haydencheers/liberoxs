@@ -12,7 +12,7 @@ trap 'rm -rf "$stage"' EXIT
 "$HOME/.local/opt/rosbe/llvm-mingw/bin/aarch64-w64-mingw32-clang" -O2 -Wall -static -s -o "$stage/compact.exe" "$here/tools/compact/compact.c" || exit 1
 before=$(room)
 unset LIBEROXS_GUI LIBEROXS_CORE
-LIBEROXS_SHARE=$stage LIBEROXS_SHARE_DRIVE=M LIBEROXS_RUN='M:\compact.exe %SystemDrive% M:\result.txt' LIBEROXS_TIMEOUT=300 LIBEROXS_LOG=0 \
+LIBEROXS_NET=none LIBEROXS_FILES= LIBEROXS_SHARE=$stage LIBEROXS_SHARE_DRIVE=M LIBEROXS_RUN='M:\compact.exe %SystemDrive% M:\result.txt' LIBEROXS_TIMEOUT=300 LIBEROXS_LOG=0 \
 	LIBEROXS_DISK=$disk LIBEROXS_DISK_KEEP=1 "$here/tools/run-kstart.sh" </dev/null >"$stage/out" 2>"$stage/log"
 line=$(tr -d '\r' <"$stage/result.txt" 2>/dev/null)
 case $line in

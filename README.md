@@ -81,6 +81,8 @@ system drive](docs/first-desktop.png)
   in place of the microphone; not yet with a real one.
 - Windows' kernel runs in macOS' sandbox: a program that breaks out of Windows still cannot read your other files or
   start programs on the Mac ([docs/architecture.md](docs/architecture.md)). One more wall, not a promise.
+- An environment can have rules: no network, the Mac's files to read only, a clipboard of its own
+  ([docs/using.md](docs/using.md)).
 - Windows' clock and time zone are the Mac's, also after the Mac has slept.
 - Of the 330 `kernel32_apitest` tests that report a result, 321 pass with no
   failures. What else was run, and what still fails, is in [docs/tests.md](docs/tests.md).

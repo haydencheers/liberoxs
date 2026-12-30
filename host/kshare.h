@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+int kshare_read_only(void);	/* LIBEROXS_FILES=read: the Mac's files are Windows' to read only */
 int kshare_init(void);		/* 1: a folder is shared, 0: none, -1: the folder is unusable */
 void kshare_call(uint64_t req);	/* brk #0x5ec9 from the kernel: x1 = the request */
 
